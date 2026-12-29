@@ -30,7 +30,7 @@ struct MoneyFacts {
         // Bookings are expected to have tax set aside too only for someone who has done so in the last year.
         let yearAgo = calendar.date(byAdding: .year, value: -1, to: now) ?? now
         let setsAside = setAsides.contains { $0.date >= yearAgo }
-        let rate = setsAside ? JobTaxSetAside.rate(transactions: transactions, settings: settings, year: calendar.component(.year, from: now), now: now) : 0
+        let rate = setsAside ? EstimatedTax.forecastSetAsideRate(entries: entries, profile: settings?.taxProfile ?? TaxProfile(), now: now) : 0
         // A typical month's set-aside: the rate applied to the last year's average monthly Gross.
         let yearGrosses = entries.filter { $0.isGross && $0.date >= yearAgo && $0.date < calendar.endOfDay(for: now) }
         // Averaged over the months the ledger actually covers (bank history may only reach back a few months), at most
@@ -114,9 +114,7 @@ enum NetAssignment {
         let key = Calendar.current.monthKey(for: now)
         return allocations.filter { isFromNet($0.kind) && $0.monthKey == key }
     }
-    /// Net that arrived in the last days of last month and wasn't assigned there: it usually pays this month's
-    /// first bills, so it can be assigned now. Bounded to those last five days, so an unused feature doesn't pile up.
-    static let lateNetDays = 5
+    /// Net that arrived in the last days of last month and wasn't assigned there (see `NetCarry`).
     static func carriedIn(transactions: [Transaction], allocations: [NetAllocation], now: Date = .now) -> Double {
         carriedIn(nets: personalNets(transactions), allocations: allocations, now: now)
     }
@@ -125,14 +123,7 @@ enum NetAssignment {
         transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" }.map { ($0.date, $0.amount) }
     }
     static func carriedIn(nets all: [(date: Date, amount: Double)], allocations: [NetAllocation], now: Date = .now) -> Double {
-        let calendar = Calendar.current, thisMonth = calendar.startOfMonth(for: now)
-        guard let previous = calendar.date(byAdding: .month, value: -1, to: thisMonth),
-              let lateStart = calendar.date(byAdding: .day, value: -lateNetDays, to: thisMonth) else { return 0 }
-        let nets = all.filter { $0.date >= previous && $0.date < thisMonth }
-        let late = nets.filter { $0.date >= lateStart }.reduce(0) { $0 + $1.amount }
-        let previousKey = calendar.monthKey(for: previous)
-        let assigned = allocations.filter { isFromNet($0.kind) && $0.monthKey == previousKey }.reduce(0) { $0 + $1.amount }
-        return max(0, min(late, nets.reduce(0) { $0 + $1.amount } - assigned))
+        NetCarry.carriedIn(nets: all, assigned: Dictionary(allocations.filter { isFromNet($0.kind) }.map { ($0.monthKey, $0.amount) }, uniquingKeysWith: +), now: now)
     }
     static func leftToAssign(transactions: [Transaction], allocations: [NetAllocation], now: Date = .now) -> Double {
         max(0, monthNet(transactions, now: now) + carriedIn(transactions: transactions, allocations: allocations, now: now)

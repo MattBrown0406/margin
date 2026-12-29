@@ -90,6 +90,30 @@ enum NetAllocator {
     }
 }
 
+/// Net that arrives in the last days of a month usually pays the next month's first bills, so what's left of it
+/// unassigned can be assigned then. Bounded to those last days, so an unused feature doesn't pile up.
+enum NetCarry {
+    static let lateDays = 5
+
+    /// Late Net from the month before `now`'s that's still unassigned. Worked forward a month at a time: money carried
+    /// into a month pays for that month's assignments too, so they don't use up the Net that arrived in it.
+    /// - Parameter assigned: Net assigned in each month, by month key.
+    static func carriedIn(nets: [(date: Date, amount: Double)], assigned: [String: Double], now: Date, calendar: Calendar = .current) -> Double {
+        let thisMonth = calendar.startOfMonth(for: now)
+        // A year of history is plenty: each month carries over at most its own last days' Net.
+        guard let first = nets.map(\.date).min(), let yearAgo = calendar.date(byAdding: .month, value: -12, to: thisMonth) else { return 0 }
+        var month = max(calendar.startOfMonth(for: first), yearAgo), carried = 0.0
+        while month < thisMonth, let next = calendar.date(byAdding: .month, value: 1, to: month),
+              let lateStart = calendar.date(byAdding: .day, value: -lateDays, to: next) {
+            let received = nets.filter { $0.date >= month && $0.date < next }
+            let late = received.filter { $0.date >= lateStart }.reduce(0) { $0 + $1.amount }
+            carried = max(0, min(late, carried + received.reduce(0) { $0 + $1.amount } - (assigned[calendar.monthKey(for: month)] ?? 0)))
+            month = next
+        }
+        return carried
+    }
+}
+
 extension Int {
     /// "1st", "22nd"… (English; used in money-logic messages that also run in tests).
     var ordinalString: String {

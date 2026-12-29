@@ -297,7 +297,7 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
                        spend(500, "Groceries", day(2026, 4, 1))]
         let report = ScheduleC.report(entries: entries, year: 2026, calendar: calendar)
         #expect(report.grossReceipts == 20000)
-        #expect(report.lines.map(\.line) == ["24a", "24b", "27a"])
+        #expect(report.lines.map(\.line) == ["24a", "24b", "27b"])
         #expect(report.lines[0].amount == 1400)
         #expect(report.lines[1].amount == 100)
         #expect(report.totalExpenses == 1800)

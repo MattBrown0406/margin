@@ -73,7 +73,7 @@ enum ScheduleC {
         "Lodging": ("24a", "Travel"),
         "Meals": ("24b", "Deductible meals"),
     ]
-    static let otherLine = (line: "27a", label: "Other expenses")
+    static let otherLine = (line: "27b", label: "Other expenses")   // 27a is the energy-efficient buildings deduction
     /// Business meals are generally 50% deductible.
     static let mealsDeductibleShare = 0.5
 
@@ -86,7 +86,7 @@ enum ScheduleC {
             if mapped.line == "24b" { row.meals += expense.amount; row.amount += expense.amount * mealsDeductibleShare } else { row.amount += expense.amount }
             spent[mapped.line] = row
         }
-        let order = ["8", "11", "15", "17", "24a", "24b", "27a"]
+        let order = ["8", "11", "15", "17", "24a", "24b", "27b"]
         let lines = spent.sorted { (order.firstIndex(of: $0.key) ?? 99) < (order.firstIndex(of: $1.key) ?? 99) }.map { key, row in
             ScheduleCLine(line: key, label: row.label, amount: row.amount, note: key == "24b" ? "50% of \(row.meals.moneyExact) spent on meals" : nil)
         }

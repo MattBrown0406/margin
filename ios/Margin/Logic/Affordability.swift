@@ -15,25 +15,28 @@ struct AffordabilityVerdict: Equatable, Codable {
 }
 
 enum Affordability {
+    private static let halfCent = 0.005
+
     static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], calendar: Calendar = .current) -> AffordabilityVerdict {
         let monthName = month.formatted(.dateTime.month(.wide))
         let monthsAway = calendar.monthsBetween(now, month)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
         let currentStart = calendar.startOfMonth(for: now)
         // Earliest month (after this one) where buying it leaves that month and the ones after it covered.
-        let fitsLater = forecast.first { $0.monthStart > currentStart && $0.monthStart >= calendar.startOfMonth(for: month) && headroom(at: $0, in: forecast) >= amount }?.monthStart
+        let fitsLater = forecast.first { $0.monthStart > currentStart && $0.monthStart >= calendar.startOfMonth(for: month) && headroom(at: $0, in: forecast) >= amount - halfCent }?.monthStart
 
         if monthsAway <= 0 {
             // Only personal Net funds the plan. Until Net already received covers this month's plan, flexible
             // money on paper isn't money in hand, so never call it comfortable.
-            let notYetReceived = max(0, (target?.planned ?? 0) - (target?.inHand ?? 0))
+            // Sums of cents carry tiny floating-point error, so under half a cent is nothing.
+            let missing = (target?.planned ?? 0) - (target?.inHand ?? 0), notYetReceived = missing > halfCent ? missing : 0
             let unfunded = notYetReceived
             let stillShort = max(0, -(target?.gap ?? 0))
             let unfundedNote: [String] = notYetReceived == 0 ? [] : stillShort > 0
                 ? ["Your plan is still \(stillShort.money) short of funded this month, even counting booked work."]
                 : ["This assumes \(notYetReceived.money) of booked Net arrives this month as expected."]
-            if amount <= safe.flexibleLeft {
-                let left = safe.flexibleLeft - amount, daily = left / Double(max(1, safe.daysLeft))
+            if amount <= safe.flexibleLeft + halfCent {
+                let left = max(0, safe.flexibleLeft - amount), daily = left / Double(max(1, safe.daysLeft))
                 let comfortable = amount <= safe.flexibleLeft * 0.5 && unfunded == 0
                 return AffordabilityVerdict(level: comfortable ? .comfortable : .tight,
                                             headline: comfortable ? "Yes, it fits in this month’s flexible money." : "Yes, but it makes the rest of the month tight.",
@@ -43,7 +46,7 @@ enum Affordability {
             let shortfall = amount - safe.flexibleLeft
             // Unassigned Net is spendable only as far as later months don't need this month's surplus.
             let unassignedReceived = min(max(0, (target?.inHand ?? 0) - (target?.planned ?? 0)), target.map { headroom(at: $0, in: forecast) } ?? 0)
-            if unassignedReceived >= shortfall {
+            if unassignedReceived >= shortfall - halfCent {
                 return AffordabilityVerdict(level: .tight, headline: "Only if you use income you haven’t assigned yet.",
                                             details: ["It’s \(shortfall.money) more than your flexible money left.", "You have \(unassignedReceived.money) of this month’s Net not assigned to the plan."],
                                             newDailyAllowance: 0, fitsInMonth: nil, suggestedMonthlySetAside: nil)
@@ -54,7 +57,7 @@ enum Affordability {
         }
 
         let running = target.map { headroom(at: $0, in: forecast) } ?? 0
-        if running >= amount {
+        if running >= amount - halfCent {
             return AffordabilityVerdict(level: running >= amount * 1.5 ? .comfortable : .tight,
                                         headline: "Yes, if booked work pays as expected.",
                                         details: ["Booked jobs leave about \(running.money) beyond your plan by \(monthName)."],

@@ -139,10 +139,7 @@ enum JobTaxSetAside {
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
     static func rate(transactions: [Transaction], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
-        let report = ScheduleC.report(entries: transactions.map(\.ledgerEntry).posted(through: now), year: year)
-        // For a past year, project as of its end.
-        let asOf = Calendar.current.component(.year, from: now) > year ? (Calendar.current.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? now) : now
-        return EstimatedTax.plan(report: report, profile: settings?.taxProfile ?? TaxProfile(), paidFederal: 0, paidState: 0, reserve: 0, now: asOf).setAsideRate
+        EstimatedTax.setAsideRate(entries: transactions.map(\.ledgerEntry), profile: settings?.taxProfile ?? TaxProfile(), year: year, now: now)
     }
     static func isDecision(_ allocation: NetAllocation) -> Bool { allocation.kind == AllocationKinds.grossTax || allocation.kind == AllocationKinds.grossTaxSkipped }
     /// Every decision recorded for a job (more than one only if two devices decided before syncing).

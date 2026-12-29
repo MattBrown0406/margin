@@ -105,14 +105,15 @@ enum RecurringDetector {
         return found.sorted { $0.monthlyCost > $1.monthlyCost }
     }
 
-    /// The occurrence after `date` for a cadence.
-    static func advance(_ date: Date, by cadence: RecurringCharge.Cadence, calendar: Calendar) -> Date? {
+    /// The occurrence `times` cycles after `date` for a cadence. Counted from one date rather than step by step, so a
+    /// charge on the 31st is back on the 31st after a shorter month.
+    static func advance(_ date: Date, by cadence: RecurringCharge.Cadence, times: Int = 1, calendar: Calendar) -> Date? {
         switch cadence {
-        case .weekly: calendar.date(byAdding: .day, value: 7, to: date)
-        case .biweekly: calendar.date(byAdding: .day, value: 14, to: date)
-        case .monthly: calendar.date(byAdding: .month, value: 1, to: date)
-        case .quarterly: calendar.date(byAdding: .month, value: 3, to: date)
-        case .annual: calendar.date(byAdding: .year, value: 1, to: date)
+        case .weekly: calendar.date(byAdding: .day, value: 7 * times, to: date)
+        case .biweekly: calendar.date(byAdding: .day, value: 14 * times, to: date)
+        case .monthly: calendar.date(byAdding: .month, value: times, to: date)
+        case .quarterly: calendar.date(byAdding: .month, value: 3 * times, to: date)
+        case .annual: calendar.date(byAdding: .year, value: times, to: date)
         }
     }
 
@@ -150,7 +151,7 @@ enum RecurringDetector {
                 guardCount += 1
                 let shown: Date? = date >= today ? date : (first ? today : nil)
                 first = false
-                occurrence = advance(date, by: charge.cadence, calendar: calendar)
+                occurrence = advance(charge.nextDate, by: charge.cadence, times: guardCount, calendar: calendar)
                 guard let shown else { continue }
                 let key = "\(charge.category.lowercased())|\(monthKey(shown))"
                 if let count = listedBills[key], count > 0 { listedBills[key] = count - 1; continue }
