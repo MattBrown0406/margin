@@ -101,7 +101,7 @@ cd backend && npm test
 
 ## Deploying the bank service (Render)
 
-`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). Everything else is preset. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
+`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). Everything else is preset, except what OAuth banks (Bank of America among them) need in Plaid Production: a redirect address registered with Plaid and set as `PLAID_REDIRECT_URI`, plus an associated domain in the app. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
 
 ## Secure bank service
 

@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { FileStore } from '../src/store.js';
+import { createApp } from '../src/app.js';
+import { signToken } from '../src/auth.js';
+
+const jwtSecret = 'a'.repeat(40), encryptionKey = crypto.randomBytes(32).toString('hex');
+const session = signToken({ sub: 'matt', exp: Math.floor(Date.now() / 1000) + 3600 }, jwtSecret);
+const plaidError = (code, message = 'developer text') => Object.assign(new Error(message), { status: code === 'ITEM_LOGIN_REQUIRED' ? 409 : 502, code, plaid: true });
+
+async function fixture(plaid) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-audit-'));
+  const store = new FileStore(path.join(dir, 'data.json'), encryptionKey);
+  const server = createApp({ config: { jwtSecret, plaidEnv: 'sandbox' }, store, plaid });
+  await new Promise(resolve => server.listen(0, resolve));
+  const call = async (method, route, body) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${route}`, { method, headers: { authorization: `Bearer ${session}` }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  return { store, call, close: async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(dir, { recursive: true, force: true }); } };
+}
+const item = id => ({ itemId: id, accessToken: `token-${id}`, institutionName: 'Bank', accounts: [] });
+
+test('a merchant name cut inside an emoji is still valid text', async () => {
+  const f = await fixture({ syncAll: async () => ({ cursor: 'c1', added: [{ transaction_id: 't1', account_id: 'a1', name: 'x'.repeat(99) + '🍕 pizza', amount: 5, date: '2026-12-01' }], modified: [], removed: [], hasMore: false, restarted: false }), accounts: async () => ({ accounts: [] }) });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0);
+    const { status, body } = await f.call('POST', '/v1/plaid/sync', { itemId: 'i1' });
+    assert.equal(status, 200);
+    assert.ok(body.transactions[0].name.isWellFormed());
+    assert.ok(body.transactions[0].name.startsWith('xxx'));
+  } finally { await f.close(); }
+});
+
+test('a dead or logged-out bank connection says what to do', async () => {
+  let code;
+  const f = await fixture({ syncAll: async () => { throw plaidError(code); }, createLinkToken: async () => { throw plaidError(code); } });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0);
+    for (code of ['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN']) for (const route of ['/v1/plaid/sync', '/v1/plaid/link-token']) {
+      const { status, body } = await f.call('POST', route, { itemId: 'i1' });
+      assert.equal(status, 409); assert.match(body.error, /Disconnect it and connect again/); assert.equal(body.code, code);
+    }
+    code = 'ITEM_LOGIN_REQUIRED';
+    const { status, body } = await f.call('POST', '/v1/plaid/sync', { itemId: 'i1' });
+    assert.equal(status, 409); assert.match(body.error, /Reconnect/); assert.doesNotMatch(body.error, /developer/);
+    code = 'INTERNAL_SERVER_ERROR';
+    assert.equal((await f.call('POST', '/v1/plaid/sync', { itemId: 'i1' })).status, 502);
+  } finally { await f.close(); }
+});
+
+test('account deletion finishes when a bank is disconnected at the same moment', async () => {
+  const f = await fixture({ remove: async token => { if (token === 'token-i1') await f.store.removeItem('matt', 'i2'); } });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0); await f.store.saveItem('matt', item('i2'), 0);
+    assert.deepEqual(await f.call('DELETE', '/v1/account'), { status: 200, body: { deleted: true } });
+  } finally { await f.close(); }
+});
+
+test('a deletion cut off by a restart no longer blocks linking a bank', async () => {
+  const f = await fixture({});
+  try {
+    await f.store.beginDeletion('matt', 0);
+    await assert.rejects(f.store.saveItem('matt', item('i1'), 0), { status: 409 });
+    await f.store.recoverAfterRestart();
+    await f.store.saveItem('matt', item('i1'), 0);
+  } finally { await f.close(); }
+});
+
+test('a deploy lets a request in progress finish before the service stops', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-term-')), port = 20000 + crypto.randomInt(20000);
+  // Plaid is a stub: the exchange takes long enough for the stop signal to arrive in the middle of it.
+  await fs.writeFile(path.join(dir, 'stub.mjs'), `globalThis.fetch = async url => { const p = new URL(url).pathname; if (p.includes('exchange')) { process.stdout.write('EXCHANGING\\n'); await new Promise(r => setTimeout(r, 400)); } return new Response(JSON.stringify(p.includes('exchange') ? { item_id: 'i1', access_token: 't' } : { accounts: [] })); };`);
+  const child = spawn(process.execPath, ['--import', path.join(dir, 'stub.mjs'), new URL('../src/server.js', import.meta.url).pathname], { env: { PATH: process.env.PATH, PORT: String(port), DATA_FILE: path.join(dir, 'data.json'), TOKEN_ENCRYPTION_KEY: encryptionKey, MARGIN_JWT_SECRET: jwtSecret, PLAID_CLIENT_ID: 'x', PLAID_SECRET: 'y' } });
+  const saw = text => new Promise(resolve => child.stdout.on('data', chunk => { if (String(chunk).includes(text)) resolve(); }));
+  const exited = new Promise(resolve => child.on('exit', (code, signal) => resolve({ code, signal })));
+  try {
+    await saw('listening');
+    const exchanging = saw('EXCHANGING');
+    const reply = fetch(`http://127.0.0.1:${port}/v1/plaid/exchange`, { method: 'POST', headers: { authorization: `Bearer ${session}` }, body: JSON.stringify({ publicToken: 'p' }) }).then(r => r.status, () => 'dropped');
+    await exchanging; const stopped = Date.now(); child.kill('SIGTERM');
+    assert.equal(await reply, 201);
+    assert.deepEqual(await exited, { code: 0, signal: null });
+    assert.ok(Date.now() - stopped < 10_000);
+    assert.deepEqual(Object.keys((await new FileStore(path.join(dir, 'data.json'), encryptionKey).getUser('matt')).items), ['i1']);
+  } finally { child.kill('SIGKILL'); await fs.rm(dir, { recursive: true, force: true }); }
+});
