@@ -52,14 +52,20 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
     /// Signs out of this device only; other devices stay signed in.
     func signOut() { clearSession() }
 
-    /// Ends every session on the service (best effort), e.g. after losing a device.
+    /// Ends every session on the service, e.g. after losing a device. Only says so once the service has confirmed it; if
+    /// it can't be reached, this device stays signed in so the person can try again.
     func signOutEverywhere() async {
-        if let api = MarginAPI.signedIn() {
-            isWorking = true; defer { isWorking = false }
-            _ = try? await api.request("/v1/session", method: "DELETE", as: SignedOutResponse.self)
+        let ended = "Your session ended. Sign in again to sign out your other devices."
+        guard let api = MarginAPI.signedIn() else { clearSession(); message = ended; return }
+        isWorking = true; defer { isWorking = false }
+        do {
+            _ = try await api.request("/v1/session", method: "DELETE", as: SignedOutResponse.self)
+            clearSession()
+            message = "Signed out on all your devices."
+        } catch {
+            refresh()   // a 401 clears the session
+            message = isSignedIn ? "Your other devices are still signed in: \(error.localizedDescription)" : ended
         }
-        clearSession()
-        message = "Signed out on all your devices."
     }
     private func clearSession() { tokens.delete(); refresh() }
 
