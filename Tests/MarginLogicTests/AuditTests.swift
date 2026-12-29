@@ -105,3 +105,107 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(old.safeToSpend(at: morning, calendar: denver)?.safeToday == 30)
     }
 }
+
+@Suite struct AuditSpokenForTests {
+    private func entry(_ category: String, _ amount: Double, _ date: Date = d(2026, 12, 5)) -> LedgerEntry { LedgerEntry(date: date, amount: amount, category: category, isIncome: false, ledgerScope: "personal") }
+    private let lines = [PlanLine(name: "Mortgage", monthlyLimit: 3150, isFlexible: false, dueDay: 3), PlanLine(name: "Groceries", monthlyLimit: 1850, isFlexible: true),
+                         PlanLine(name: "Car repairs", monthlyLimit: 150, isFlexible: false, isFund: true), PlanLine(name: "Tax reserve", monthlyLimit: 850, isFlexible: false)]
+    private func spokenFor(_ entries: [LedgerEntry], _ assigned: [(target: String, kind: String, amount: Double)] = []) -> Double {
+        Affordability.spokenFor(entries: entries, lines: lines, assigned: assigned, taxLineName: "tax reserve", now: d(2026, 12, 20), calendar: utc)
+    }
+
+    @Test func countsOverspendingAndNetSentBeyondThePlan() {
+        #expect(spokenFor([entry("Mortgage", 3150), entry("Groceries", 1000)]) == 0)
+        #expect(spokenFor([entry("Mortgage", 3150), entry("Groceries", 3000)]) == 1150)
+        #expect(spokenFor([entry("Mortgage", 3200), entry("Old category", 40)]) == 90)
+        #expect(spokenFor([entry("Groceries", 3000, d(2026, 11, 30))]) == 0)                      // last month's
+        #expect(spokenFor([entry("Car repairs", 1800), entry("Tax reserve", 5000)]) == 0)         // paid from their own balances
+        #expect(spokenFor([], [("Peace Number", "extra", 2000), ("Car repairs", "fund", 150)]) == 2000)
+        #expect(spokenFor([], [("Car repairs", "fund", 400), ("Mortgage", "bill", 3150)]) == 250)
+    }
+
+    @Test func neverOffersMoneyThatIsSpokenFor() {
+        let safe = SafeToSpend(safeToday: 0, dailyAllowance: 0, spentToday: 0, flexibleLeft: 300, flexibleLimit: 1850, daysLeft: 12)
+        func month(_ m: Int, _ y: Int, received: Double, cumulative: Double) -> ForecastMonth {
+            ForecastMonth(monthStart: d(y, m, 1, 0), receivedNet: received, expectedNet: 0, planned: 8000, jobs: [], overdueJobs: [], cumulative: cumulative)
+        }
+        let forecast = [month(12, 2026, received: 10_000, cumulative: 2000), month(1, 2027, received: 8000, cumulative: 2000)]
+        func ask(_ amount: Double, month: Date, spokenFor: Double) -> AffordabilityVerdict {
+            Affordability.evaluate(amount: amount, in: month, now: d(2026, 12, 20), safe: safe, forecast: forecast, spokenFor: spokenFor, calendar: utc)
+        }
+        #expect(ask(1500, month: d(2026, 12, 1), spokenFor: 0).level == .tight)
+        #expect(ask(1500, month: d(2026, 12, 1), spokenFor: 2000).level == .notYet)
+        #expect(ask(1500, month: d(2026, 12, 1), spokenFor: 2000).fitsInMonth == nil)
+        #expect(ask(1500, month: d(2027, 1, 1), spokenFor: 0).level == .tight)
+        #expect(ask(1500, month: d(2027, 1, 1), spokenFor: 2000).level == .notYet)
+    }
+}
+
+@Suite struct AuditBillTests {
+    private func pay(_ date: Date, _ amount: Double = 2650) -> LedgerEntry { LedgerEntry(date: date, amount: amount, category: "Mortgage", isIncome: false, ledgerScope: "personal", title: "Acme Mortgage") }
+
+    @Test func aPaymentJustBeforeTheFirstCoversTheNewMonth() {
+        let early = [pay(d(2026, 11, 29))]
+        #expect(BillPayments.paid("Mortgage", dueDay: 1, in: d(2026, 12, 2), entries: early, now: d(2026, 12, 2), calendar: utc) == 2650)
+        #expect(BillPayments.paid("Mortgage", dueDay: 1, in: d(2026, 12, 1), entries: early, now: d(2026, 11, 30), calendar: utc) == 2650)
+        #expect(BillPayments.paid("Mortgage", dueDay: 12, in: d(2026, 12, 2), entries: early, now: d(2026, 12, 2), calendar: utc) == 0)      // 13 days early: last month's
+        #expect(BillPayments.paid("Mortgage", dueDay: 31, in: d(2026, 11, 2), entries: early, now: d(2026, 11, 30), calendar: utc) == 2650)  // its own month
+        #expect(BillPayments.paid("Mortgage", dueDay: 1, in: d(2026, 12, 2), entries: early + [pay(d(2026, 12, 1), -2650)], now: d(2026, 12, 2), calendar: utc) == 0)
+        #expect(BillPayments.paid("Mortgage", dueDay: 1, in: d(2026, 12, 2), entries: [pay(d(2026, 12, 9))], now: d(2026, 12, 2), calendar: utc) == 0)     // not posted yet
+    }
+
+    @Test func aBillPaidEarlyIsNotListedAgain() {
+        let bills = [(name: "Mortgage", dueDay: 1, amount: 2650.0, paidThisMonth: true)]
+        func due(_ now: Date, _ until: Date, early: Set<String> = [], recurring: [RecurringCharge] = []) -> [Date] {
+            RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: early, now: now, until: until, calendar: utc).map(\.date)
+        }
+        #expect(due(d(2026, 11, 30), d(2026, 12, 20)) == [d(2026, 12, 1, 0)])
+        #expect(due(d(2026, 11, 30), d(2026, 12, 20), early: ["Mortgage"]) == [])
+        #expect(due(d(2026, 11, 30), d(2027, 1, 2), early: ["Mortgage"]) == [d(2027, 1, 1, 0)])
+        // The bank's own monthly charge on the 29th is the bill due on the 1st, not another one.
+        let charge = RecurringCharge(key: "acme mortgage", name: "Acme Mortgage", ledgerScope: "personal", category: "Mortgage", cadence: .monthly, lastDate: d(2026, 11, 29, 0), lastAmount: 2650,
+                                     typicalAmount: 2650, nextDate: d(2026, 12, 29, 0), count: 6, previousAmount: nil, isFixedAmount: true, mayHaveStopped: false)
+        #expect(due(d(2026, 12, 2), d(2027, 1, 5), recurring: [charge]) == [d(2027, 1, 1, 0)])
+        #expect(due(d(2026, 12, 2), d(2026, 12, 30), recurring: [charge]) == [d(2026, 12, 29, 0)])
+    }
+}
+
+@Suite struct AuditBankLinkTests {
+    private let chase = UUID(), truck = UUID()
+
+    @Test func aLinkFollowsAReconnectedBank() {
+        let debts = [(id: chase, name: "Chase Visa", accountID: "old" as String?), (id: truck, name: "Truck loan", accountID: nil)]
+        #expect(BankLinks.repaired(debts: debts, accounts: [("old", "CHASE VISA")]) == [:])
+        #expect(BankLinks.repaired(debts: debts, accounts: [("new", "CHASE VISA"), ("x", "Checking")]) == [chase: "new"])
+        #expect(BankLinks.repaired(debts: debts, accounts: [("new", "Freedom Card")]) == [chase: String?.none])                          // the person picks
+        #expect(BankLinks.repaired(debts: debts, accounts: [("n1", "Chase Visa"), ("n2", "Chase Visa")]) == [chase: String?.none])      // can't tell which
+        let taken = [(id: chase, name: "Card", accountID: "old" as String?), (id: truck, name: "Card", accountID: "new")]
+        #expect(BankLinks.repaired(debts: taken, accounts: [("new", "Card")]) == [chase: String?.none])                                    // already followed
+        #expect(BankLinks.repaired(debts: debts, accounts: []) == [chase: String?.none])                                                   // every bank disconnected
+    }
+
+    @Test func connectedBalancesAreMissingWithoutASession() {
+        #expect(!BankLinks.balancesExpected(lastKnownConnected: nil, hasImports: false, hasLinkedDebt: false))
+        #expect(BankLinks.balancesExpected(lastKnownConnected: true, hasImports: false, hasLinkedDebt: false))
+        #expect(BankLinks.balancesExpected(lastKnownConnected: nil, hasImports: true, hasLinkedDebt: false))      // a second device, never signed in
+        #expect(!BankLinks.balancesExpected(lastKnownConnected: false, hasImports: true, hasLinkedDebt: false))   // every bank disconnected here
+        #expect(BankLinks.balancesExpected(lastKnownConnected: false, hasImports: false, hasLinkedDebt: true))
+    }
+}
+
+@Suite struct AuditDeletedGrossTests {
+    @Test func netTakenOffABookingIsPutBackWhenItsTransferIsLinkedAgain() {
+        let old = UUID(), other = UUID()
+        let deleted = BookingNet.gone(expectedNet: 6000, ignored: [other], jobID: old, received: 2000)
+        #expect(deleted.expectedNet == 4000)
+        #expect(deleted.ignored.contains(old) && deleted.ignored.contains(other))
+        let relinked = BookingNet.linked(expectedNet: deleted.expectedNet, ignored: deleted.ignored, from: old, amount: 2000, moreToLink: false)
+        #expect(relinked?.expectedNet == 6000)
+        #expect(relinked?.ignored == [other])
+        // Two instalments are put back one at a time.
+        let first = BookingNet.linked(expectedNet: 4000, ignored: deleted.ignored, from: old, amount: 500, moreToLink: true)
+        #expect(first?.expectedNet == 4500 && first?.ignored == deleted.ignored)
+        // "Not this one" on an ordinary transfer took nothing off, so nothing goes back.
+        #expect(BookingNet.linked(expectedNet: 6000, ignored: [old], from: old, amount: 2000, moreToLink: false) == nil)
+    }
+}

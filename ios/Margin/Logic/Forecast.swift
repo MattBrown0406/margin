@@ -39,6 +39,24 @@ struct ForecastMonth: Equatable, Identifiable {
     var isRunningShort: Bool { cumulative < -0.005 }
 }
 
+/// A paid booking whose Gross is deleted goes back to booked for only the Net still to come. If the Gross is entered
+/// again and the transfers already made are linked to it, that Net has to go back on, or it's subtracted twice.
+enum BookingNet {
+    /// Kept in the booking's ignored payments to tell "its Net was taken off" from "not this one". Never a real job id.
+    private static func marker(_ jobID: UUID) -> UUID {
+        var bytes = jobID.uuid; bytes.0 ^= 0xFF; bytes.15 ^= 0xFF
+        return UUID(uuid: bytes)
+    }
+    static func gone(expectedNet: Double, ignored: [UUID], jobID: UUID, received: Double) -> (expectedNet: Double, ignored: [UUID]) {
+        (expectedNet - received, ignored + [jobID, marker(jobID)].filter { !ignored.contains($0) })
+    }
+    /// Nil when nothing was taken off for `jobID`. `moreToLink`: other transfers of that job aren't linked again yet.
+    static func linked(expectedNet: Double, ignored: [UUID], from jobID: UUID, amount: Double, moreToLink: Bool) -> (expectedNet: Double, ignored: [UUID])? {
+        guard ignored.contains(marker(jobID)) else { return nil }
+        return (expectedNet + amount, moreToLink ? ignored : ignored.filter { $0 != jobID && $0 != marker(jobID) })
+    }
+}
+
 enum CashFlowForecast {
     /// An unpaid booking keeps counting (in the current month) for this long after its expected date.
     static let overdueGraceDays = 60

@@ -52,6 +52,22 @@ struct UpcomingCharge: Equatable, Identifiable {
     var isOverdue: Bool = false
 }
 
+/// Which payments count toward a monthly bill.
+enum BillPayments {
+    /// A bill due the 1st is often paid on the 29th: a payment this many days before the due date, in the month before,
+    /// is for this bill. (It would otherwise be at least 18 days late for the last one.)
+    static let earlyDays = 10
+
+    /// Posted so far, net of refunds, toward the bill due in `month`: payments that month or up to `earlyDays` before it's due.
+    static func paid(_ category: String, dueDay: Int, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+        let start = calendar.startOfMonth(for: month), days = calendar.range(of: .day, in: .month, for: month)?.count ?? 28
+        guard let next = calendar.date(byAdding: .month, value: 1, to: start),
+              let early = calendar.date(byAdding: .day, value: min(max(1, dueDay), days) - 1 - earlyDays, to: start) else { return 0 }
+        let from = min(start, early), to = min(next, calendar.endOfDay(for: now))
+        return entries.filter { $0.isPersonalExpense && $0.category == category && $0.date >= from && $0.date < to }.total
+    }
+}
+
 enum RecurringDetector {
     /// History older than this is ignored.
     static let lookbackDays = 400
@@ -122,24 +138,26 @@ enum RecurringDetector {
     ///   day has passed come first, as overdue), a due day past the end of a short month falling on its last day;
     /// - every occurrence of each active personal recurring charge, a charge that's a little late (not stopped) shown today.
     /// A recurring charge in a listed bill's own category (the power company under Utilities) is that bill, so one
-    /// such occurrence per listed bill and month is left out rather than counted twice.
-    static func upcoming(recurring: [RecurringCharge], bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)],
+    /// such occurrence per listed bill and month is left out rather than counted twice. One that falls just before the
+    /// bill's due date counts as that bill too, even in the month before (`BillPayments.earlyDays`).
+    /// - Parameter paidEarly: bills whose next month's payment has already been made.
+    static func upcoming(recurring: [RecurringCharge], bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidEarly: Set<String> = [],
                          now: Date, until: Date, calendar: Calendar = .current) -> [UpcomingCharge] {
         let today = calendar.startOfDay(for: now)
         guard until >= today else { return [] }
-        var items: [UpcomingCharge] = [], listedBills: [String: Int] = [:]
-        let monthKey: (Date) -> String = { let p = calendar.dateComponents([.year, .month], from: $0); return "\(p.year ?? 0)-\(p.month ?? 0)" }
+        var items: [UpcomingCharge] = [], listedBills: [(category: String, due: Date)] = []
         var month = calendar.startOfMonth(for: now)
         while month <= until {
             let days = calendar.range(of: .day, in: .month, for: month)?.count ?? 28
             let isThisMonth = calendar.isSameMonth(month, now)
-            for bill in bills where !(bill.paidThisMonth && isThisMonth) {
+            let isNextMonth = calendar.monthsBetween(now, month) == 1
+            for bill in bills where !(bill.paidThisMonth && isThisMonth) && !(isNextMonth && paidEarly.contains(bill.name)) {
                 guard let due = calendar.date(byAdding: .day, value: min(max(1, bill.dueDay), days) - 1, to: month), due <= until else { continue }
                 // Unpaid and already past its day this month: still owed, so it's listed (first) as overdue.
                 let overdue = due < today
                 guard !overdue || isThisMonth else { continue }
                 items.append(UpcomingCharge(name: bill.name, date: overdue ? today : due, amount: bill.amount, isBudgetBill: true, isOverdue: overdue))
-                listedBills["\(bill.name.lowercased())|\(monthKey(due))", default: 0] += 1
+                listedBills.append((bill.name.lowercased(), due))
             }
             guard let next = calendar.date(byAdding: .month, value: 1, to: month) else { break }
             month = next
@@ -153,8 +171,11 @@ enum RecurringDetector {
                 first = false
                 occurrence = advance(charge.nextDate, by: charge.cadence, times: guardCount, calendar: calendar)
                 guard let shown else { continue }
-                let key = "\(charge.category.lowercased())|\(monthKey(shown))"
-                if let count = listedBills[key], count > 0 { listedBills[key] = count - 1; continue }
+                let same = listedBills.indices.filter { listedBills[$0].category == charge.category.lowercased() }
+                if let bill = same.first(where: { calendar.isSameMonth(listedBills[$0].due, shown) })
+                    ?? same.first(where: { (0...BillPayments.earlyDays).contains(calendar.dateComponents([.day], from: shown, to: listedBills[$0].due).day ?? -1) }) {
+                    listedBills.remove(at: bill); continue
+                }
                 items.append(UpcomingCharge(name: charge.name, date: shown, amount: charge.typicalAmount, isBudgetBill: false))
             }
         }

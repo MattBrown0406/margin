@@ -17,13 +17,34 @@ struct AffordabilityVerdict: Equatable, Codable {
 enum Affordability {
     private static let halfCent = 0.005
 
-    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], calendar: Calendar = .current) -> AffordabilityVerdict {
+    /// This month's money beyond the plan that isn't free, though the forecast (Net against the plan) counts it as
+    /// surplus: spending over the plan, and Net assigned beyond it (extra sent to a fund). Funds and the tax line are
+    /// left out of the spending, since a repair or a tax payment comes out of the balance saved for it.
+    static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String,
+                          now: Date, calendar: Calendar = .current) -> Double {
+        let tomorrow = calendar.endOfDay(for: now)
+        let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) }
+        let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        var flexible = -lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }, over = 0.0
+        for (category, amount) in spent {
+            guard let line = byName[category] else { over += max(0, amount); continue }
+            if line.isFlexible { flexible += amount }
+            else if !line.isFund, category.caseInsensitiveCompare(taxLineName) != .orderedSame { over += max(0, amount - line.monthlyLimit) }
+        }
+        let extra = AllocationTarget.Kind.extra.rawValue, saved = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue]
+        let savedByLine = Dictionary(assigned.filter { saved.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
+        let beyondPlan = assigned.filter { $0.kind == extra }.reduce(0) { $0 + $1.amount } + savedByLine.reduce(0) { $0 + max(0, $1.value - (byName[$1.key]?.monthlyLimit ?? 0)) }
+        return ((max(0, flexible) + over + beyondPlan) * 100).rounded() / 100
+    }
+
+    /// - Parameter spokenFor: this month's surplus that's already spent or saved (`spokenFor(entries:…)`).
+    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], spokenFor: Double = 0, calendar: Calendar = .current) -> AffordabilityVerdict {
         let monthName = month.formatted(.dateTime.month(.wide))
         let monthsAway = calendar.monthsBetween(now, month)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
         let currentStart = calendar.startOfMonth(for: now)
         // Earliest month (after this one) where buying it leaves that month and the ones after it covered.
-        let fitsLater = forecast.first { $0.monthStart > currentStart && $0.monthStart >= calendar.startOfMonth(for: month) && headroom(at: $0, in: forecast) >= amount - halfCent }?.monthStart
+        let fitsLater = forecast.first { $0.monthStart > currentStart && $0.monthStart >= calendar.startOfMonth(for: month) && headroom(at: $0, in: forecast) - spokenFor >= amount - halfCent }?.monthStart
 
         if monthsAway <= 0 {
             // Only personal Net funds the plan. Until Net already received covers this month's plan, flexible
@@ -45,7 +66,7 @@ enum Affordability {
             }
             let shortfall = amount - safe.flexibleLeft
             // Unassigned Net is spendable only as far as later months don't need this month's surplus.
-            let unassignedReceived = min(max(0, (target?.inHand ?? 0) - (target?.planned ?? 0)), target.map { headroom(at: $0, in: forecast) } ?? 0)
+            let unassignedReceived = min(max(0, (target?.inHand ?? 0) - (target?.planned ?? 0)), target.map { headroom(at: $0, in: forecast) } ?? 0) - spokenFor
             if unassignedReceived >= shortfall - halfCent {
                 return AffordabilityVerdict(level: .tight, headline: "Only if you use income you haven’t assigned yet.",
                                             details: ["It’s \(shortfall.money) more than your flexible money left.", "You have \(unassignedReceived.money) of this month’s Net not assigned to the plan."],
@@ -56,7 +77,7 @@ enum Affordability {
                                         newDailyAllowance: nil, fitsInMonth: fitsLater, suggestedMonthlySetAside: nil)
         }
 
-        let running = target.map { headroom(at: $0, in: forecast) } ?? 0
+        let running = (target.map { headroom(at: $0, in: forecast) } ?? 0) - spokenFor
         if running >= amount - halfCent {
             return AffordabilityVerdict(level: running >= amount * 1.5 ? .comfortable : .tight,
                                         headline: "Yes, if booked work pays as expected.",

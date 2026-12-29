@@ -74,7 +74,7 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
         isWorking = true; defer { isWorking = false }
         do {
             _ = try await api.request("/v1/account", method: "DELETE", as: DeletedResponse.self)
-            clearSession()
+            clearSession(); UserDefaults.standard.set(false, forKey: BankSyncViewModel.connectedKey)
             message = "Your Stabilis account and bank connections were deleted. Your budget stays on your devices."
         } catch {
             refresh()   // a 401 clears the session; show the signed-out state rather than a dead Delete button

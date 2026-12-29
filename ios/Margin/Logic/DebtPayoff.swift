@@ -178,3 +178,26 @@ enum DebtPayoff {
         Comparison(plan: plan(debts, strategy: strategy, extra: extra), minimumsOnly: plan(debts, strategy: strategy, extra: 0, rollover: false))
     }
 }
+
+/// Debts that follow a connected bank account, and whether connected balances are missing from what's on screen.
+enum BankLinks {
+    /// Reconnecting a bank gives its accounts new ids. Given a complete list of connected accounts, returns the debts
+    /// whose linked account is gone, each with the one unclaimed account of the same name, or nil when there isn't
+    /// exactly one: the debt then keeps its balance and can be linked again by hand.
+    static func repaired(debts: [(id: UUID, name: String, accountID: String?)], accounts: [(id: String, name: String)]) -> [UUID: String?] {
+        let live = Set(accounts.map(\.id)), claimed = Set(debts.compactMap(\.accountID))
+        let gone = debts.filter { debt in debt.accountID.map { !live.contains($0) } ?? false }
+        let same: (String, String) -> Bool = { $0.caseInsensitiveCompare($1) == .orderedSame }
+        return gone.reduce(into: [:]) { result, debt in
+            let matches = accounts.filter { !claimed.contains($0.id) && same($0.name, debt.name) }
+            let unique = matches.count == 1 && gone.filter { same($0.name, debt.name) }.count == 1
+            result.updateValue(unique ? matches[0].id : nil, forKey: debt.id)
+        }
+    }
+
+    /// Whether connected balances belong in net worth though this device can't load them (nobody signed in here).
+    /// - Parameters:
+    ///   - lastKnownConnected: whether banks were connected the last time this device could ask; nil if it never has.
+    ///   - hasImports: the ledger (synced from other devices) has bank-imported entries.
+    static func balancesExpected(lastKnownConnected: Bool?, hasImports: Bool, hasLinkedDebt: Bool) -> Bool { hasLinkedDebt || (lastKnownConnected ?? hasImports) }
+}

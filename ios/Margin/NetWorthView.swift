@@ -14,6 +14,8 @@ struct NetWorthView: View {
     @State private var adding = false
     /// Set once the bank balances are known (or there are none to know), so a failed load never writes a snapshot.
     @State private var balancesKnown = false
+    /// The load has finished, so balances that aren't known are missing rather than on their way.
+    @State private var loaded = false
 
     private static let assetTypes: Set<String> = ["depository", "investment", "brokerage"]
     private static let debtTypes: Set<String> = ["credit", "loan"]
@@ -24,7 +26,7 @@ struct NetWorthView: View {
         let linked = Set(debts.compactMap(\.linkedAccountID))
         return connectedAccounts.filter { Self.debtTypes.contains($0.type) && !linked.contains($0.id) }
     }
-    private var missingBalances: Bool { (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
+    private var missingBalances: Bool { (loaded && !balancesKnown) || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
     private var assetsTotal: Double { assets.reduce(0) { $0 + $1.value } + connectedAssets.reduce(0) { $0 + ($1.currentBalance ?? 0) } }
     private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + connectedDebts.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }
 
@@ -82,19 +84,23 @@ struct NetWorthView: View {
             if bank.connections.flatMap(\.accounts).contains(where: { $0.currency != "USD" }) {
                 Section { Text("Totals use USD. Accounts in other currencies are shown under Bank accounts.").font(.caption) }
             }
-            if missingBalances { Section { Text("A connected balance is unavailable. This month’s snapshot will update when it returns.").font(.caption) } }
+            if missingBalances { Section { Text(bank.isConfigured ? "A connected balance is unavailable. This month’s snapshot will update when it returns."
+                                                  : "Your connected bank balances aren’t included. Sign in from Settings to load them; this month’s snapshot will update then.").font(.caption) } }
             if let error = bank.errorMessage { Section { Text(error).font(.caption).foregroundStyle(.secondary) } }
         }
         .numberPadDone().navigationTitle("Net worth")
         .task {
-            balancesKnown = false
+            balancesKnown = false; loaded = false
             let wasConfigured = bank.isConfigured
             await bank.load()
             // Without a working bank connection, connected balances are unknown: show what's known but don't record it
             // (unless nothing here depends on the bank).
-            let loaded = bank.isConfigured && bank.errorMessage == nil
-            balancesKnown = loaded || (!wasConfigured && debts.allSatisfy { $0.linkedAccountID == nil })
-            if loaded { followBankBalances() }
+            let reached = bank.isConfigured && bank.errorMessage == nil
+            let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
+            if reached { repairLinks(); followBankBalances() }
+            balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: BankSyncViewModel.lastKnownConnected, hasImports: hasImports,
+                                                                                      hasLinkedDebt: debts.contains { $0.linkedAccountID != nil }))
+            loaded = true
             recordSnapshot(into: removeDuplicateSnapshots())
         }
         .onChange(of: [assetsTotal, debtsTotal]) { recordSnapshot(into: currentSnapshot) }
@@ -121,6 +127,19 @@ struct NetWorthView: View {
             debt.balance = max(0, balance); changed = true
         }
         if changed { try? context.save() }
+    }
+    /// Debts still linked to an account from before a bank was reconnected (or disconnected): see `BankLinks.repaired`.
+    private func repairLinks() {
+        // A connection just made may not have its accounts yet; an incomplete list says nothing about what's gone.
+        guard bank.connections.allSatisfy({ !$0.accounts.isEmpty }) else { return }
+        let accounts = bank.connections.flatMap(\.accounts)
+        let live = Set(accounts.map(\.id))
+        let candidates = accounts.filter { Self.debtTypes.contains($0.type) && $0.currency == "USD" }
+        let links = BankLinks.repaired(debts: debts.filter { $0.linkedAccountID.map { !live.contains($0) } ?? false || candidates.map(\.id).contains($0.linkedAccountID ?? "") }
+            .map { ($0.id, $0.name, $0.linkedAccountID) }, accounts: candidates.map { ($0.id, $0.name) })
+        guard !links.isEmpty else { return }
+        for debt in debts { if let link = links[debt.id] { debt.linkedAccountID = link } }
+        try? context.save()
     }
     private func link(_ debt: Debt, to account: BankAccountDTO) {
         debt.linkedAccountID = account.id

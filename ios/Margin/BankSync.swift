@@ -50,6 +50,11 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
 
     private var api: MarginAPI? { MarginAPI.signedIn() }
     var isConfigured: Bool { api != nil }
+    /// Whether banks were connected the last time this device could ask the service; nil if it never has.
+    static let connectedKey = "margin.bankConnected"
+    static var lastKnownConnected: Bool? { UserDefaults.standard.object(forKey: connectedKey) as? Bool }
+    /// Connections as the service reports them (clearing the list on sign-out says nothing about them).
+    private func received(_ latest: [BankConnectionDTO]) { connections = latest; UserDefaults.standard.set(!latest.isEmpty, forKey: Self.connectedKey) }
 
     /// Set while Plaid Link runs in update mode to repair an existing connection's login.
     private var repairingItemID: String?
@@ -66,7 +71,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         await work {
             let latest = try await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self)
             guard currentAPI.sessionToken == self.api?.sessionToken else { return }
-            self.connections = latest.connections
+            self.received(latest.connections)
         }
         if api == nil { connections = []; reviewTransactions = [] }
     }
@@ -85,7 +90,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         guard let api else { errorMessage = Self.sessionEnded; return }
         await work {
             _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self)
-            self.connections = try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections
+            self.received(try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections)
         }
     }
     func sync(_ connection: BankConnectionDTO) async {
@@ -102,7 +107,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
             self.reviewTransactions = self.reviewTransactions.filter { !accountIDs.contains($0.accountId) } + synced
         }
         // Refresh either way: balances change after a sync, and a failed sync may have flagged the login.
-        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections { connections = fresh }
+        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections { received(fresh) }
     }
     func disconnect(_ connection: BankConnectionDTO) async {
         guard let api else { errorMessage = Self.sessionEnded; return }
@@ -110,7 +115,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         await work {
             _ = try await api.request("/v1/plaid/connections/\(connection.itemId)", method: "DELETE", as: Result.self)
             let accountIDs = Set(connection.accounts.map(\.id))
-            self.connections.removeAll { $0.id == connection.id }; self.reviewTransactions.removeAll { accountIDs.contains($0.accountId) }
+            self.received(self.connections.filter { $0.id != connection.id }); self.reviewTransactions.removeAll { accountIDs.contains($0.accountId) }
         }
     }
     private static let sessionEnded = "Your session ended. Sign in again in Settings."

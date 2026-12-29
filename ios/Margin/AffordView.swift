@@ -51,8 +51,13 @@ struct AffordView: View {
     private var forecast: [ForecastMonth] {
         MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now).forecast
     }
+    private var spokenFor: Double {
+        Affordability.spokenFor(entries: entries, lines: categories.map(\.planLine),
+                                assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
+                                taxLineName: FinanceSettings.pick(settingsList)?.taxLineName ?? "Tax reserve", now: now)
+    }
     private var verdict: AffordabilityVerdict? {
-        Double(moneyInput: amount).map { Affordability.evaluate(amount: $0, in: targetMonth, now: now, safe: safe, forecast: forecast) }
+        Double(moneyInput: amount).map { Affordability.evaluate(amount: $0, in: targetMonth, now: now, safe: safe, forecast: forecast, spokenFor: spokenFor) }
     }
 
     var body: some View { NavigationStack { Form {

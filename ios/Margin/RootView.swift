@@ -339,10 +339,10 @@ struct PlanView: View {
             Text("Due dates stay separate from everyday spending so nothing sneaks up on you.").foregroundStyle(.secondary)
             // The tax line and sinking funds have due days for planning, but they're set-asides, not bills.
             let taxLine = FinanceSettings.pick(financeSettings)?.taxLineName ?? "Tax reserve"
-            let posted = transactions.map(\.ledgerEntry).personalSpendingThisMonth(through: .now)
+            let entries = transactions.map(\.ledgerEntry)
             ForEach(categories.filter { $0.dueDay != nil && !$0.isFund && $0.name.caseInsensitiveCompare(taxLine) != .orderedSame }.sorted { ($0.dueDay ?? 0) < ($1.dueDay ?? 0) }) { bill in
                 // Net of refunds: a credit alone (or a charge fully refunded) doesn't mean the bill was paid.
-                let paidAmount = posted[bill.name, default: 0]
+                let paidAmount = BillPayments.paid(bill.name, dueDay: bill.dueDay ?? 1, in: .now, entries: entries, now: .now)
                 let paid = paidAmount > 0.005
                 HStack(spacing: 12) {
                     VStack { Text("DUE").font(.caption2.bold()); Text("\(bill.dueDay ?? 0)").font(.title3.bold()) }
@@ -464,9 +464,12 @@ struct RecordNetTransferView: View {
             if let existing {
                 // A standalone transfer may have been marked as a booking's payment; that mark follows it to the job.
                 if let old = existing.jobID, let job = grossEntry.jobID, old != job {
+                    let more = transactions.contains { $0.jobID == old && $0.id != existing.id }
                     for booking in bookedJobs {
                         if booking.paidJobID == old { booking.paidJobID = job }
-                        if booking.ignoredPaymentIDs.contains(old) { booking.ignoredPaymentIDs = booking.ignoredPaymentIDs.map { $0 == old ? job : $0 } }
+                        if let restored = BookingNet.linked(expectedNet: booking.expectedNet, ignored: booking.ignoredPaymentIDs, from: old, amount: existing.amount, moreToLink: more) {
+                            (booking.expectedNet, booking.ignoredPaymentIDs) = restored
+                        } else if booking.ignoredPaymentIDs.contains(old) { booking.ignoredPaymentIDs = booking.ignoredPaymentIDs.map { $0 == old ? job : $0 } }
                     }
                 }
                 existing.jobID = grossEntry.jobID; try? context.save(); dismiss(); return
@@ -552,8 +555,8 @@ struct ActivityView: View {
             if !remaining.contains(where: { $0.jobID == id }) { job.status = "booked"; job.paidJobID = nil }
             else if job.status == "paid", removedGross.contains(id), !remainingGross.contains(id), job.expectedNet - netLeft > 0.005 {
                 // Those Nets are already counted; they must not be matched as this booking's payment either.
-                job.expectedNet -= netLeft; job.status = "booked"; job.paidJobID = nil
-                if !job.ignoredPaymentIDs.contains(id) { job.ignoredPaymentIDs.append(id) }
+                (job.expectedNet, job.ignoredPaymentIDs) = BookingNet.gone(expectedNet: job.expectedNet, ignored: job.ignoredPaymentIDs, jobID: id, received: netLeft)
+                job.status = "booked"; job.paidJobID = nil
             }
         }
         // A deleted job's set-aside decision goes with it (a job entered again is offered a set-aside again).
