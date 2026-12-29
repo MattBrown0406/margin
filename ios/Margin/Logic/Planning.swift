@@ -55,7 +55,7 @@ struct SpendingChange {
     static func explain(entries: [LedgerEntry], lines: [PlanLine], previous: WidgetSnapshot?, now: Date,
                         calendar: Calendar = .current) -> SpendingChange {
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
-        let old = previous.flatMap { calendar.isDate($0.day, inSameDayAs: yesterday) ? $0 : nil }
+        let old = previous.flatMap { $0.isFor(yesterday, calendar: calendar) ? $0 : nil }
         let past = old ?? WidgetSnapshot(entries: entries.filter { $0.date < calendar.startOfDay(for: now) },
                                          lines: lines, now: yesterday, calendar: calendar)
         let current = WidgetSnapshot(entries: entries, lines: lines, now: now, calendar: calendar)

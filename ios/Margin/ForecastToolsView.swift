@@ -8,7 +8,7 @@ struct SpendingExplanationView: View {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.appGroup)
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
         let previous = [WidgetSnapshot.load(from: defaults), WidgetSnapshot.previous(from: defaults)]
-            .compactMap { $0 }.first { Calendar.current.isDate($0.day, inSameDayAs: yesterday) }
+            .compactMap { $0 }.first { $0.isFor(yesterday) }
         let change = SpendingChange.explain(entries: transactions.map(\.ledgerEntry), lines: categories.map(\.planLine), previous: previous, now: .now)
         List {
             Section {

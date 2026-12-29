@@ -46,6 +46,9 @@ struct WidgetSnapshot: Codable, Equatable {
     var scheduled: [ScheduledSpend]?
     var monthStart: Date
     var day: Date
+    /// "2026-10-05". `day` is midnight where it was recorded, which is the day (and maybe the month) before for someone
+    /// who has since travelled west. Nil in snapshots saved before this field.
+    var dayKey: String?
     var flexibleLimit: Double
     var spentBeforeToday: Double
     var spentToday: Double
@@ -53,6 +56,7 @@ struct WidgetSnapshot: Codable, Equatable {
     init(entries: [LedgerEntry], lines: [PlanLine], now: Date, calendar: Calendar = .current) {
         let safe = SafeToSpend.compute(entries: entries, lines: lines, now: now, calendar: calendar)
         monthStart = calendar.startOfMonth(for: now); day = calendar.startOfDay(for: now)
+        dayKey = calendar.dayKey(for: now)
         flexibleLimit = safe.flexibleLimit; spentToday = safe.spentToday
         // From the entries, not limit − flexibleLeft: flexibleLeft stops at 0, which would understate an overspend.
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name))
@@ -66,15 +70,19 @@ struct WidgetSnapshot: Codable, Equatable {
 
     /// The allowance at `now`, or nil when the snapshot is from another month (the app must refresh it).
     func safeToSpend(at now: Date, calendar: Calendar = .current) -> SafeToSpend? {
-        guard calendar.isSameMonth(monthStart, now) else { return nil }
-        if calendar.isDate(day, inSameDayAs: now) { return .make(limit: flexibleLimit, spentBeforeToday: spentBeforeToday, spentToday: spentToday, now: now, calendar: calendar) }
-        guard now > day else { return nil }
+        let recorded = key(calendar), today = calendar.dayKey(for: now)
+        guard recorded.prefix(7) == today.prefix(7) else { return nil }
+        if recorded == today { return .make(limit: flexibleLimit, spentBeforeToday: spentBeforeToday, spentToday: spentToday, now: now, calendar: calendar) }
+        guard today > recorded else { return nil }
         let number = calendar.component(.day, from: now)
         let due = scheduled?.first { $0.day == number }
         let pastCredits = scheduled?.filter { $0.day < number }.reduce(0) { $0 + $1.refunds } ?? 0
         let before = spentBeforeToday + spentToday + pastCredits - (due?.purchases ?? 0)
         return .make(limit: flexibleLimit, spentBeforeToday: before, spentToday: (due?.purchases ?? 0) + (due?.refunds ?? 0), now: now, calendar: calendar)
     }
+
+    private func key(_ calendar: Calendar) -> String { dayKey ?? calendar.dayKey(for: day) }
+    func isFor(_ date: Date, calendar: Calendar = .current) -> Bool { key(calendar) == calendar.dayKey(for: date) }
 
     static func load(from defaults: UserDefaults?) -> WidgetSnapshot? {
         defaults?.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode(WidgetSnapshot.self, from: $0) }
@@ -84,8 +92,7 @@ struct WidgetSnapshot: Codable, Equatable {
     }
     func save(to defaults: UserDefaults?) {
         if let data = defaults?.data(forKey: Self.defaultsKey),
-           let last = try? JSONDecoder().decode(Self.self, from: data), last.day < day,
-           !Calendar.current.isDate(last.day, inSameDayAs: day) {
+           let last = try? JSONDecoder().decode(Self.self, from: data), last.key(.current) < key(.current) {
             defaults?.set(data, forKey: Self.defaultsKey + ".previous")
         }
         if let data = try? JSONEncoder().encode(self) { defaults?.set(data, forKey: Self.defaultsKey) }

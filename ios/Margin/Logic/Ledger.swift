@@ -40,6 +40,8 @@ extension Calendar {
         let parts = dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
     }
+    /// "2026-10-05": a day that reads the same in every time zone.
+    func dayKey(for date: Date) -> String { monthKey(for: date) + String(format: "-%02d", component(.day, from: date)) }
 }
 
 extension Sequence where Element == LedgerEntry {
