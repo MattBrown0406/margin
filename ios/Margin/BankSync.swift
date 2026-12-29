@@ -47,6 +47,8 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
     @Published var isWorking = false
     @Published var errorMessage: String?
     @Published var linkToken: String?
+    /// `connections` is what the service last reported, not an empty list because nothing has loaded.
+    private(set) var hasLoaded = false
 
     private var api: MarginAPI? { MarginAPI.signedIn() }
     var isConfigured: Bool { api != nil }
@@ -54,7 +56,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
     static let connectedKey = "margin.bankConnected"
     static var lastKnownConnected: Bool? { UserDefaults.standard.object(forKey: connectedKey) as? Bool }
     /// Connections as the service reports them (clearing the list on sign-out says nothing about them).
-    private func received(_ latest: [BankConnectionDTO]) { connections = latest; UserDefaults.standard.set(!latest.isEmpty, forKey: Self.connectedKey) }
+    private func received(_ latest: [BankConnectionDTO]) { connections = latest; hasLoaded = true; UserDefaults.standard.set(!latest.isEmpty, forKey: Self.connectedKey) }
 
     /// Set while Plaid Link runs in update mode to repair an existing connection's login.
     private var repairingItemID: String?
@@ -64,7 +66,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         objectWillChange.send()   // sign-in state may have changed while this screen was hidden
         let currentAPI = api
         if loadedSession != currentAPI?.sessionToken {
-            connections = []; reviewTransactions = []; errorMessage = nil
+            connections = []; reviewTransactions = []; errorMessage = nil; hasLoaded = false
             loadedSession = currentAPI?.sessionToken
         }
         guard let currentAPI else { return }
@@ -73,7 +75,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
             guard currentAPI.sessionToken == self.api?.sessionToken else { return }
             self.received(latest.connections)
         }
-        if api == nil { connections = []; reviewTransactions = [] }
+        if api == nil { connections = []; reviewTransactions = []; hasLoaded = false }
     }
     func beginLink(repairing connection: BankConnectionDTO? = nil) async {
         guard let api else { errorMessage = "Sign in with Apple in Settings before connecting a bank."; return }
@@ -132,6 +134,7 @@ struct BankAccountsView: View {
     @StateObject private var model = BankSyncViewModel()
     @Query private var categories: [BudgetCategory]
     @Query private var rules: [MerchantRule]
+    @Query private var debts: [Debt]
     @AppStorage("margin.bankAccountScopes") private var accountScopesJSON = "{}"
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
     @State private var reviewScopes: [String: String] = [:]
@@ -250,8 +253,17 @@ struct BankAccountsView: View {
         }
         #endif
         .confirmationDialog("Disconnect \(pendingDisconnect?.institutionName ?? "bank")?", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { if let connection = pendingDisconnect { Task { await model.disconnect(connection) } } }
+            Button("Disconnect", role: .destructive) { if let connection = pendingDisconnect { Task { await disconnect(connection) } } }
         } message: { Text("Stabilis stops syncing this bank. Transactions you already imported stay in your ledger.") }
+    }
+
+    /// Debts that followed one of its accounts keep their balance and go back to being updated by hand.
+    private func disconnect(_ connection: BankConnectionDTO) async {
+        await model.disconnect(connection)
+        guard !model.connections.contains(where: { $0.id == connection.id }), model.errorMessage == nil else { return }
+        let accounts = Set(connection.accounts.map(\.id))
+        for debt in debts where debt.linkedAccountID.map(accounts.contains) == true { debt.linkedAccountID = nil }
+        try? context.save()
     }
 
     private func categoryOptions(for scope: String) -> [String] {

@@ -95,7 +95,7 @@ struct NetWorthView: View {
             await bank.load()
             // Without a working bank connection, connected balances are unknown: show what's known but don't record it
             // (unless nothing here depends on the bank).
-            let reached = bank.isConfigured && bank.errorMessage == nil
+            let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil
             let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
             if reached { repairLinks(); followBankBalances() }
             balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: BankSyncViewModel.lastKnownConnected, hasImports: hasImports,

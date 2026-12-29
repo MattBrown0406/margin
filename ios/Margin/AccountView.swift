@@ -69,16 +69,19 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
     }
     private func clearSession() { tokens.delete(); refresh() }
 
-    func deleteAccount() async {
-        guard let api = MarginAPI.signedIn() else { clearSession(); message = "Your session ended. Sign in again to delete your account."; return }
+    /// True once the service has deleted the account.
+    func deleteAccount() async -> Bool {
+        guard let api = MarginAPI.signedIn() else { clearSession(); message = "Your session ended. Sign in again to delete your account."; return false }
         isWorking = true; defer { isWorking = false }
         do {
             _ = try await api.request("/v1/account", method: "DELETE", as: DeletedResponse.self)
             clearSession(); UserDefaults.standard.set(false, forKey: BankSyncViewModel.connectedKey)
             message = "Your Stabilis account and bank connections were deleted. Your budget stays on your devices."
+            return true
         } catch {
             refresh()   // a 401 clears the session; show the signed-out state rather than a dead Delete button
             message = isSignedIn ? error.localizedDescription : "Your session ended. Sign in again to delete your account."
+            return false
         }
     }
 
@@ -141,7 +144,14 @@ struct AccountView: View {
         .navigationTitle("Settings")
         .task { await account.checkAppleCredential() }
         .confirmationDialog("Delete your Stabilis account?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete account", role: .destructive) { Task { await account.deleteAccount() } }
+            Button("Delete account", role: .destructive) {
+                Task {
+                    // Every bank went with it, so debts that followed one keep their balance and are updated by hand again.
+                    guard await account.deleteAccount() else { return }
+                    for debt in (try? context.fetch(FetchDescriptor<Debt>())) ?? [] where debt.linkedAccountID != nil { debt.linkedAccountID = nil }
+                    try? context.save()
+                }
+            }
         } message: { Text("This disconnects every bank and deletes what the Stabilis service stores about you. Your budget on this device isn’t affected.") }
     }
 }

@@ -15,6 +15,8 @@ struct AskContext: Encodable {
     let flexibleLeftThisMonth: Double
     let daysLeftInMonth: Int
     let monthlyPlan: Double
+    /// Part of this month's `gap` that isn't free: spent over the plan, or already saved.
+    let surplusAlreadySpentOrSaved: Double
     let flexibleCategories: [Category]
     let bills: [Bill]
     let forecast: [Month]
@@ -126,7 +128,7 @@ struct AffordView: View {
         let goal = goals.first { $0.name.localizedCaseInsensitiveContains("peace") } ?? goals.first
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
-            flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
+            flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit }, surplusAlreadySpentOrSaved: spokenFor,
             flexibleCategories: categories.filter(\.isFlexible).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
             bills: categories.compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
             forecast: forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), carriedInFromLastMonth: $0.carriedIn, receivedNet: $0.receivedNet, expectedNet: $0.expectedNet, planned: $0.planned, gap: $0.gap, runningTotal: $0.cumulative) },
