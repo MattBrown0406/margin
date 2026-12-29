@@ -69,7 +69,7 @@ test('a deletion cut off by a restart no longer blocks linking a bank', async ()
   } finally { await f.close(); }
 });
 
-test('a deploy lets a request in progress finish before the service stops', async () => {
+for (const hungUp of [false, true]) test(`a deploy lets a request in progress finish before the service stops${hungUp ? ', even if the phone hung up' : ''}`, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-term-')), port = 20000 + crypto.randomInt(20000);
   // Plaid is a stub: the exchange takes long enough for the stop signal to arrive in the middle of it.
   await fs.writeFile(path.join(dir, 'stub.mjs'), `globalThis.fetch = async url => { const p = new URL(url).pathname; if (p.includes('exchange')) { process.stdout.write('EXCHANGING\\n'); await new Promise(r => setTimeout(r, 400)); } return new Response(JSON.stringify(p.includes('exchange') ? { item_id: 'i1', access_token: 't' } : { accounts: [] })); };`);
@@ -79,11 +79,24 @@ test('a deploy lets a request in progress finish before the service stops', asyn
   try {
     await saw('listening');
     const exchanging = saw('EXCHANGING');
-    const reply = fetch(`http://127.0.0.1:${port}/v1/plaid/exchange`, { method: 'POST', headers: { authorization: `Bearer ${session}` }, body: JSON.stringify({ publicToken: 'p' }) }).then(r => r.status, () => 'dropped');
-    await exchanging; const stopped = Date.now(); child.kill('SIGTERM');
-    assert.equal(await reply, 201);
+    const phone = new AbortController();
+    const reply = fetch(`http://127.0.0.1:${port}/v1/plaid/exchange`, { method: 'POST', headers: { authorization: `Bearer ${session}` }, body: JSON.stringify({ publicToken: 'p' }), signal: phone.signal }).then(r => r.status, () => 'dropped');
+    await exchanging; const stopped = Date.now();
+    if (hungUp) { phone.abort(); await new Promise(resolve => setTimeout(resolve, 50)); }
+    child.kill('SIGTERM');
+    assert.equal(await reply, hungUp ? 'dropped' : 201);
     assert.deepEqual(await exited, { code: 0, signal: null });
     assert.ok(Date.now() - stopped < 10_000);
     assert.deepEqual(Object.keys((await new FileStore(path.join(dir, 'data.json'), encryptionKey).getUser('matt')).items), ['i1']);
   } finally { child.kill('SIGKILL'); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('an ended session says when there are no banks left to sign in for', async () => {
+  const f = await fixture({ remove: async () => {} });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0); await f.store.revokeSessions('matt');
+    assert.deepEqual(await f.call('GET', '/v1/plaid/accounts'), { status: 401, body: { error: 'Your session has ended. Sign in again.' } });
+    await f.store.removeItem('matt', 'i1');
+    assert.equal((await f.call('GET', '/v1/plaid/accounts')).body.code, 'NO_CONNECTIONS');
+  } finally { await f.close(); }
 });

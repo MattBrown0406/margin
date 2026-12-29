@@ -55,7 +55,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
     try { await plaid.remove(accessToken); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
     await store.removeItem(userId, itemId);
   };
-  return http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     try {
       const { pathname } = new URL(req.url || '/', 'http://localhost');
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
@@ -82,7 +82,10 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
       }
       const session = verifyBearerToken(req.headers.authorization, config.jwtSecret, now(), { issuer: config.jwtIssuer, audience: config.jwtAudience });
       const userId = session.sub;
-      if (!isCurrentSession(session.gen, await store.sessionGeneration(userId))) throw sessionEnded();
+      if (!isCurrentSession(session.gen, await store.sessionGeneration(userId))) {
+        // Tells another device of someone who deleted their account that there are no banks to sign back in for.
+        throw Object.assign(sessionEnded(), Object.keys((await store.getUser(userId)).items).length ? {} : { code: 'NO_CONNECTIONS' });
+      }
 
       if (req.method === 'POST' && pathname === '/v1/plaid/link-token') {
         // With an itemId this creates an update-mode token so the user can repair a broken login.
@@ -190,5 +193,10 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
       const safeMessage = status >= 500 && status !== 503 && !error.expose ? 'Bank service temporarily unavailable' : error.message;
       return json(res, status, { error: safeMessage, code: publicCode(error, status) });
     }
-  });
+  };
+  // Requests still being worked on, including ones whose caller has hung up, which server.close() doesn't wait for.
+  const running = new Set();
+  const server = http.createServer((req, res) => { const work = handle(req, res).finally(() => running.delete(work)); running.add(work); });
+  server.finishRunning = async () => { while (running.size) await Promise.allSettled(running); };
+  return server;
 }

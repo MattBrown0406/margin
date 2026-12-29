@@ -342,7 +342,7 @@ struct PlanView: View {
             let entries = transactions.map(\.ledgerEntry)
             ForEach(categories.filter { $0.dueDay != nil && !$0.isFund && $0.name.caseInsensitiveCompare(taxLine) != .orderedSame }.sorted { ($0.dueDay ?? 0) < ($1.dueDay ?? 0) }) { bill in
                 // Net of refunds: a credit alone (or a charge fully refunded) doesn't mean the bill was paid.
-                let paidAmount = BillPayments.paid(bill.name, dueDay: bill.dueDay ?? 1, in: .now, entries: entries, now: .now)
+                let paidAmount = BillPayments.paid(bill.name, dueDay: bill.dueDay ?? 1, planned: bill.monthlyLimit, in: .now, entries: entries, now: .now)
                 let paid = paidAmount > 0.005
                 HStack(spacing: 12) {
                     VStack { Text("DUE").font(.caption2.bold()); Text("\(bill.dueDay ?? 0)").font(.title3.bold()) }
@@ -549,6 +549,15 @@ struct ActivityView: View {
         let removedGross = Set(removed.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap(\.jobID))
         let remaining = transactions.filter { $0.isIncome && !removedIDs.contains($0.id) }
         let remainingGross = Set(remaining.filter { $0.incomeKind == "gross" }.compactMap(\.jobID))
+        // - a Net left behind by an earlier Gross deletion is now gone too: what was taken off for it goes back on. First,
+        //   so deleting a Gross and its Net together (handled below) doesn't also count here.
+        for tx in removed where tx.isIncome && tx.incomeKind == "net" {
+            guard let id = tx.jobID else { continue }
+            let more = transactions.contains { $0.jobID == id && $0.id != tx.id }
+            for job in bookedJobs {
+                if let restored = BookingNet.linked(expectedNet: job.expectedNet, ignored: job.ignoredPaymentIDs, from: id, amount: tx.amount, moreToLink: more) { (job.expectedNet, job.ignoredPaymentIDs) = restored }
+            }
+        }
         for job in bookedJobs where job.status == "paid" || job.status == "settled" {
             guard let id = job.paidJobID, removedJobIDs.contains(id) else { continue }
             let netLeft = remaining.filter { $0.incomeKind == "net" && $0.jobID == id }.reduce(0) { $0 + $1.amount }

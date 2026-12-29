@@ -158,7 +158,9 @@ struct RolloverCard: View {
         let rolled = allocations.filter { $0.monthKey == previousKey && $0.kind == "rollover" }.reduce(0) { $0 + $1.amount }
         // Late Net from last month can be assigned this month instead, so it isn't leftover to roll.
         let carried = NetAssignment.carriedIn(transactions: transactions, allocations: allocations)
-        return ((min(flexibleLeft, net - personalSpend - setAside - carried) - rolled) * 100).rounded(.down) / 100
+        let carriedBefore = NetAssignment.carriedIn(transactions: transactions, allocations: allocations, now: previousMonth)
+        let assigned = NetAssignment.assignedThisMonth(allocations, now: previousMonth).reduce(0) { $0 + $1.amount }
+        return NetCarry.leftover(flexibleLeft: flexibleLeft, received: net, carriedIn: carriedBefore, assigned: assigned, spent: personalSpend, saved: setAside, carriedOut: carried, rolled: rolled)
     }
     private var funds: [String] { categories.filter(\.isFund).map(\.name).sorted() }
 
@@ -216,7 +218,7 @@ struct AssignNetView: View {
         var spent = Dictionary(transactions.filter { !$0.isIncome && $0.ledgerScope == "personal" && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)
         let entries = transactions.map(\.ledgerEntry)
-        for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, in: .now, entries: entries, now: .now) } }
+        for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, planned: category.monthlyLimit, in: .now, entries: entries, now: .now) } }
         let targets = NetAllocator.targets(lines: categories.map(\.planLine), taxLineName: settings?.taxLineName ?? "Tax reserve", assigned: assigned, spent: spent)
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
         let surplus = settings.map(\.surplusTarget).flatMap { surplusOptions.contains($0) ? $0 : nil }

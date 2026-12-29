@@ -40,7 +40,8 @@ struct ForecastMonth: Equatable, Identifiable {
 }
 
 /// A paid booking whose Gross is deleted goes back to booked for only the Net still to come. If the Gross is entered
-/// again and the transfers already made are linked to it, that Net has to go back on, or it's subtracted twice.
+/// again and the transfers already made are linked to it, that Net has to go back on, or it's subtracted twice. The same
+/// goes if those transfers are deleted too.
 enum BookingNet {
     /// Kept in the booking's ignored payments to tell "its Net was taken off" from "not this one". Never a real job id.
     private static func marker(_ jobID: UUID) -> UUID {
@@ -159,7 +160,7 @@ enum CashFlowForecast {
             var remaining = booking.expectedNet - linked
             if remaining > 0.005, let windowEnd = calendar.date(byAdding: .day, value: 30, to: receipt.date),
                let transfer = entries.first(where: { e in
-                   guard e.isNet, let id = e.jobID, grossByJob[id] == nil, !claimed.contains(id), !usedByMatching.contains(id), !usedUnlinked.contains(id) else { return false }
+                   guard e.isNet, let id = e.jobID, grossByJob[id] == nil, !claimed.contains(id), !booking.ignoredPaymentIDs.contains(id), !usedByMatching.contains(id), !usedUnlinked.contains(id) else { return false }
                    return e.date >= calendar.startOfDay(for: receipt.date) && e.date <= windowEnd && abs(e.amount - remaining) <= remaining * 0.05
                }), let id = transfer.jobID {
                 usedUnlinked.insert(id); remaining -= transfer.amount

@@ -140,7 +140,7 @@ test('account deletion ends old sessions while a later sign-in (same second) wor
     assert.deepEqual([claimsOf(first).iat, claimsOf(first).gen], [T, 0]);
     assert.equal((await f.call('/v1/plaid/accounts', { auth: first })).status, 200);
     assert.deepEqual(await f.call('/v1/account', { method: 'DELETE', auth: first }), { status: 200, data: { deleted: true } });
-    assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: first }), { status: 401, data: { error: ENDED } });
+    assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: first }), { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
     assert.equal((await f.call('/v1/plaid/accounts', { auth: f.session('apple:u1', null) })).status, 401, 'a session without gen is ended too');
     const disk = await f.readDisk();
     assert.equal(Object.hasOwn(disk.users, 'apple:u1'), false);
@@ -163,7 +163,7 @@ test('a revocation in the same second as the sign-in before it still ends that s
     const b = await f.signIn('s1'); // same second as the first revocation
     assert.equal((await f.call('/v1/plaid/accounts', { auth: b })).status, 200, 'a sign-in after revocation works');
     assert.equal((await f.call('/v1/session', { method: 'DELETE', auth: b })).status, 200); // and again, same second
-    for (const token of [a, b]) assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED } });
+    for (const token of [a, b]) assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
     const c = await f.signIn('s1');
     assert.equal(claimsOf(c).gen, 2);
     assert.equal((await f.call('/v1/plaid/accounts', { auth: c })).status, 200);
@@ -176,7 +176,7 @@ test('DELETE /v1/session signs the caller out everywhere', async () => {
     const phone = await f.signIn('u2'), tablet = await f.signIn('u2'), other = await f.signIn('u3');
     assert.equal((await f.call('/v1/session', { method: 'DELETE', auth: null })).status, 401);
     assert.deepEqual(await f.call('/v1/session', { method: 'DELETE', auth: phone }), { status: 200, data: { signedOut: true } });
-    for (const token of [phone, tablet]) assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED } });
+    for (const token of [phone, tablet]) assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
     assert.equal((await f.call('/v1/plaid/accounts', { auth: other })).status, 200, 'other users are untouched');
     assert.equal((await f.call('/v1/plaid/accounts', { auth: await f.signIn('u2') })).status, 200);
   } finally { await f.close(); }
@@ -430,7 +430,7 @@ test('a link that finishes after account deletion is refused and removed at Plai
     await started;
     assert.deepEqual(await f.call('/v1/account', { method: 'DELETE', auth: token }), { status: 200, data: { deleted: true } });
     release();
-    assert.deepEqual(await linking, { status: 401, data: { error: ENDED } });
+    assert.deepEqual(await linking, { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
     assert.deepEqual(plaid.removedTokens, ['access-late']);
     assert.equal(Object.hasOwn((await f.readDisk()).users, 'apple:u8'), false, 'no orphaned Item was stored');
   } finally { await f.close(); }
@@ -471,7 +471,7 @@ test('a Plaid failure mid-deletion leaves the session usable and the same DELETE
     failing = false;
     assert.deepEqual(await f.call('/v1/account', { method: 'DELETE', auth: token }), { status: 200, data: { deleted: true } });
     assert.deepEqual([plaid.removedTokens, appleTokens.revoked], [['access-a'], ['refresh-d2']]);
-    assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED } });
+    assert.deepEqual(await f.call('/v1/plaid/accounts', { auth: token }), { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
   } finally { await f.close(); }
 });
 

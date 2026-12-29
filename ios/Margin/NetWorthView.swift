@@ -97,7 +97,7 @@ struct NetWorthView: View {
             // (unless nothing here depends on the bank).
             let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil
             let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
-            if reached { repairLinks(); followBankBalances() }
+            if reached { releaseGoneLinks(); followBankBalances() }
             balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: BankSyncViewModel.lastKnownConnected, hasImports: hasImports,
                                                                                       hasLinkedDebt: debts.contains { $0.linkedAccountID != nil }))
             loaded = true
@@ -128,17 +128,15 @@ struct NetWorthView: View {
         }
         if changed { try? context.save() }
     }
-    /// Debts still linked to an account from before a bank was reconnected (or disconnected): see `BankLinks.repaired`.
-    private func repairLinks() {
+    /// A reconnected bank's accounts have new ids. A debt whose account is gone keeps its balance and stops following it;
+    /// "It's my …" below links it to the new one (never guessed: two cards can have the same name).
+    private func releaseGoneLinks() {
         // A connection just made may not have its accounts yet; an incomplete list says nothing about what's gone.
         guard bank.connections.allSatisfy({ !$0.accounts.isEmpty }) else { return }
-        let accounts = bank.connections.flatMap(\.accounts)
-        let live = Set(accounts.map(\.id))
-        let candidates = accounts.filter { Self.debtTypes.contains($0.type) && $0.currency == "USD" }
-        let links = BankLinks.repaired(debts: debts.filter { $0.linkedAccountID.map { !live.contains($0) } ?? false || candidates.map(\.id).contains($0.linkedAccountID ?? "") }
-            .map { ($0.id, $0.name, $0.linkedAccountID) }, accounts: candidates.map { ($0.id, $0.name) })
-        guard !links.isEmpty else { return }
-        for debt in debts { if let link = links[debt.id] { debt.linkedAccountID = link } }
+        let live = Set(bank.connections.flatMap(\.accounts).map(\.id))
+        let gone = debts.filter { debt in debt.linkedAccountID.map { !live.contains($0) } ?? false }
+        guard !gone.isEmpty else { return }
+        gone.forEach { $0.linkedAccountID = nil }
         try? context.save()
     }
     private func link(_ debt: Debt, to account: BankAccountDTO) {

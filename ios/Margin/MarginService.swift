@@ -85,7 +85,11 @@ struct MarginAPI {
             if http.statusCode == 401, let sessionToken {
                 // Only forget the session this request used: a newer sign-in may have replaced it meanwhile.
                 let store = SessionTokenStore()
-                if store.read() == sessionToken { store.delete() }
+                if store.read() == sessionToken {
+                    store.delete()
+                    // The account was deleted or has no banks, so Net worth has no connected balances to wait for.
+                    if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "NO_CONNECTIONS" { UserDefaults.standard.set(false, forKey: BankSyncViewModel.connectedKey) }
+                }
                 throw MarginAPIError(message: "Your session ended. Sign in again in Settings.", status: 401)
             }
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String

@@ -50,16 +50,19 @@ struct AffordView: View {
     private var targetMonth: Date { Calendar.current.date(byAdding: .month, value: monthOffset, to: Calendar.current.startOfMonth(for: now)) ?? now }
     private var entries: [LedgerEntry] { transactions.map(\.ledgerEntry) }
     private var safe: SafeToSpend { .compute(entries: entries, lines: categories.map(\.planLine), now: now) }
-    private var forecast: [ForecastMonth] {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now).forecast
+    private var facts: MoneyFacts {
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now)
     }
-    private var spokenFor: Double {
+    private var forecast: [ForecastMonth] { facts.forecast }
+    private func spokenFor(_ facts: MoneyFacts) -> Affordability.SpokenFor {
         Affordability.spokenFor(entries: entries, lines: categories.map(\.planLine),
                                 assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
-                                taxLineName: FinanceSettings.pick(settingsList)?.taxLineName ?? "Tax reserve", now: now)
+                                taxLineName: FinanceSettings.pick(settingsList)?.taxLineName ?? "Tax reserve", taxFromGross: facts.planned - facts.plannedFromNetThisMonth, now: now)
     }
     private var verdict: AffordabilityVerdict? {
-        Double(moneyInput: amount).map { Affordability.evaluate(amount: $0, in: targetMonth, now: now, safe: safe, forecast: forecast, spokenFor: spokenFor) }
+        guard let value = Double(moneyInput: amount) else { return nil }
+        let facts = facts
+        return Affordability.evaluate(amount: value, in: targetMonth, now: now, safe: safe, forecast: facts.forecast, spokenFor: spokenFor(facts))
     }
 
     var body: some View { NavigationStack { Form {
@@ -128,7 +131,7 @@ struct AffordView: View {
         let goal = goals.first { $0.name.localizedCaseInsensitiveContains("peace") } ?? goals.first
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
-            flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit }, surplusAlreadySpentOrSaved: spokenFor,
+            flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit }, surplusAlreadySpentOrSaved: spokenFor(facts).now,
             flexibleCategories: categories.filter(\.isFlexible).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
             bills: categories.compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
             forecast: forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), carriedInFromLastMonth: $0.carriedIn, receivedNet: $0.receivedNet, expectedNet: $0.expectedNet, planned: $0.planned, gap: $0.gap, runningTotal: $0.cumulative) },

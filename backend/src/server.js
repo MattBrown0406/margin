@@ -20,7 +20,7 @@ server.listen(config.port, () => console.log(`Stabilis bank service listening on
 // Render stops the old instance with SIGTERM on every deploy. Finish requests in progress first: one linking a bank
 // may already have created a billed Plaid Item whose access token isn't saved yet.
 process.once('SIGTERM', () => {
-  server.close(() => store.queue.then(() => process.exit(0)));
+  server.close(() => server.finishRunning().then(() => store.queue).then(() => process.exit(0)));
   // A connection that just finished its request is kept open for the next one, which would hold up the stop.
   setInterval(() => server.closeIdleConnections(), 100);
 });

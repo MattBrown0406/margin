@@ -260,7 +260,7 @@ enum Reminders {
         let entries = transactions.map(\.ledgerEntry)
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, in: now, entries: entries, now: now) > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now) > 0.005)
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }

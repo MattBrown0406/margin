@@ -21,9 +21,9 @@ struct RecurringChargesSection: View {
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, in: .now, entries: entries, now: .now) > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now) > 0.005)
         }
-        let paidEarly = Set(bills.filter { BillPayments.paid($0.name, dueDay: $0.dueDay, in: nextMonth, entries: entries, now: .now) > 0.005 }.map(\.name))
+        let paidEarly = Set(bills.filter { BillPayments.early($0.name, dueDay: $0.dueDay, planned: $0.amount, in: nextMonth, entries: entries, now: .now) > 0.005 }.map(\.name))
         let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, now: .now, until: until)
         let active = recurring.filter { !$0.mayHaveStopped }
 

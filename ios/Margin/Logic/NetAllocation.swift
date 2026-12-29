@@ -112,6 +112,16 @@ enum NetCarry {
         }
         return carried
     }
+
+    /// Last month's flexible money that's free to move to a fund: what its budget left, but never more than what really
+    /// stayed. Net carried into it counts only as far as it was assigned there; unassigned, it may already be spent.
+    /// - Parameters:
+    ///   - assigned: Net assigned in that month. saved: the part of it given to funds, taxes or extra.
+    ///   - carriedOut: its late Net, which pays for this month. rolled: already moved to a fund.
+    static func leftover(flexibleLeft: Double, received: Double, carriedIn: Double, assigned: Double, spent: Double, saved: Double, carriedOut: Double, rolled: Double) -> Double {
+        let stayed = received + min(carriedIn, assigned) - spent - saved - carriedOut
+        return max(0, ((min(flexibleLeft, stayed) - rolled) * 100 + 0.001).rounded(.down) / 100)
+    }
 }
 
 extension Int {

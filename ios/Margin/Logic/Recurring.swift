@@ -58,13 +58,32 @@ enum BillPayments {
     /// is for this bill. (It would otherwise be at least 18 days late for the last one.)
     static let earlyDays = 10
 
-    /// Posted so far, net of refunds, toward the bill due in `month`: payments that month or up to `earlyDays` before it's due.
-    static func paid(_ category: String, dueDay: Int, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
-        let start = calendar.startOfMonth(for: month), days = calendar.range(of: .day, in: .month, for: month)?.count ?? 28
-        guard let next = calendar.date(byAdding: .month, value: 1, to: start),
-              let early = calendar.date(byAdding: .day, value: min(max(1, dueDay), days) - 1 - earlyDays, to: start) else { return 0 }
-        let from = min(start, early), to = min(next, calendar.endOfDay(for: now))
-        return entries.filter { $0.isPersonalExpense && $0.category == category && $0.date >= from && $0.date < to }.total
+    /// Paid in the month before `month`, close enough to the due date to be for the bill due in `month`. At least half the
+    /// planned amount, so a small charge in the same category isn't taken for the bill.
+    static func early(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+        let start = calendar.startOfMonth(for: month), paid = total(category, from: window(dueDay, before: start, calendar), to: start, entries, now, calendar)
+        return paid > 0.005 && paid >= planned / 2 ? paid : 0
+    }
+
+    /// Posted so far, net of refunds, toward the bill due in `month`: paid early, or paid that month — except a payment
+    /// late in the month that's early for the next bill, once this one is covered.
+    static func paid(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+        let start = calendar.startOfMonth(for: month)
+        guard let next = calendar.date(byAdding: .month, value: 1, to: start) else { return 0 }
+        let all = early(category, dueDay: dueDay, planned: planned, in: month, entries: entries, now: now, calendar: calendar)
+            + total(category, from: start, to: next, entries, now, calendar)
+        let forNext = early(category, dueDay: dueDay, planned: planned, in: next, entries: entries, now: now, calendar: calendar)
+        let rest = all - forNext
+        return forNext > 0 && rest > 0.005 && rest >= planned / 2 ? rest : all
+    }
+
+    private static func window(_ dueDay: Int, before start: Date, _ calendar: Calendar) -> Date {
+        let days = calendar.range(of: .day, in: .month, for: start)?.count ?? 28
+        return min(start, calendar.date(byAdding: .day, value: min(max(1, dueDay), days) - 1 - earlyDays, to: start) ?? start)
+    }
+    private static func total(_ category: String, from: Date, to: Date, _ entries: [LedgerEntry], _ now: Date, _ calendar: Calendar) -> Double {
+        let end = min(to, calendar.endOfDay(for: now))
+        return entries.filter { $0.isPersonalExpense && $0.category == category && $0.date >= from && $0.date < end }.total
     }
 }
 

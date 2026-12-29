@@ -70,14 +70,14 @@ struct PaymentDelayView: View {
         let threshold = calendar.endOfDay(for: now)
         let bills = lines.compactMap { line -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let due = line.dueDay, !line.isFund, line.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
-            let paid = BillPayments.paid(line.name, dueDay: due, in: now, entries: entries, now: now)
+            let paid = BillPayments.paid(line.name, dueDay: due, planned: line.monthlyLimit, in: now, entries: entries, now: now)
             return (line.name, due, line.monthlyLimit, paid >= line.monthlyLimit - 0.005)
         }
         let recurring = RecurringDetector.detect(entries: entries, now: now, ignoredKeys: ignoredMerchants)
         let charges = RecurringDetector.upcoming(recurring: recurring, bills: bills, now: now, until: delayed).map { charge in
             var bill = charge
             if bill.isBudgetBill, let due = bills.first(where: { $0.name == bill.name })?.dueDay {
-                bill.amount = max(0, bill.amount - max(0, BillPayments.paid(bill.name, dueDay: due, in: bill.date, entries: entries, now: now)))
+                bill.amount = max(0, bill.amount - max(0, BillPayments.paid(bill.name, dueDay: due, planned: bill.amount, in: bill.date, entries: entries, now: now)))
             }
             return bill
         }.filter { $0.amount > 0 }
