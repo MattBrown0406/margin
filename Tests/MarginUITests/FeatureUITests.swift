@@ -25,17 +25,22 @@ final class FeatureUITests: XCTestCase {
     /// Scrolls until the element can be tapped: first the way asked, then back the other way in case it was passed.
     @discardableResult private func reach(_ element: XCUIElement, up: Bool = false, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         for step in 0..<28 {
-            if element.exists, element.isHittable { return element }
+            if element.exists, element.isHittable, !isBehindTabBar(element) { return element }
             if up == (step < 14) { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
         }
         XCTAssertTrue(element.waitForExistence(timeout: 3) && element.isHittable, "can’t reach \(element)", file: file, line: line)
         return element
     }
+    /// The tab bar is see-through, and what's behind it still counts as tappable.
+    private func isBehindTabBar(_ element: XCUIElement) -> Bool {
+        let bar = app.tabBars.firstMatch
+        return bar.exists && bar.isHittable && element.frame.midY > bar.frame.minY - 12
+    }
     /// At large text sizes a field sits under its label, and both count as the field here: tap its lower right.
     private func focus(_ field: XCUIElement) {
         reach(field)
-        // Behind the keyboard it still counts as tappable.
-        if app.keyboards.firstMatch.exists, field.frame.maxY > app.keyboards.firstMatch.frame.minY - 50 { hideKeyboard(); reach(field) }
+        // Behind the keyboard, or the Done button floating above it, it still counts as tappable.
+        if app.keyboards.firstMatch.exists, field.frame.maxY > app.keyboards.firstMatch.frame.minY - 130 { hideKeyboard(); reach(field) }
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.78)).tap()
     }
     private func enter(_ text: String, in field: XCUIElement) { focus(field); field.typeText(text) }

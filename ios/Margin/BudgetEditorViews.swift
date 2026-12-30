@@ -138,8 +138,8 @@ struct LineEditView: View {
     /// Entries already saved under the name being typed (from a line deleted earlier).
     private var earlierEntries: Int {
         let new = BudgetNames.clean(name)
-        guard !new.isEmpty, new != line?.name else { return 0 }
-        return transactions.filter { BudgetEditor.usesLine($0, new) }.count
+        guard !new.isEmpty, !same(new, line?.name ?? "") else { return 0 }
+        return transactions.filter { !$0.isIncome && $0.ledgerScope == "personal" && $0.splitParts.contains { same($0.category, new) } }.count
     }
 
     var body: some View {
@@ -221,7 +221,7 @@ struct LineEditView: View {
         } else {
             saved = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
             saved.addedByHand = true
-            context.insert(saved); BudgetEditor.forget(.line, new, in: context)
+            context.insert(saved); BudgetEditor.takeName(new, in: context)
         }
         saved.icon = icon
         saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday

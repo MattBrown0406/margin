@@ -22,7 +22,11 @@ struct RootView: View {
     @State private var selectedTab = 0
     @State private var showAdd = false
 
-    private var widgetSnapshot: WidgetSnapshot { WidgetSnapshot(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: NetAssignment.funding(transactions: transactions, categories: categories, allocations: allocations, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay) }
+    private var widgetSnapshot: WidgetSnapshot {
+        let entries = transactions.ledgerEntries
+        return WidgetSnapshot(entries: entries, lines: categories.map(\.planLine),
+                              funding: NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay)
+    }
 
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
     private var toReview: Int {
@@ -243,7 +247,7 @@ struct TodayView: View {
                     }.marginCard()
                 }.buttonStyle(.plain)
                 PauseCard()
-                LeftToAssignCard(transactions: transactions, categories: categories)
+                LeftToAssignCard(left: facts.leftToAssign)
                 TaxSetAsideCard(transactions: transactions)
                 RolloverCard(transactions: transactions, categories: categories)
                 LeanRestoreCard(categories: categories)
@@ -293,7 +297,6 @@ struct PlanView: View {
     @Query private var allocations: [NetAllocation]
     @Query private var trips: [MileageTrip]
     @State private var section = 0
-    private var netIncome: Double { NetAssignment.monthNet(transactions) }
     private var planned: Double { categories.reduce(0) { $0 + $1.monthlyLimit } }
     /// NET INCOME includes Net from earlier months that's still here (it funds this month); PLANNED is what the plan needs
     /// from Net, since tax already set aside from Gross funds that much of the tax line.
@@ -332,14 +335,14 @@ struct PlanView: View {
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
                 PlanSummary(label: "LEFT", value: netIn - saved - plannedFromNet, dark: false)
             }
-            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, netIn > netIncome + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
+            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, netIn > NetAssignment.monthNet(facts.entries) + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
                          facts.taxFromGrossThisMonth > 0.005 ? "Planned is after \(facts.taxFromGrossThisMonth.money) of tax set aside from job payments." : nil,
                          facts.carry.paidAheadTotal > 0.005 ? "Planned leaves out \(facts.carry.paidAheadTotal.money) of this month’s bills you paid last month." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }
             if !categories.isEmpty {
                 NavigationLink { BudgetEditorView() } label: { Label("Edit budget", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity) }.buttonStyle(.bordered).tint(.marginInk).accessibilityIdentifier("editBudget")
             }
-            let spent = transactions.ledgerEntries.personalSpendingThisMonth(through: .now)
+            let spent = facts.entries.personalSpendingThisMonth(through: .now)
             ForEach(Dictionary(grouping: categories.inPlanOrder.enumerated(), by: \.element.groupName).sorted { $0.value[0].offset < $1.value[0].offset }, id: \.key) { group in
                 VStack(alignment: .leading, spacing: 9) {
                     Text(group.key.uppercased()).font(.caption.bold()).tracking(1).accessibilityAddTraits(.isHeader)

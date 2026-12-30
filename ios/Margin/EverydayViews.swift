@@ -39,9 +39,9 @@ struct TransactionEditView: View {
     private var netOverAssigned: Double? {
         guard tx.incomeKind == "net", tx.ledgerScope == "personal", let value else { return nil }
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
-        let nets = NetAssignment.personalNets(transactions.filter { $0.id != tx.id }) + [(date: date, amount: value)]
+        let nets = NetAssignment.personalNets(transactions.filter { $0.id != tx.id }.ledgerEntries) + [(date: date, amount: value)]
         let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carry(transactions: transactions, nets: nets, categories: categories, allocations: allocations, settings: FinanceSettings.pick(settingsList)).money
+            + NetAssignment.carry(entries: transactions.ledgerEntries, nets: nets, categories: categories, allocations: allocations, settings: FinanceSettings.pick(settingsList)).money
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
@@ -285,7 +285,7 @@ enum Reminders {
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
         let netArrived = transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" && $0.date < calendar.endOfDay(for: now) }.map(\.date).max()
         let plans = ReminderSchedule.plan(bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now),
-                                          leftToAssign: NetAssignment.leftToAssign(transactions: transactions, categories: categories, allocations: allocations, settings: settings, now: now), netArrived: netArrived,
+                                          leftToAssign: NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, settings: settings, now: now), netArrived: netArrived,
                                           nextTaxDue: taxDue, includeBills: settings.remindBills, includeNet: settings.remindNet,
                                           includeTaxes: settings.remindTaxes, now: now)
         // Parked purchases and the weekly check-in first: they're few, and asked for one by one.

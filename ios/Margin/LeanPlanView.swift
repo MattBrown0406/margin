@@ -94,7 +94,7 @@ struct LeanPlanView: View {
                 if !others.isEmpty {
                     Menu {
                         ForEach(others) { line in Button("\(line.name) · \(line.monthlyLimit.money)") { line.canWait = true; line.waitOrder = (waiting.map(\.waitOrder).max() ?? 0) + 1; save() } }
-                    } label: { Label("Add a line that can wait", systemImage: "plus.circle.fill") }.accessibilityIdentifier("addWaiting")
+                    } label: { Label("Add a line that can wait", systemImage: "plus.circle.fill").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }.accessibilityIdentifier("addWaiting")
                 }
             } header: { Text("Can wait, first to last") } footer: { Text(waiting.count > 1 ? "The first line is trimmed first. Tap Edit, or touch and hold, to change the order." : "The first line is trimmed first.") }
             if let error { Text(error).foregroundStyle(.red) }

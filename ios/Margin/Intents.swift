@@ -15,9 +15,9 @@ enum WidgetBridge {
     @MainActor @discardableResult
     static func publish(from context: ModelContext, now: Date = .now) throws -> SafeToSpend {
         let transactions = try context.fetch(FetchDescriptor<Transaction>()), categories = try context.fetch(FetchDescriptor<BudgetCategory>())
-        let funding = NetAssignment.funding(transactions: transactions, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()),
-                                            settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
         let entries = transactions.ledgerEntries, lines = categories.map(\.planLine)
+        let funding = NetAssignment.funding(entries: entries, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()),
+                                            settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
         publish(WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now))
         return SafeToSpend.compute(entries: entries, lines: lines, funding: funding, now: now)
     }

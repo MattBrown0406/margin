@@ -156,12 +156,21 @@ import Testing
     }
     @Test func aNameUsedAgainIsANewLine() throws {
         let fuel = line("Fuel"); BudgetEditor.rename(fuel, to: "Gas", in: context)
-        let new = line("Fuel"); new.addedByHand = true; BudgetEditor.forget(.line, "Fuel", in: context); try context.save()
+        let new = line("Fuel"); new.addedByHand = true; BudgetEditor.takeName("Fuel", in: context); try context.save()
         let entry = tx(10, "Fuel")
         #expect(try !tidy()); #expect(entry.category == "Fuel"); #expect(try all(BudgetCategory.self).count == 2)
         // And back again: the old name is the live one, so nothing points away from it.
         BudgetEditor.rename(new, to: "Diesel", in: context); BudgetEditor.rename(new, to: "Fuel", in: context); try context.save()
         #expect(try all(LineChange.self).history().current("Fuel") == "Fuel"); #expect(try all(LineChange.self).history().current("Diesel") == "Fuel")
+    }
+    @Test func aNewLineTakesOverEntriesHoweverTheyWereCapitalized() throws {
+        let old = line("Groceries"); _ = line("Fun")
+        let whole = tx(20, "Groceries"), part = tx(50, "Fun", split: [("Groceries", 1000)]), work = tx(5, "Groceries", scope: "business")
+        BudgetEditor.delete(old, movingTo: nil, in: context)
+        _ = line("groceries"); BudgetEditor.takeName("groceries", in: context); try context.save()
+        #expect(try all(LineChange.self).isEmpty)
+        #expect(whole.category == "groceries"); #expect(BudgetEditor.usesLine(part, "groceries")); #expect(work.category == "Groceries")
+        #expect(try !tidy())
     }
     @Test func siriAndOldNamesFindTheRenamedLine() throws {
         let personal = line("Personal"), fuel = line("Fuel"); _ = line("Aardvark")

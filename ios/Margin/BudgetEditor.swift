@@ -43,6 +43,12 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
     static func forget(_ kind: LineChangeInfo.Kind, _ name: String, in context: ModelContext) {
         for change in all(LineChange.self, context) where change.kind == kind.rawValue && same(change.fromName, name) { context.delete(change) }
     }
+    /// A new line takes over whatever is still saved under its name, however that was capitalized.
+    static func takeName(_ name: String, in context: ModelContext) {
+        forget(.line, name, in: context)
+        let used = Set(all(Transaction.self, context).filter { !$0.isIncome && $0.ledgerScope == "personal" }.flatMap { $0.splitParts.map(\.category) } + all(MerchantRule.self, context).filter { $0.scope == "personal" }.map(\.category))
+        for other in used where same(other, name) && other != name { moveEntries(from: other, to: name, in: context) }
+    }
     private static func record(_ kind: LineChangeInfo.Kind, from old: String, to new: String?, removed: Bool, in context: ModelContext) {
         if let new, !removed { forget(kind, new, in: context) }
         if let new, same(old, new) { return }     // only the capitals changed

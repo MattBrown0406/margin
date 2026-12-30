@@ -68,13 +68,14 @@ struct PauseListView: View {
         .sheet(isPresented: $adding) { PauseEditView(item: nil) }
         .sheet(item: $editing) { PauseEditView(item: $0) }
         .sheet(item: $buying) { item in
-            AddEntryView(transactions: transactions, prefill: .init(title: item.title, amount: item.amount, category: item.category)) { settle(item, .bought) }
+            // Read once by the form; the purchase can still be recorded if iCloud takes the paused item away.
+            AddEntryView(transactions: transactions, prefill: isGone(item) ? .init(title: "", amount: 0, category: nil) : .init(title: item.title, amount: item.amount, category: item.category)) { settle(item, .bought) }
         }
-        .confirmationDialog("Still want \(deciding?.title ?? "it")?", isPresented: Binding(get: { deciding != nil }, set: { if !$0 { deciding = nil } }), titleVisibility: .visible) {
+        .confirmationDialog("Still want \(deciding.flatMap { isGone($0) ? nil : $0.title } ?? "it")?", isPresented: Binding(get: { deciding != nil }, set: { if !$0 { deciding = nil } }), titleVisibility: .visible) {
             if let item = deciding {
-                Button("Record it as an expense") { buying = item }
+                Button("Record it as an expense") { if !isGone(item) { buying = item } }
                 Button("Keep it on the list") { settle(item, .wanted) }
-                Button("Give it another day") { item.addedAt = .now; save() }
+                Button("Give it another day") { if !isGone(item) { item.addedAt = .now; save() } }
             }
         } message: { Text("Whatever you decide is fine.") }
     }
@@ -113,8 +114,10 @@ struct PauseListView: View {
         }
     }
 
+    /// iCloud can take an item away while a question about it is on screen.
+    private func isGone(_ item: PauseItem) -> Bool { item.modelContext == nil || item.isDeleted }
     private func settle(_ item: PauseItem, _ status: PausePolicy.Status) {
-        guard item.modelContext != nil, !item.isDeleted else { return }
+        guard !isGone(item) else { return }
         item.status = status.rawValue; item.decidedAt = .now; save()
     }
     private func delete(_ offsets: IndexSet, from list: [PauseItem]) { offsets.map { list[$0] }.forEach(context.delete); save() }

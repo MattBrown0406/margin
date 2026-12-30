@@ -34,7 +34,7 @@ import Testing
                    trips: [], settings: FinanceSettings.pick(try all(FinanceSettings.self)), now: now ?? self.now)
     }
     private func toAssign(_ now: Date? = nil) throws -> Double {
-        NetAssignment.leftToAssign(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
+        NetAssignment.leftToAssign(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
     }
 
     @Test func bookingsAndPayStillToComeChangeNothingButTheirOwnFigure() throws {
@@ -105,6 +105,25 @@ import Testing
         #expect(facts.plannedFromNetThisMonth == 3000 && facts.forecast[0].planned == 3000)
     }
 
+    /// Five years at three purchases a day, some split, plus everything else Today works out.
+    @Test func yearsOfEntriesStayQuick() throws {
+        for back in 0..<1825 {
+            for n in 0..<3 { spend(Double(n * 7 + 5), ["Food", "Fun", "Car fund"][n], day(-back)) }
+            if back % 12 == 0 { income(2500, "net", day(-back)) }
+        }
+        let all = try self.all(Transaction.self)
+        for (index, tx) in all.enumerated() where index % 20 == 0 && !tx.isIncome { tx.splitsJSON = PurchaseSplit.encode([SplitPart(category: "Mortgage", cents: 100)], scope: "personal") }
+        try context.save()
+        _ = try facts()
+        func time(_ work: () throws -> Void) rethrows -> Double { let start = Date(); for _ in 0..<5 { try work() }; return Date().timeIntervalSince(start) / 5 }
+        let entries = all.ledgerEntries, lines = try self.all(BudgetCategory.self)
+        let fetch = try time { _ = try self.all(Transaction.self) }, read = time { _ = all.ledgerEntries }, carry = time { _ = NetAssignment.carry(entries: entries, categories: lines, allocations: [], settings: nil, now: now) }
+        let each = try time { _ = try facts() }
+        print("MONEYFACTS \(all.count) transactions: \(each) s each; fetch \(fetch), read \(read), carry \(carry)")
+        #expect(each < 1)
+        #expect(try facts().leftToAssign == toAssign())
+    }
+
     @Test func withNoPayRecordedThePlanStandsAlone() throws {
         spend(100, "Food", day(-1))
         #expect(try facts().funding == nil && !facts().tracksPay)
@@ -114,7 +133,7 @@ import Testing
     @Test func movingPayToAnEarlierMonthInTheEditorUsesTheSameRules() throws {
         income(3000, "net", day(-5)); allocate(2500, "Mortgage", "bill", day(-4))
         let nets = [(date: date(10, 29), amount: 3000.0)]
-        let carry = NetAssignment.carry(transactions: try all(Transaction.self), nets: nets, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: nil, now: now)
+        let carry = NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, nets: nets, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: nil, now: now)
         #expect(carry.money == 3000)          // late October pay is November's
     }
 }
