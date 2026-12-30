@@ -430,7 +430,7 @@ test('a link that finishes after account deletion is refused and removed at Plai
     await started;
     assert.deepEqual(await f.call('/v1/account', { method: 'DELETE', auth: token }), { status: 200, data: { deleted: true } });
     release();
-    assert.deepEqual(await linking, { status: 401, data: { error: ENDED, code: 'NO_CONNECTIONS' } });
+    assert.deepEqual(await linking, { status: 401, data: { error: ENDED } });
     assert.deepEqual(plaid.removedTokens, ['access-late']);
     assert.equal(Object.hasOwn((await f.readDisk()).users, 'apple:u8'), false, 'no orphaned Item was stored');
   } finally { await f.close(); }

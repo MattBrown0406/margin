@@ -75,7 +75,7 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
         isWorking = true; defer { isWorking = false }
         do {
             _ = try await api.request("/v1/account", method: "DELETE", as: DeletedResponse.self)
-            clearSession(); UserDefaults.standard.set(false, forKey: BankSyncViewModel.connectedKey)
+            clearSession(); MarginService.lastKnownConnected = false
             message = "Your Stabilis account and bank connections were deleted. Your budget stays on your devices."
             return true
         } catch {

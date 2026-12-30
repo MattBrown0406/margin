@@ -52,11 +52,8 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
 
     private var api: MarginAPI? { MarginAPI.signedIn() }
     var isConfigured: Bool { api != nil }
-    /// Whether banks were connected the last time this device could ask the service; nil if it never has.
-    static let connectedKey = "margin.bankConnected"
-    static var lastKnownConnected: Bool? { UserDefaults.standard.object(forKey: connectedKey) as? Bool }
     /// Connections as the service reports them (clearing the list on sign-out says nothing about them).
-    private func received(_ latest: [BankConnectionDTO]) { connections = latest; hasLoaded = true; UserDefaults.standard.set(!latest.isEmpty, forKey: Self.connectedKey) }
+    private func received(_ latest: [BankConnectionDTO]) { connections = latest; hasLoaded = true; MarginService.lastKnownConnected = !latest.isEmpty }
 
     /// Set while Plaid Link runs in update mode to repair an existing connection's login.
     private var repairingItemID: String?

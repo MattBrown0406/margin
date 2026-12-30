@@ -98,7 +98,7 @@ struct NetWorthView: View {
             let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil
             let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
             if reached { releaseGoneLinks(); followBankBalances() }
-            balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: BankSyncViewModel.lastKnownConnected, hasImports: hasImports,
+            balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: MarginService.lastKnownConnected, hasImports: hasImports,
                                                                                       hasLinkedDebt: debts.contains { $0.linkedAccountID != nil }))
             loaded = true
             recordSnapshot(into: removeDuplicateSnapshots())

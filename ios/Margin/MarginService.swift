@@ -3,6 +3,11 @@ import Security
 
 /// Where the Margin service lives, from the MARGIN_API_BASE_URL build setting via Info.plist.
 enum MarginService {
+    /// Whether banks were connected the last time this device could ask the service; nil if it never has.
+    static var lastKnownConnected: Bool? {
+        get { UserDefaults.standard.object(forKey: "margin.bankConnected") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "margin.bankConnected") }
+    }
     static var baseURL: URL? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "MARGIN_API_BASE_URL") as? String,
               !value.isEmpty, value != "https://api.example.com", !value.hasPrefix("$("),
@@ -88,7 +93,7 @@ struct MarginAPI {
                 if store.read() == sessionToken {
                     store.delete()
                     // The account was deleted or has no banks, so Net worth has no connected balances to wait for.
-                    if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "NO_CONNECTIONS" { UserDefaults.standard.set(false, forKey: BankSyncViewModel.connectedKey) }
+                    if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "NO_CONNECTIONS" { MarginService.lastKnownConnected = false }
                 }
                 throw MarginAPIError(message: "Your session ended. Sign in again in Settings.", status: 401)
             }
