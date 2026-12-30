@@ -2,8 +2,6 @@ import Foundation
 
 /// The IRS optional standard mileage rate for business use of a car, by the date driven.
 /// Source: irs.gov/tax-professionals/standard-mileage-rates and the releases named on each row (checked December 30, 2026).
-/// No 2027 rate has been announced as of that date, so none is listed here; `on(_:)` falls back to the newest known rate
-/// and marks it unpublished rather than guessing at a number the IRS hasn't released.
 struct MileageRate: Equatable {
     /// "2026-07-01": the first and last day it applies to, the same in every time zone.
     var from: String
@@ -18,8 +16,9 @@ struct MileageRate: Equatable {
 
     /// Newest first. Add the next year's each December, when the IRS announces it.
     static let published: [MileageRate] = [
-        MileageRate(from: "2026-07-01", through: "2026-12-31", tenthsOfCent: 760, source: "IRS IR-2026-29"),
-        MileageRate(from: "2026-01-01", through: "2026-06-30", tenthsOfCent: 725, source: "IRS IR-2025-128"),
+        MileageRate(from: "2027-01-01", through: "2027-12-31", tenthsOfCent: 765, source: "IRS IR-2026-155"),
+        MileageRate(from: "2026-07-01", through: "2026-12-31", tenthsOfCent: 760, source: "IRS Announcement 2026-11"),
+        MileageRate(from: "2026-01-01", through: "2026-06-30", tenthsOfCent: 725, source: "IRS Notice 2026-10"),
         MileageRate(from: "2025-01-01", through: "2025-12-31", tenthsOfCent: 700, source: "IRS IR-2024-312"),
         MileageRate(from: "2024-01-01", through: "2024-12-31", tenthsOfCent: 670, source: "IRS IR-2023-239"),
         MileageRate(from: "2023-01-01", through: "2023-12-31", tenthsOfCent: 655, source: "IRS IR-2022-234"),
