@@ -10,7 +10,7 @@ import { FileStore } from '../src/store.js';
 import { signTestToken } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 import { AppleIdentityVerifier, sha256Hex } from '../src/apple.js';
-import { createAssistant, createAskLimiter, readAnswer, mapSdkError, SYSTEM_PROMPT } from '../src/assistant.js';
+import { createAssistant, createAskLimiter, readAnswer, mapSdkError, isAskContext, SYSTEM_PROMPT } from '../src/assistant.js';
 
 const secret = 'test-jwt-secret-that-is-at-least-thirty-two-characters';
 const encryptionKey = '11'.repeat(32);
@@ -264,6 +264,17 @@ test('createAssistant is off without a key and sends the documented request thro
   const missing = createAssistant({ anthropicApiKey: 'sk-test' }, { loadSdk: async () => { throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' }); } });
   const originalError = console.error; console.error = () => {};
   try { await assert.rejects(missing.answer({ question: 'q', context: {} }), { status: 503 }); } finally { console.error = originalError; }
+});
+
+test('Ask Stabilis counts only received money, for new and already installed app versions', () => {
+  assert.match(SYSTEM_PROMPT, /Only money that has already been received counts/);
+  assert.match(SYSTEM_PROMPT, /"incomeCounted" is "receivedOnly"/);
+  assert.match(SYSTEM_PROMPT, /Without "incomeCounted".*older app version.*"expectedNet" has not been received/);
+  // The fields each app version really sends are accepted as they are.
+  const month = { month: '2026-12', planned: 8000, receivedNet: 5200 };
+  const older = { forecast: Array(6).fill({ ...month, carriedInFromLastMonth: 0, expectedNet: 4800, gap: 2000, runningTotal: 2000 }), verdict: { level: 'tight' } };
+  const newer = { incomeCounted: 'receivedOnly', forecast: Array(6).fill({ ...month, stillHereFromEarlier: 0, stillNeeded: 2800, receivedLeftAfterPlan: 0, bookedNotReceived: 4800 }), verdict: { level: 'notYet' } };
+  assert.ok(isAskContext(older) && isAskContext(newer));
 });
 
 test('config validates the session TTL and defaults the new settings', () => {
