@@ -148,6 +148,11 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         // A line the person added under that name is theirs.
         #expect(BudgetDuplicates.toDelete([kept, copy("Fun money", 9, byHand: true)], history: history, starterNames: starters).isEmpty)
         // Not a starter name: only a person can have added it.
+        // Renamed, then deleted under its new name: a second device's starter copy stays gone, wherever the entries went.
+        for destination in [nil, "Personal"] {
+            let ended = LineHistory([change("Fuel", "Gas"), change("Gas", destination, removed: true)])
+            #expect(ended.endsDeleted("fuel") && BudgetDuplicates.toDelete([fuel], history: ended, starterNames: starters) == [fuel.id])
+        }
         #expect(BudgetDuplicates.toDelete([copy("Debt payments", 3)], history: LineHistory([change("Debt payments", nil, removed: true)]), starterNames: starters).isEmpty)
     }
     @Test func sameNamedCopiesKeepTheOldest() {

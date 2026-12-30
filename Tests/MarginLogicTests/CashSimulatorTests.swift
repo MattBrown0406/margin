@@ -242,8 +242,8 @@ struct Levers {
         #expect(f.isEmpty, "\(f)")
     }
 
-    /// Balances typed after most purchases and refunds. A known gap: 12 in 30,000 of these, each full of refunds, came out high, by $790 at
-    /// most. This run has two of them and allows no more.
+    /// Balances typed after most purchases and refunds. A known gap: 13 in 30,000 of these (six seeds), each full of refunds, came
+    /// out high, the worst by $2,500. This run allows two.
     @Test func typedBalances() {
         let f = run(rounds: 1500, seed: 0x5AFE, levers: Levers(correctsByHand: true, recordsHandMoves: true, knowsWhenTyped: true), label: "typed")
         #expect(f.count <= 3, "\(f)")       // the two, and the summary line

@@ -213,9 +213,26 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         // The same day it arrives, and only then; the everyday budget doesn't grow by it.
         #expect(after("Food", now: d(2026, 11, 9)).carry.money == 2000 && after("Food", now: d(2026, 11, 10)).carry.money == 14_000)
         #expect(after("Food", now: d(2026, 11, 10)).safe.flexibleLeft == 2000)
-        // Never more than this money paid: $4,000 was left for a $14,000 purchase, and the rest came from somewhere else.
-        #expect(after("Gone", pay: net(10_000, d(2026, 10, 5))).carry.money == 0 && after("Gone", pay: net(10_000, d(2026, 10, 5)), now: d(2026, 11, 10)).carry.money == 4000)
+        // Never more than this money paid: $4,000 past the plan, the $1,000 the plan would have put in the two funds, and $2,000 of everyday
+        // money. The rest came from somewhere else.
+        #expect(after("Gone", pay: net(10_000, d(2026, 10, 5))).carry.money == 1000 && after("Gone", pay: net(10_000, d(2026, 10, 5)), now: d(2026, 11, 10)).carry.money == 7000)
         #expect(after("Gone", 3000, now: d(2026, 11, 10)).carry.money == 3000)
+    }
+
+    @Test func aRefundGivesBackWhatTheFundsLostToThePurchase() {
+        // $2,000 a month against rent, food and a $500 car fund, spent to the dollar; $400 or $900 over on food in October, returned in December.
+        let lines = [PlanLine(name: "Rent", monthlyLimit: 1000, isFlexible: false, dueDay: 1), PlanLine(name: "Food", monthlyLimit: 500, isFlexible: true), PlanLine(name: "Car fund", monthlyLimit: 500, isFlexible: false, isFund: true)]
+        let months = (9...11).flatMap { [net(2000, d(2026, $0, 1)), spend(1000, "Rent", d(2026, $0, 2)), spend(500, "Food", d(2026, $0, 20))] }
+        func counted(_ more: [LedgerEntry]) -> Double {
+            let entries = months + more, carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: lines, assigned: [], taxLineName: "", now: d(2026, 12, 10), calendar: utc)
+            return carry.money + carry.unspent + carry.held.values.reduce(0, +)
+        }
+        #expect(counted([]) == 1500)
+        for over in [400.0, 900] {
+            let bought = spend(over, "Food", d(2026, 10, 21))
+            #expect(counted([bought]) == 1500 - over)
+            #expect(counted([bought, spend(-over, "Food", d(2026, 12, 5))]) == 1500 && counted([bought, spend(-over, "Food", d(2026, 11, 25))]) == 1500)
+        }
     }
 
     @Test func netPromisedPastALineIsNotFreeForTheNextMonth() {

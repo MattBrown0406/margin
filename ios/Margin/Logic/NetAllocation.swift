@@ -281,21 +281,37 @@ enum NetCarry {
                 return min(surplus + lateLeft, max(0, before + late - allGiven))
             }
             var left = passedOn(without: [:]); let overTotal = spokenFor.over.values.reduce(0, +)
-            let paidOver = overTotal > 0 ? min(overTotal, max(0, passedOn(without: spokenFor.over) - left)) : 0
             // Only what the flexible lines left: a bill or a fund with nothing recorded was most likely still paid.
             let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - max(0, spent[NetAllocator.flexibleName] ?? 0, promised[NetAllocator.flexibleName] ?? 0)
-            let went = used.reduce(0) { $0 + max(0, spent[$1] ?? 0, promised[$1] ?? 0) } + saved
+            func went(without over: [String: Double]) -> Double { used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promised[$1] ?? 0) } + saved }
             // A pot keeps what the plan put in it, if the month's money reached that far and wasn't spent on something else.
-            var stayed = max(0, before + late - went - left)
             let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal, nextKey = calendar.monthKey(for: next)
             var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved
+            /// What goes in each pot from the plan (`known` may be in its balance already), and what's left for everything else, had `over` not
+            /// been spent.
+            func share(_ left: Double, without over: [String: Double]) -> (known: [String: Double], new: [String: Double], rest: Double) {
+                var stayed = max(0, before + late - went(without: over) - left), known: [String: Double] = [:], new: [String: Double] = [:]
+                for line in pots {
+                    let fromPlan = max(0, line.monthlyLimit - (isTax(line.name) ? taxFromGross : 0) - given(assignments, to: line).planned)
+                    // A balance the person keeps up may have had it put in by hand, however little arrived. Otherwise it's there only if it
+                    // wasn't spent; what this month's money spent on the line itself is it.
+                    let before = min(fromPlan, carry.counted[line.name] ?? 0, stayed), own = max(0, (spent[line.name] ?? 0) - (over[line.name] ?? 0))
+                    let more = reached ? min(fromPlan - before, max(0, stayed - before) + own) : 0
+                    known[line.name] = before; new[line.name] = more; stayed = max(0, stayed - (kept.contains(line.name) ? fromPlan : max(0, more - own)))
+                }
+                return (known, new, stayed)
+            }
+            let shared = share(left, without: [:]), stayed = shared.rest
+            // What spending over the plan took: from what would have carried on, from the pots, and from what the everyday lines left.
+            var paidOver = 0.0
+            if overTotal > 0 {
+                let kept = passedOn(without: spokenFor.over), instead = share(kept, without: spokenFor.over)
+                let fromPots = pots.reduce(0) { $0 + max(0, (instead.new[$1.name] ?? 0) - (shared.new[$1.name] ?? 0)) }
+                paidOver = min(overTotal, max(0, kept - left) + fromPots + max(0, max(0, min(instead.rest, everyday)) - max(0, min(stayed, everyday))))
+            }
             for line in pots {
-                let put = given(assignments, to: line), fromPlan = max(0, line.monthlyLimit - (isTax(line.name) ? taxFromGross : 0) - put.planned)
-                // A balance the person keeps up may have had it put in by hand, however little arrived. Otherwise it's there only if it
-                // wasn't spent; what this month's money spent on the line itself is it.
-                let known = min(fromPlan, counted[line.name] ?? 0, stayed), own = max(0, spent[line.name] ?? 0)
-                let new = reached ? min(fromPlan - known, max(0, stayed - known) + own) : 0
-                counted[line.name, default: 0] -= known; stayed = max(0, stayed - (kept.contains(line.name) ? fromPlan : max(0, new - own)))
+                let put = given(assignments, to: line), new = shared.new[line.name] ?? 0
+                counted[line.name, default: 0] -= shared.known[line.name] ?? 0
                 let bought = mine.filter { $0.category == line.name }, refunds = balancesAt[line.name] == nil ? -bought.filter { $0.amount < 0 }.total : 0   // or in the typed balance
                 let after = max(0, (carry.held[line.name] ?? 0) + put.planned + new + put.extra - bought.total - (undone[line.name] ?? 0))
                 unmoved[line.name] = min(after, (unmoved[line.name] ?? 0) + refunds + new); held[line.name] = after
@@ -319,12 +335,15 @@ enum NetCarry {
                 byHandLeft[line.name, default: 0] -= amount; gone(amount)
             }
             if inPots < 0 { account = max(0, account + inPots); inPots = 0 }
+            let counting = left + unspent + held.values.reduce(0, +)
             var excess = max(0, left + unspent + held.values.reduce(0, +) - account - inPots)
             for line in pots where excess > 0 {
                 let gone = min(excess, unmoved[line.name] ?? 0)
                 unmoved[line.name, default: 0] -= gone; held[line.name, default: 0] -= gone; excess -= gone
             }
             let fewer = min(excess, unspent); unspent -= fewer; left = max(0, left - (excess - fewer))
+            // That came from earlier months' money, and spending over the plan is what took it.
+            paidOver = min(overTotal, paidOver + max(0, counting - left - unspent - held.values.reduce(0, +)))
             for line in pots { let more = elsewhere(line, nextKey); held[line.name, default: 0] += more; inPots += more }
             var over = carry.over.merging(spokenFor.over, uniquingKeysWith: +)
             for (name, amount) in undone { over[name, default: 0] -= amount }

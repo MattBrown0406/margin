@@ -41,6 +41,16 @@ struct LineHistory: Equatable {
         return name
     }
 
+    /// Whether a name's changes end in a deletion, whatever it was renamed to first.
+    func endsDeleted(_ name: String) -> Bool {
+        var name = name, visited = Set<String>()
+        while let change = byName[name.lowercased()], visited.insert(name.lowercased()).inserted {
+            guard !change.removed, let next = change.to else { return true }
+            name = next
+        }
+        return false
+    }
+
     /// The live line an entry with this category belongs to, when its own name is no longer a line. Nil when there's
     /// nothing to correct.
     func correction(for category: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
@@ -159,8 +169,8 @@ enum BudgetDuplicates {
         var gone = Set<UUID>(), groups: [String: [Copy]] = [:]
         for copy in copies {
             let own = copy.name.lowercased()
-            guard !copy.addedByHand, starters.contains(own), let change = history.change(of: own) else { groups[own, default: []].append(copy); continue }
-            if change.removed { gone.insert(copy.id); continue }
+            guard !copy.addedByHand, starters.contains(own), history.change(of: own) != nil else { groups[own, default: []].append(copy); continue }
+            if history.endsDeleted(own) { gone.insert(copy.id); continue }
             // Only when the renamed line is really here: until then this may be that very line, its new name still on the way.
             guard let now = history.lineNow(for: own, live: live.subtracting([own])), now != own else { groups[own, default: []].append(copy); continue }
             groups[now, default: []].append(copy)
