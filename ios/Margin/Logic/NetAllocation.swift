@@ -171,10 +171,11 @@ enum NetCarry {
              list.filter { $0.kind == extra && $0.target == pot.name }.reduce(0) { $0 + $1.amount })
         }
         // Tax payments recorded only in the tax planner. One that's also an expense on the tax line is counted there.
-        var taxOut: [String: Double] = [:], paidBefore = 0.0, expenses = purchases.filter { isTax($0.category) && $0.date >= month }
+        var taxOut: [String: Double] = [:], expenses = entries.filter { $0.isPersonalExpense && isTax($0.category) && $0.date < today }
+        var paidBefore = max(0, expenses.filter { $0.date < month }.total)
         for payment in taxPaid where payment.date < today {
-            if payment.date < month { paidBefore += payment.fromReserve }
-            else if let twin = expenses.firstIndex(where: { abs($0.amount - payment.amount) < 1 && abs($0.date.timeIntervalSince(payment.date)) < 15 * 86_400 }) { expenses.remove(at: twin) }
+            if let twin = expenses.firstIndex(where: { abs($0.amount - payment.amount) < 1 && abs($0.date.timeIntervalSince(payment.date)) < 15 * 86_400 }) { expenses.remove(at: twin) }
+            else if payment.date < month { paidBefore += payment.fromReserve }
             else { taxOut[calendar.monthKey(for: payment.date), default: 0] += payment.fromReserve }
         }
         /// Put in a pot from elsewhere than the month's Net, less tax payments that aren't among the entries.
@@ -188,6 +189,9 @@ enum NetCarry {
             carry.held[pot.name] = there + elsewhere(pot, firstKey); carry.counted[pot.name] = there
         }
         let kept = Set(carry.counted.filter { $0.value > 0.005 }.keys)      // balances the person keeps up themselves
+        // The money itself, as an upper limit: what's in the account, and what's in the pots. Purchases it couldn't cover were paid some
+        // other way. A balance kept up by hand may include plan amounts that left the account (`byHandLeft`).
+        var account = 0.0, inPots = carry.held.values.reduce(0, +), byHandLeft = carry.counted
         /// Refunds in `mine` of earlier months' purchases: how much of each line's spending over the plan they undo, and what that
         /// puts back in this money.
         func refund(_ mine: [LedgerEntry]) -> (undone: [String: Double], back: Double) {
@@ -266,10 +270,6 @@ enum NetCarry {
             var stayed = max(0, before + late - went - left)
             let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal, nextKey = calendar.monthKey(for: next)
             var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved
-            // More went out than was here, in all or before the late pay came: it was last month's unspent money, then what the plan
-            // left in cash for these pots.
-            var missing = max(0, max(went - late, spending.filter { $0.date < arrived }.total) - before - max(0, carry.unspent - moved.filter { $0.month == key }.reduce(0) { $0 + $1.amount }))
-            var usedUp = 0.0       // of what the plan left in cash, by the pots' own purchases
             for line in pots {
                 let put = given(assignments, to: line), fromPlan = max(0, line.monthlyLimit - (isTax(line.name) ? taxFromGross : 0) - put.planned)
                 // A balance the person keeps up may have had it put in by hand, however little arrived. Otherwise it's there only if it
@@ -279,13 +279,34 @@ enum NetCarry {
                 counted[line.name, default: 0] -= known; stayed = max(0, stayed - (kept.contains(line.name) ? fromPlan : max(0, new - own)))
                 let bought = mine.filter { $0.category == line.name }, refunds = -bought.filter { $0.amount < 0 }.total
                 let after = max(0, (carry.held[line.name] ?? 0) + put.planned + new + put.extra - bought.total - (undone[line.name] ?? 0))
-                let cash = (unmoved[line.name] ?? 0) + refunds + new, loose = min(after, cash), lost = min(missing, loose), there = after - lost
-                missing -= lost; usedUp += cash - loose
-                unmoved[line.name] = loose - lost; held[line.name] = there + elsewhere(line, nextKey)
+                unmoved[line.name] = min(after, (unmoved[line.name] ?? 0) + refunds + new); held[line.name] = after
             }
-            // The same cash can't have paid for both.
-            left = max(0, left - min(missing, usedUp))
-            let unspent = max(0, min(stayed, everyday))
+            var unspent = max(0, min(stayed, everyday))
+            // Follow the account through the month, then never count more than is there.
+            var potsTook = 0.0       // by purchases from pots that were empty
+            for (_, amount, pot) in (received.map { ($0.date, $0.amount, false) } + mine.map { ($0.date, -$0.amount, potNames.contains($0.category)) }).sorted(by: { ($0.0, $1.1) < ($1.0, $0.1) }) {
+                let fromPot = pot ? min(max(0, inPots), max(0, -amount)) : 0
+                inPots -= fromPot; if pot { potsTook = max(0, potsTook - amount - fromPot) }
+                account = max(0, account + amount + fromPot)
+            }
+            /// Money that left the account, or a pot if the account was empty.
+            func gone(_ amount: Double) { let rest = max(0, amount - account); account = max(0, account - amount); inPots -= rest }
+            let toPots = pots.reduce(0) { let put = given(assignments, to: $1); return $0 + put.planned + put.extra }
+            let movedIn = min(account, max(0, toPots - potsTook))      // the rest already paid for purchases from them
+            account -= movedIn; inPots += movedIn
+            gone(max(0, saved - toPots)); gone(moved.filter { $0.month == key }.reduce(0) { $0 + $1.amount })
+            for line in pots {
+                let amount = min(byHandLeft[line.name] ?? 0, max(0, line.monthlyLimit - (isTax(line.name) ? taxFromGross : 0) - given(assignments, to: line).planned))
+                byHandLeft[line.name, default: 0] -= amount; gone(amount)
+            }
+            if inPots < 0 { account = max(0, account + inPots); inPots = 0 }
+            var excess = max(0, left + unspent + held.values.reduce(0, +) - account - inPots)
+            for line in pots where excess > 0 {
+                let gone = min(excess, unmoved[line.name] ?? 0)
+                unmoved[line.name, default: 0] -= gone; held[line.name, default: 0] -= gone; excess -= gone
+            }
+            let fewer = min(excess, unspent); unspent -= fewer; left = max(0, left - (excess - fewer))
+            for line in pots { let more = elsewhere(line, nextKey); held[line.name, default: 0] += more; inPots += more }
             var over = carry.over.merging(spokenFor.over, uniquingKeysWith: +)
             for (name, amount) in undone { over[name, default: 0] -= amount }
             carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead, held: held, counted: counted, unmoved: unmoved,

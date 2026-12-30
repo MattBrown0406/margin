@@ -186,6 +186,11 @@ enum NetAssignment {
                                   inHand: max(monthNet(entries, now: now) + carry.money, paycheck(settings)) - saved, unspent: unspent(carry, allocations: allocations, now: now),
                                   assigned: mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }.reduce(0) { $0 + $1.amount })
     }
+    /// The same from the store, for forms that need it once.
+    @MainActor static func leftToAssign(in context: ModelContext, now: Date = .now) -> Double {
+        leftToAssign(entries: BudgetEditor.all(Transaction.self, context).ledgerEntries, categories: BudgetEditor.all(BudgetCategory.self, context), allocations: BudgetEditor.all(NetAllocation.self, context),
+                     taxPayments: BudgetEditor.all(EstimatedTaxPayment.self, context), settings: FinanceSettings.pick(BudgetEditor.all(FinanceSettings.self, context)), now: now)
+    }
     static func leftToAssign(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil, now: Date = .now) -> Double {
         max(0, monthNet(entries, now: now) + (known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)).money
             - assignedThisMonth(allocations, now: now).reduce(0) { $0 + $1.amount })
@@ -251,6 +256,21 @@ struct RolloverCard: View {
 }
 
 // MARK: - Assign Net
+
+/// Asked when a fund's or goal's balance is raised by hand. Only the person knows whether that money was just moved out of
+/// this month's Net (then it can't also be left to assign) or was saved already.
+struct MovedFromNetToggle: View {
+    let raise: Double; let left: Double
+    @Binding var isOn: Bool
+
+    static func applies(raise: Double, left: Double) -> Bool { min(raise, left) > 0.005 }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("This came from Net recorded here", isOn: $isOn).accessibilityIdentifier("movedFromNet")
+            Text(isOn ? "Takes \(min(raise, left).moneyExact) off what’s left to assign. You can undo it in Assign Net." : "Use this if the money was already saved. What’s left to assign stays the same.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
 
 struct AssignNetView: View {
     @Environment(\.modelContext) private var context

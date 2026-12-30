@@ -40,9 +40,9 @@ struct TransactionEditView: View {
     private var netOverAssigned: Double? {
         guard tx.incomeKind == "net", tx.ledgerScope == "personal", let value else { return nil }
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
-        let nets = NetAssignment.personalNets(transactions.filter { $0.id != tx.id }.ledgerEntries) + [(date: date, amount: value)]
+        let entries = transactions.filter { $0.id != tx.id }.ledgerEntries, nets = NetAssignment.personalNets(entries) + [(date: date, amount: value)]
         let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carry(entries: transactions.ledgerEntries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList)).money
+            + NetAssignment.carry(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList)).money
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }

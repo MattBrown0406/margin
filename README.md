@@ -25,7 +25,7 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - iCloud backup and sync across iPhone and iPad (SwiftData + CloudKit), with Sign in with Apple for the bank service
 - A six-month forecast of how far received money carries the plan ("What you've received covers your plan through March 12. The rest of March needs $4,200 more."), with booked work listed beside it and an "if it all pays on time" note
 - Profit per job: tag business expenses to the job they served; per-job margin, and a year-to-date Schedule C summary in Reports and the Excel export
-- Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Margin", "What can I spend today in Margin"
+- Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Stabilis", "What can I spend today in Stabilis"
 - "Can I afford it?": an on-device verdict for this month or a future month, from money already received, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
 - **Edit the budget** (Plan › Edit budget): add, rename, delete, regroup and reorder lines and groups; set due day, flexible/fixed/fund; add, edit and delete goals. A rename carries through everything keyed by that name (entries, splits, merchant rules, Net assignments, the debt plan line, Siri, export); deleting a line with history asks where its entries go
 - **24-hour pause** (Today › 24-hour pause): park something you want, see the time left, get a reminder when the day is up, then record it as an expense, keep it on the list, or let it go, with a running total of money kept
@@ -59,7 +59,8 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - A purchase from a sinking fund, or a tax payment, comes out of what was saved for it. Anything past that came out of Net, so it counts as gone.
 - A sinking fund can pay for what its balance says it holds, or what the plan has put in it, whichever is more, but never both added together, since a balance kept up by hand already includes the plan's amount.
 - A refund of an earlier month's purchase gives back what that purchase took beyond its month's plan. It doesn't make this month's everyday budget bigger.
-- Carried money and funds together aren't meant to add up to more than the cash that's really there. A test replays 3,000 made-up histories to check it. (Over 150,000, two came out high, by $184 and $263: a refunded fund purchase whose balance was also corrected by hand counts twice.)
+- Raising a fund's or goal's balance by hand asks whether the money came from Net recorded here. If so it's recorded like any other assignment, so it can't also be left to assign.
+- Carried money and funds together are capped at what the account and the funds could really hold, followed day by day. Two simulators replay made-up histories with known cash to check it. The one thing they can't see is a hand-typed balance nobody said came from Net: that is taken as money saved before.
 - Net saved beyond the plan (extra sent to a fund or goal) isn't available to the plan any more.
 - Safe to Spend is held to what received money covers after the rest of the plan. What last month's plan left unspent, a paycheck from the income buffer, and Net assigned to everyday spending all count as here. With no Net ever recorded, it goes by the plan alone.
 - The tax planner still projects the year's profit from its pace so far, since that is an estimate of what will be owed, not money to spend.

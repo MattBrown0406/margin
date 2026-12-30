@@ -18,7 +18,7 @@ struct RecurringChargesSection: View {
     var body: some View {
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
         let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
-        let entries = transactions.ledgerEntries
+        let entries = facts.entries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
@@ -39,9 +39,9 @@ struct RecurringChargesSection: View {
                         HStack {
                             Text(item.isOverdue ? "Overdue" : item.date.formatted(.dateTime.month(.abbreviated).day())).font(.caption.bold())
                                 .foregroundStyle(item.isOverdue ? Color.marginCoral : .primary).frame(width: 58, alignment: .leading)
-                            Text(item.name).font(.subheadline); if !item.isBudgetBill { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
+                            Text(item.name).font(.subheadline); if !item.isBudgetBill { Image(systemName: "repeat").accessibilityLabel("repeats").font(.caption2).foregroundStyle(.secondary) }
                             Spacer(); Text(item.amount.money).font(.subheadline.bold())
-                        }
+                        }.accessibilityElement(children: .combine)
                     }
                     Divider()
                     HStack { Text("Total").bold(); Spacer(); Text(upcoming.reduce(0) { $0 + $1.amount }.money).bold() }
@@ -60,7 +60,7 @@ struct RecurringChargesSection: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) { Text(charge.lastAmount.moneyExact).bold(); Text("≈ \(charge.monthlyCost.money)/mo").font(.caption).foregroundStyle(.secondary) }
-                    }
+                    }.accessibilityElement(children: .combine)
                     if let increase = charge.priceIncrease, let previous = charge.previousAmount {
                         Label("Went up \(increase.moneyExact) (was \(previous.moneyExact))", systemImage: "arrow.up.right").font(.caption.bold()).foregroundStyle(Color.marginCoral)
                     }

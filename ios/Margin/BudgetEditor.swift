@@ -169,6 +169,20 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
         context.delete(goal)
     }
 
+    /// Money put in a fund or goal by hand that came out of this month's Net: recorded the way Assign Net does, so it isn't also
+    /// counted as here. First what the fund's plan still wants this month, then extra.
+    static func recordMoved(_ amount: Double, to name: String, in context: ModelContext, now: Date = .now) {
+        let cents = (min(amount, NetAssignment.leftToAssign(in: context, now: now)) * 100).rounded() / 100
+        guard cents > 0.005 else { return }
+        let month = Calendar.current.startOfMonth(for: now), key = Calendar.current.monthKey(for: now), batch = UUID()
+        let fund = all(BudgetCategory.self, context).first { $0.isFund && same($0.name, name) }, target = fund?.name ?? name
+        let given = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == target }.reduce(0) { $0 + $1.amount }
+        let planned = (min(cents, max(0, (fund?.monthlyLimit ?? 0) - given)) * 100).rounded() / 100, extra = ((cents - planned) * 100).rounded() / 100
+        for (kind, value) in [(AllocationTarget.Kind.fund, planned), (.extra, extra)] where value > 0.005 {
+            context.insert(NetAllocation(batchID: batch, date: now, monthStart: month, target: target, kind: kind.rawValue, amount: value))
+        }
+    }
+
     // MARK: iCloud
 
     /// Drops other devices' copies of lines and goals, then points entries made under an old name at the line's new one.

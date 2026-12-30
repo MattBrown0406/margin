@@ -371,7 +371,7 @@ struct PlanView: View {
                         .frame(width: 48, height: 48).background(paid ? Color.marginMint.opacity(0.35) : Color.marginInk, in: RoundedRectangle(cornerRadius: 13)).foregroundStyle(paid ? Color.marginInk : Color.white)
                     VStack(alignment: .leading) { Text(bill.name).bold(); Text(paid ? "Paid \(paidAmount.money)" : "Upcoming").font(.caption).foregroundStyle(.secondary) }
                     Spacer(); Text(bill.monthlyLimit.money).bold()
-                }.marginCard()
+                }.accessibilityElement(children: .combine).marginCard()
             }
             RecurringChargesSection(transactions: transactions, categories: categories, bookedJobs: bookedJobs).padding(.top, 8)
         }
@@ -684,12 +684,17 @@ struct TransactionRow: View {
     /// Refunds are stored as negative expenses and shown as money coming back.
     private var amountPrefix: String { tx.isIncome || tx.amount < 0 ? "+" : "−" }
     private var category: String { tx.splitParts.map(\.category).joined(separator: " + ") }
-    private var detail: String { "\(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))" }
+    /// Dated ahead: it hasn't happened, and counts from its day.
+    private var isScheduled: Bool { tx.date >= Calendar.current.endOfDay(for: .now) }
+    private var detail: String {
+        let day = tx.date.formatted(Calendar.current.isDate(tx.date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+        return "\(isScheduled ? "Scheduled for " : "")\(day) · \(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))"
+    }
     var body: some View { HStack(spacing: 13) {
-        Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle())
+        Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome && !isScheduled ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle()).accessibilityHidden(true)
         VStack(alignment: .leading) { Text(tx.title).font(.subheadline.bold()); Text(detail).font(.caption).foregroundStyle(.secondary) }
-        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1).foregroundStyle(tx.isIncome ? .green : .primary)
-    }.padding(.vertical, 5) }
+        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1).foregroundStyle(isScheduled ? Color.secondary : tx.isIncome ? Color.green : Color.primary)
+    }.padding(.vertical, 5).accessibilityElement(children: .combine) }
 }
 
 struct AddEntryView: View {

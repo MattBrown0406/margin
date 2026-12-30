@@ -135,6 +135,11 @@ struct LineEditView: View {
         nameProblem == nil && !chosenGroup.isEmpty && chosenGroup.count <= BudgetNames.maxLength && planningNumber(amount) != nil
             && (kind != .fund || (planningNumber(balance.isEmpty ? "0" : balance) != nil && planningNumber(target.isEmpty ? "0" : target) != nil))
     }
+    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
+    /// How much more the fund holds than it did.
+    private var raise: Double { kind == .fund ? (planningNumber(balance) ?? 0) - (line?.isFund == true ? line?.fundBalance ?? 0 : 0) : 0 }
+    /// Until the person says: more in a fund they already had was most likely just moved there; what a new one holds was there before.
+    private var cameFromNet: Bool { movedFromNet ?? (line?.isFund == true) }
     /// Entries already saved under the name being typed (from a line deleted earlier).
     private var earlierEntries: Int {
         let new = BudgetNames.clean(name)
@@ -164,7 +169,9 @@ struct LineEditView: View {
                 if hasDueDay { Picker("Due day", selection: $dueDay) { ForEach(1...31, id: \.self) { Text($0.ordinal).tag($0) } } }
             }
             if kind == .fund {
-                field("In it now", $balance, id: "fundBalance"); field("Target", $target, id: "fundTarget")
+                field("In it now", $balance, id: "fundBalance")
+                if MovedFromNetToggle.applies(raise: raise, left: leftToAssign) { MovedFromNetToggle(raise: raise, left: leftToAssign, isOn: Binding(get: { cameFromNet }, set: { movedFromNet = $0 })) }
+                field("Target", $target, id: "fundTarget")
                 Toggle("Has a target date", isOn: $hasTargetDate)
                 if hasTargetDate { DatePicker("Target date", selection: $targetDate, displayedComponents: .date) }
             }
@@ -201,7 +208,7 @@ struct LineEditView: View {
 
     private func load() {
         guard !loaded else { return }
-        loaded = true
+        loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         guard let line else { group = groupNames.first ?? Self.newGroupTag; if groupNames.isEmpty { newGroup = "Everyday" }; return }
         name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
         hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
@@ -213,7 +220,7 @@ struct LineEditView: View {
         guard canSave, let planned = planningNumber(amount) else { return }
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
-        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind
+        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0
         if let line {
             BudgetEditor.rename(line, to: new, in: context)
             if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
@@ -240,6 +247,7 @@ struct LineEditView: View {
             }
         }
         if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
+        if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, in: context) }
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]
         if line == nil || saved.groupName != chosenGroup {
             saved.groupName = chosenGroup
@@ -337,6 +345,9 @@ struct GoalEditView: View {
     private func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
     /// Blank or "0" means zero; anything else must be a valid amount.
     private func amountOrZero(_ text: String) -> Double? { text.trimmingCharacters(in: .whitespaces).isEmpty ? 0 : planningNumber(text) }
+    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
+    private var raise: Double { (amountOrZero(added) ?? 0) + (amountOrZero(saved) ?? 0) - (goal?.saved ?? 0) }
+    private var cameFromNet: Bool { movedFromNet ?? (goal != nil) }
     private var fund: BudgetCategory? { goal.flatMap { goal in categories.first { $0.isFund && same($0.name, goal.name) } } }
     private var nameProblem: String? {
         if let problem = BudgetNames.problem(name, others: goals.filter { $0.id != goal?.id }.map(\.name)) { return problem.message }
@@ -357,6 +368,7 @@ struct GoalEditView: View {
         Section {
             TextField("Name", text: $name).accessibilityIdentifier("goalName")
             LabeledContent("Saved so far") { TextField("0", text: $saved).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel("Saved so far").accessibilityIdentifier("goalSaved") }
+            if MovedFromNetToggle.applies(raise: raise, left: leftToAssign) { MovedFromNetToggle(raise: raise, left: leftToAssign, isOn: Binding(get: { cameFromNet }, set: { movedFromNet = $0 })) }
             LabeledContent("Target") { TextField("Target", text: $target).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel("Target").accessibilityIdentifier("goalTarget") }
             DatePicker("Target date", selection: $date, displayedComponents: .date)
         } header: { Text("Goal") } footer: {
@@ -384,12 +396,13 @@ struct GoalEditView: View {
 
     private func load() {
         guard !loaded else { return }
-        loaded = true
+        loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         guard let goal else { return }
         name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target)
     }
     private func save() {
         guard canSave, let add = amountOrZero(added), let current = amountOrZero(saved), let goalTarget = Double(moneyInput: target) else { return }
+        let moved = cameFromNet && raise > 0.005 ? raise : 0
         let new = BudgetNames.clean(name), total = ((current + add) * 100).rounded() / 100, item: SavingsGoal
         if let goal {
             guard goal.modelContext != nil, !goal.isDeleted else { dismiss(); return }
@@ -404,6 +417,7 @@ struct GoalEditView: View {
             if goal == nil, total == 0 { item.saved = fund.fundBalance } else { fund.fundBalance = item.saved }
             fund.fundTarget = item.target
         }
+        if moved > 0 { BudgetEditor.recordMoved(moved, to: new, in: context) }
         do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
     }
 }

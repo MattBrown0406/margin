@@ -250,6 +250,33 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         #expect(after([spend(4000, "Tax reserve", d(2026, 10, 17))]).money == after([]).money)
     }
 
+    @Test func aBalanceKeptByHandUsesUpALeanMonth() {
+        // $500 a month put in a fund by hand. October: $6,000 in, $1,000 out. November: no pay, $4,000 out. The account is empty: only the fund's $1,000 is left.
+        let lines = [PlanLine(name: "Mortgage", monthlyLimit: 1000, isFlexible: false, dueDay: 9), PlanLine(name: "Food", monthlyLimit: 1000, isFlexible: true),
+                     PlanLine(name: "Vacation", monthlyLimit: 500, isFlexible: false, isFund: true), PlanLine(name: "Tax reserve", monthlyLimit: 500, isFlexible: false)]
+        let entries = [spend(1000, "Mortgage", d(2026, 10, 9)), spend(1000, "Mortgage", d(2026, 11, 9)), spend(3000, "Food", d(2026, 11, 10))]
+        let carry = NetCarry.carry(nets: [(d(2026, 10, 2), 6000)], entries: entries, lines: lines, assigned: [], taxLineName: "Tax reserve", balances: ["Vacation": 1000], now: d(2026, 12, 1), calendar: utc)
+        #expect(carry.money + carry.unspent + carry.held.values.reduce(0, +) == 1000)
+    }
+
+    @Test func taxPaidLongAgoIsStillGone() {
+        // $500 a month set aside for two years; $6,000 paid 14 months ago, as an expense, in the tax planner, or both.
+        var setAside: [String: Double] = [:], pay: [LedgerEntry] = []
+        for back in 1...24 { let month = utc.date(byAdding: .month, value: -back, to: d(2026, 12, 5))!; setAside[utc.monthKey(for: month)] = 500; pay.append(net(1500, month)) }
+        let expense = [spend(6000, "Tax reserve", d(2025, 10, 15))], planner = [(date: d(2025, 10, 12), amount: 6000.0, fromReserve: 6000.0)]
+        for (more, paid) in [(expense, []), ([], planner), (expense, planner)] {
+            #expect(Facts(pay + more, setAside: setAside, balances: ["Tax reserve": 12_000], taxPaid: paid, now: d(2026, 12, 10)).carry.held["Tax reserve"] == 6000)
+        }
+    }
+
+    @Test func moneyMovedToAFundIsNotLeftToAssignOnceRecorded() {
+        // $20,000 in, $5,000 spent, $10,000 moved to the car fund by raising its balance: $500 for the plan, $9,500 extra.
+        let entries = [net(20_000, d(2026, 11, 5)), spend(3000, "Mortgage", d(2026, 11, 3)), spend(2000, "Food", d(2026, 11, 9))]
+        let assigned = [NetAssigned(month: "2026-11", target: "Car fund", kind: "fund", amount: 500), NetAssigned(month: "2026-11", target: "Car fund", kind: "extra", amount: 9500)]
+        let carry = Facts(entries, assigned: assigned, balances: ["Car fund": 10_000], now: d(2026, 12, 1)).carry
+        #expect(carry.money == 4500 && carry.held["Car fund"] == 10_000 && carry.held["Tax reserve"] == 500)
+    }
+
     @Test func aFundPaysOutOnlyWhatWasPutIn() {
         // $500 a month goes in from the plan; $6,000 arrives every month from July. In November a $2,000 repair: four months' worth.
         let pay = (7...11).map { net(6000, d(2026, $0, 2)) }

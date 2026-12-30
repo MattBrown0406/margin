@@ -124,6 +124,21 @@ import Testing
         #expect(try facts().leftToAssign == toAssign())
     }
 
+    @Test func raisingABalanceByHandCanBeTakenFromNet() throws {
+        // `recordMoved` and `leftToAssign(in:)` read the store the way the forms do.
+        income(9000, "net", day(-5))
+        let fund = try all(BudgetCategory.self).first { $0.name == "Car fund" }!
+        #expect(NetAssignment.leftToAssign(in: context, now: now) == 9000)
+        fund.fundBalance = 2000; BudgetEditor.recordMoved(2000, to: "car fund", in: context, now: now)
+        #expect(try all(NetAllocation.self).map { "\($0.target) \($0.kind) \($0.amount)" }.sorted() == ["Car fund extra 1500.0", "Car fund fund 500.0"])
+        #expect(try facts().leftToAssign == 7000 && toAssign() == 7000)
+        // Never more than there is to assign, and a goal takes it all as extra.
+        BudgetEditor.recordMoved(50_000, to: "Peace", in: context, now: now)
+        #expect(try toAssign() == 0 && all(NetAllocation.self).contains { $0.target == "Peace" && $0.kind == "extra" && $0.amount == 7000 })
+        BudgetEditor.recordMoved(10, to: "Peace", in: context, now: now)
+        #expect(try all(NetAllocation.self).count == 3)
+    }
+
     @Test func withNoPayRecordedThePlanStandsAlone() throws {
         spend(100, "Food", day(-1))
         #expect(try facts().funding == nil && !facts().tracksPay)
