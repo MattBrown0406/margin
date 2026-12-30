@@ -56,6 +56,8 @@ private struct CloseReview: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Transaction.date) private var transactions: [Transaction]
     @Query private var categories: [BudgetCategory]
+    @Query private var trips: [MileageTrip]
+    @Query private var bookedJobs: [BookedJob]
     @AppStorage private var savedDraft: Data
     @State private var scope = CloseLedger.personal
     @State private var error: String?
@@ -156,7 +158,7 @@ private struct CloseReview: View {
         let current = draft
         guard ready(current), let personal = balance(.personal, draft: current), let business = balance(.business, draft: current) else { return }
         let now = Date.now
-        let bytes = XLSXExporter.makeWorkbook(transactions: transactions, categories: categories, reportMonth: month,
+        let bytes = XLSXExporter.makeWorkbook(transactions: transactions, categories: categories, trips: trips, bookings: bookedJobs, reportMonth: month,
                                              close: .init(date: now, personal: personal, business: business))
         let writer = ModelContext(context.container)
         writer.autosaveEnabled = false

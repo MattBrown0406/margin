@@ -28,12 +28,12 @@ private struct DebtPayoffList: View {
     @Bindable var settings: FinanceSettings
     let debts: [Debt]
     @Query private var categories: [BudgetCategory]
+    @Query private var lineChanges: [LineChange]
     @State private var editing: Debt?
     @State private var adding = false
     @State private var paying: Debt?
     @State private var showSchedule = false
 
-    static let planLineName = "Debt payments"
     private var active: [Debt] { debts.filter { $0.balance > 0.005 } }
     /// All debts, paid-off ones included: their minimums keep rolling into the debts still owed.
     private var comparison: DebtPayoff.Comparison {
@@ -59,7 +59,11 @@ private struct DebtPayoffList: View {
         settings.debtOrderKey = orderKey
         try? context.save()
     }
-    private var planLine: BudgetCategory? { categories.first { $0.name == Self.planLineName } }
+    /// The plan's debt line, followed if the person renames it.
+    private var planLine: BudgetCategory? {
+        let name = lineChanges.history().lineNow(for: BudgetEditor.debtLineName, live: Set(categories.map(\.name)), renamesOnly: true)
+        return categories.first { $0.name == name }
+    }
 
     var body: some View {
         let comparison = comparison, plan = comparison.plan, ordered = ordered
@@ -117,9 +121,9 @@ private struct DebtPayoffList: View {
                 }
                 Section {
                     if let line = planLine, abs(line.monthlyLimit - plan.monthlyBudget) < 0.5 {
-                        Label("Your plan’s \(Self.planLineName) line matches this payment.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label("Your plan’s \(line.name) line matches this payment.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     } else {
-                        Button(planLine == nil ? "Add \(plan.monthlyBudget.money) to my monthly plan" : "Update my plan’s \(Self.planLineName) to \(plan.monthlyBudget.money)") { putInPlan(plan.monthlyBudget) }
+                        Button(planLine == nil ? "Add \(plan.monthlyBudget.money) to my monthly plan" : "Update my plan’s \(planLine?.name ?? "") to \(plan.monthlyBudget.money)") { putInPlan(plan.monthlyBudget) }
                     }
                 } footer: { Text("Keeps your budget and safe-to-spend honest about the money going to debt.") }
             }
@@ -202,7 +206,12 @@ private struct DebtPayoffList: View {
     }
     private func putInPlan(_ amount: Double) {
         if let line = planLine { line.monthlyLimit = amount }
-        else { context.insert(BudgetCategory(name: Self.planLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")) }
+        else {
+            let line = BudgetCategory(name: BudgetEditor.debtLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")
+            line.addedByHand = true
+            context.insert(line); BudgetEditor.forget(.line, line.name, in: context)
+            BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
+        }
         try? context.save()
     }
 }
@@ -246,10 +255,14 @@ private struct DebtEditView: View {
         if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
         return Double(moneyInput: trimmed)
     }
-    private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: ""); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
+    private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "").replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
     private var canSave: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && amountOrZero(balance) != nil && rate != nil && amountOrZero(minimum) != nil }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if let debt, debt.modelContext == nil || debt.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section {
             TextField("Name (e.g. Chase Visa)", text: $name)
             Picker("Type", selection: $kind) { Text("Credit card").tag("card"); Text("Loan").tag("loan"); Text("Other").tag("other") }
@@ -273,6 +286,7 @@ private struct DebtEditView: View {
      } } }
 
     private func save() {
+        if let debt, debt.modelContext == nil || debt.isDeleted { dismiss(); return }
         guard let balanceValue = amountOrZero(balance), let rateValue = rate, let minimumValue = amountOrZero(minimum) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if let debt {
@@ -292,18 +306,22 @@ private struct DebtPaymentView: View {
     let suggested: Double
     @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if debt.modelContext == nil || debt.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section {
             LabeledContent("Balance", value: debt.balance.moneyExact)
             TextField("Payment amount", text: $amount).keyboardType(.decimalPad)
             DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
-            if let planLine { Toggle("Also log it under \(planLine.name)", isOn: $recordExpense) }
+            if let planLine, planLine.modelContext != nil, !planLine.isDeleted { Toggle("Also log it under \(planLine.name)", isOn: $recordExpense) }
         } footer: {
             let plan = suggested > 0.005 ? "Your plan has \(suggested.moneyExact) going to this debt for the rest of this month." : "Your plan has nothing more due on this debt this month."
             Text(debt.linkedAccountID != nil ? plan : plan + " Recording a payment lowers the balance; if interest was charged, edit the balance to match your statement.")
         }
         if debt.linkedAccountID != nil {
-            Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates when the bank posts it.", systemImage: "building.columns").font(.caption) }
+            Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates the next time you open Net worth after the bank posts it.", systemImage: "building.columns").font(.caption) }
         }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle(debt.name)
@@ -311,10 +329,11 @@ private struct DebtPaymentView: View {
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
+        guard debt.modelContext != nil, !debt.isDeleted else { dismiss(); return }
         guard let value = Double(moneyInput: amount) else { return }
         // A bank-linked balance comes from the bank; the payment only counts toward this month here.
         if debt.linkedAccountID != nil { debt.countTowardMonth(value, on: date) } else { debt.recordPayment(value, on: date) }
-        if recordExpense, let planLine { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
+        if recordExpense, let planLine, planLine.modelContext != nil, !planLine.isDeleted { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
         try? context.save(); dismiss()
     }
 }

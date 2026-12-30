@@ -1,0 +1,71 @@
+name: CI
+
+# Tests and builds only: nothing here deploys, signs or uploads, and no secrets are used.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older run; every push to main is checked.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  logic:
+    name: Swift logic tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # swift:6.1.3-noble
+    container: swift@sha256:2f011429ef0f255f22fab7f0860c613a669b7d770ac69d2477c8d76df724288e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test
+
+  backend:
+    name: Backend tests and audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22" # what Render runs (render.yaml)
+      - run: npm ci
+      - run: npm test
+      - run: npm audit
+
+  app:
+    name: Xcode build (app and widget, unsigned)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release build for iPhone and iPad
+        run: >
+          xcodebuild -project Margin.xcodeproj -scheme Margin -configuration Release
+          -destination "generic/platform=iOS" -derivedDataPath "$RUNNER_TEMP/dd"
+          -onlyUsePackageVersionsFromResolvedFile
+          CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: The app and widget are both there
+        run: test -d "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/Margin.app/PlugIns/MarginWidget.appex"
+      - name: App tests in a simulator
+        run: >
+          xcodebuild -project Margin.xcodeproj -scheme Margin -configuration Debug
+          -destination "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2" -derivedDataPath "$RUNNER_TEMP/dd"
+          -onlyUsePackageVersionsFromResolvedFile -only-testing:MarginTests
+          CODE_SIGNING_ALLOWED=NO test

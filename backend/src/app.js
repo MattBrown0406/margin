@@ -6,13 +6,18 @@ import { MAX_SESSION_TTL_DAYS } from './config.js';
 import { privacyPolicyHtml } from './privacy.js';
 
 const json = (res, status, body) => { const data = JSON.stringify(body); res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(data), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }); res.end(data); };
-const cleanText = (value, max = 100) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+// toWellFormed: cutting an emoji in half leaves text the app's JSON decoder rejects, failing the whole response.
+const cleanText = (value, max = 100) => typeof value === 'string' ? value.trim().slice(0, max).toWellFormed() : '';
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 async function body(req) { let size = 0, chunks = []; for await (const chunk of req) { size += chunk.length; if (size > 32768) throw httpError(413, 'Request body too large'); chunks.push(chunk); } if (!chunks.length) return {}; try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {}; } catch { throw httpError(400, 'Invalid JSON'); } }
-const mapAccount = a => ({ id: a.account_id, name: cleanText(a.name), officialName: cleanText(a.official_name), type: a.type, subtype: a.subtype, mask: cleanText(a.mask, 8), currentBalance: a.balances?.current ?? null, availableBalance: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || 'USD' });
+const mapAccount = a => ({ id: a.account_id, name: cleanText(a.name), officialName: cleanText(a.official_name), type: a.type ?? 'other', subtype: a.subtype, mask: cleanText(a.mask, 8), currentBalance: a.balances?.current ?? null, availableBalance: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || 'USD' });
 const mapTransaction = t => ({ id: t.transaction_id, accountId: t.account_id, name: cleanText(t.merchant_name || t.name), amount: t.amount, currency: t.iso_currency_code || t.unofficial_currency_code || undefined, date: t.authorized_date || t.date, pending: Boolean(t.pending), category: t.personal_finance_category?.primary || 'GENERAL_MERCHANDISE' });
 // Plaid no longer knows this Item, so there is nothing left to revoke remotely.
 const ALREADY_REMOVED = new Set(['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN']);
+// Plaid's own messages are written for developers; these two need the person to do something.
+const forPerson = error => !error.plaid ? error
+  : ALREADY_REMOVED.has(error.code) ? Object.assign(httpError(409, 'This bank connection no longer works. Disconnect it and connect again.'), { code: error.code })
+  : error.code === 'ITEM_LOGIN_REQUIRED' ? Object.assign(httpError(409, 'Your bank needs you to log in again. Tap Reconnect.'), { code: error.code }) : error;
 // Plaid-style error codes only; numeric or system codes (23, ENOTDIR) never reach a client.
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const publicCode = (error, status) => typeof error.code === 'string' && ERROR_CODE.test(error.code) && (status < 500 || error.plaid === true) ? error.code : undefined;
@@ -50,9 +55,9 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
     try { await plaid.remove(accessToken); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
     await store.removeItem(userId, itemId);
   };
-  return http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     try {
-      const { pathname } = new URL(req.url || '/', 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url || '/', 'http://localhost');
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
       if (req.method === 'GET' && pathname === '/health') return json(res, 200, { ok: true, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret) });
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
@@ -77,7 +82,10 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
       }
       const session = verifyBearerToken(req.headers.authorization, config.jwtSecret, now(), { issuer: config.jwtIssuer, audience: config.jwtAudience });
       const userId = session.sub;
-      if (!isCurrentSession(session.gen, await store.sessionGeneration(userId))) throw sessionEnded();
+      if (!isCurrentSession(session.gen, await store.sessionGeneration(userId))) {
+        // Tells another device of someone who deleted their account that there are no banks to sign back in for.
+        throw Object.assign(sessionEnded(), Object.keys((await store.getUser(userId)).items).length ? {} : { code: 'NO_CONNECTIONS' });
+      }
 
       if (req.method === 'POST' && pathname === '/v1/plaid/link-token') {
         // With an itemId this creates an update-mode token so the user can repair a broken login.
@@ -104,8 +112,14 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         return json(res, 201, { itemId: exchanged.item_id, institutionName, accounts });
       }
       if (req.method === 'GET' && pathname === '/v1/plaid/accounts') {
+        // ?refresh=1 asks Plaid for the latest balances first; a bank that can't be reached keeps its saved ones, marked stale.
+        const refresh = searchParams.get('refresh') === '1', stale = new Set();
+        if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
+          try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount), requiresAttention: false }); }
+          catch (error) { stale.add(itemId); if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); }
+        }));
         const user = await store.getUser(userId);
-        const connections = Object.entries(user.items).map(([itemId, item]) => ({ itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
+        const connections = Object.entries(user.items).map(([itemId, item]) => ({ ...(refresh ? { balancesStale: stale.has(itemId) } : {}), itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
         return json(res, 200, { connections });
       }
       if (req.method === 'POST' && pathname === '/v1/plaid/sync') {
@@ -142,7 +156,12 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         const deletion = await store.beginDeletion(userId, session.gen);
         // b) Revoke every Item at Plaid; a non-recoverable failure stops here with the remaining Items kept.
         // If it stops, the account is unmarked so an abandoned deletion doesn't block new links; a retry marks it again.
-        try { for (const itemId of Object.keys((await store.getUser(userId)).items)) await disconnect(userId, itemId); }
+        try {
+          for (const itemId of Object.keys((await store.getUser(userId)).items)) {
+            // A 404 means another request disconnected it meanwhile, which is what we wanted.
+            try { await disconnect(userId, itemId); } catch (error) { if (error.status !== 404) throw error; }
+          }
+        }
         catch (error) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw error; }
         // c) Revoke the Apple refresh token; on failure it is queued for retryPendingAppleRevocations, never lost.
         if (appleTokens?.configured) {
@@ -174,11 +193,16 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         return json(res, 200, { answer });
       }
       return json(res, 404, { error: 'Not found' });
-    } catch (error) {
-      const status = Number(error.status) || 500;
+    } catch (caught) {
+      const error = forPerson(caught), status = Number(error.status) || 500;
       // Only our own fixed messages (expose) may describe a 5xx; anything else could leak upstream detail.
       const safeMessage = status >= 500 && status !== 503 && !error.expose ? 'Bank service temporarily unavailable' : error.message;
       return json(res, status, { error: safeMessage, code: publicCode(error, status) });
     }
-  });
+  };
+  // Requests still being worked on, including ones whose caller has hung up, which server.close() doesn't wait for.
+  const running = new Set();
+  const server = http.createServer((req, res) => { const work = handle(req, res).finally(() => running.delete(work)); running.add(work); });
+  server.finishRunning = async () => { while (running.size) await Promise.allSettled(running); };
+  return server;
 }

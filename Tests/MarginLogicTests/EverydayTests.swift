@@ -79,7 +79,7 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12) -> Date { utc.date
         // The 40-day window from Oct 28 reaches December's rent too.
         #expect(ReminderSchedule.plan(bills: rent, leftToAssign: 0, nextTaxDue: nil, includeBills: true, includeNet: false, includeTaxes: false, now: oct28, calendar: utc).map(\.id) == ["bill|Rent|2026-11", "bill|Rent|2026-12"])
         // Paid on the 27th: November's is covered; December's still gets its reminder.
-        #expect(ReminderSchedule.plan(bills: rent, paidRecently: ["Rent"], leftToAssign: 0, nextTaxDue: nil, includeBills: true, includeNet: false, includeTaxes: false, now: oct28, calendar: utc).map(\.id) == ["bill|Rent|2026-12"])
+        #expect(ReminderSchedule.plan(bills: rent, paidEarly: ["Rent"], leftToAssign: 0, nextTaxDue: nil, includeBills: true, includeNet: false, includeTaxes: false, now: oct28, calendar: utc).map(\.id) == ["bill|Rent|2026-12"])
     }
 
     @Test func netReminderIsTheMorningAfterItArrived() {

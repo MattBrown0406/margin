@@ -178,3 +178,25 @@ enum DebtPayoff {
         Comparison(plan: plan(debts, strategy: strategy, extra: extra), minimumsOnly: plan(debts, strategy: strategy, extra: 0, rollover: false))
     }
 }
+
+enum BankLinks {
+    /// Connected cards and loans that look like a debt entered by hand (or kept from before its bank was reconnected):
+    /// the same name, or a balance within 1%. Returns the debt's name by account id. Counting both would double it, so the
+    /// person is asked which it is.
+    static func lookalikes(debts: [(name: String, balance: Double)], accounts: [(id: String, name: String, balance: Double?)]) -> [String: String] {
+        var found: [String: String] = [:]
+        for debt in debts where debt.balance > 0.005 {
+            let free = accounts.filter { found[$0.id] == nil }
+            let match = free.first { $0.name.caseInsensitiveCompare(debt.name) == .orderedSame }
+                ?? free.first { account in account.balance.map { abs($0 - debt.balance) <= max(1, debt.balance / 100) } ?? false }
+            if let match { found[match.id] = debt.name }
+        }
+        return found
+    }
+
+    /// Whether connected balances belong in net worth though this device can't load them (nobody signed in here).
+    /// - Parameters:
+    ///   - lastKnownConnected: whether banks were connected the last time this device could ask; nil if it never has.
+    ///   - hasImports: the ledger (synced from other devices) has bank-imported entries.
+    static func balancesExpected(lastKnownConnected: Bool?, hasImports: Bool, hasLinkedDebt: Bool) -> Bool { hasLinkedDebt || (lastKnownConnected ?? hasImports) }
+}

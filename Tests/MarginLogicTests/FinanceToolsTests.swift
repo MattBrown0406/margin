@@ -142,9 +142,12 @@ private func near(_ a: Double, _ b: Double, _ tolerance: Double = 0.01) -> Bool 
         #expect(plan.suggestedPaycheck == 3000)
         #expect(plan.coversPlan)
         #expect(near(plan.runwayMonths ?? 0, 5000.0 / 3000))
-        // Oct 5,000 (paycheck already taken) → Nov +4,000 −3,000 = 6,000 → Dec 3,000 → Jan 0 → Feb −3,000.
-        #expect(plan.projection.map(\.endBalance) == [5000, 6000, 3000, 0, -3000, -6000])
-        #expect(plan.firstEmptyMonth.map { utc.isSameMonth($0, d(2027, 2, 1)) } == true)
+        // Oct 5,000 (paycheck already taken) → Nov −3,000 = 2,000 → Dec −1,000. November's booked $4,000 isn't in it.
+        #expect(plan.projection.map(\.endBalance) == [5000, 2000, -1000, -4000, -7000, -10_000])
+        #expect(plan.projection.map(\.endBalanceIfPaid) == [5000, 6000, 3000, 0, -3000, -6000])
+        #expect(plan.projection.map(\.bookedIn) == [0, 4000, 0, 0, 0, 0])
+        #expect(plan.firstEmptyMonth.map { utc.isSameMonth($0, d(2026, 12, 1)) } == true)
+        #expect(plan.coveredThrough.map { utc.isSameMonth($0, d(2026, 11, 1)) } == true)
     }
 
     @Test func aChosenPaycheckOverridesTheSuggestionAndOnlyTheLastYearCounts() {

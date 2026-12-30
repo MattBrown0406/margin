@@ -10,13 +10,15 @@ struct TaxPlannerView: View {
     @Query private var settingsList: [FinanceSettings]
     @Query(sort: \EstimatedTaxPayment.date, order: .reverse) private var payments: [EstimatedTaxPayment]
     @Query private var allocations: [NetAllocation]
+    @Query private var trips: [MileageTrip]
+    @Query private var bookedJobs: [BookedJob]
     /// Set by "Record a payment". The sheet hangs off the Form: a sheet attached inside a Form section never presents.
     @State private var paymentDraft: TaxPaymentDraft?
 
     var body: some View {
         Form {
             if let settings = FinanceSettings.pick(settingsList) {
-                TaxPlanSections(settings: settings, transactions: transactions, categories: categories, payments: payments, allocations: allocations, paymentDraft: $paymentDraft)
+                TaxPlanSections(settings: settings, transactions: transactions, categories: categories, payments: payments, allocations: allocations, trips: trips.entries(bookings: bookedJobs), paymentDraft: $paymentDraft)
             }
         }
         .sheet(item: $paymentDraft) { RecordTaxPaymentView(reserve: $0.reserve, suggestedFederal: $0.federal, suggestedState: $0.state, year: $0.year) }
@@ -28,7 +30,7 @@ struct TaxPlannerView: View {
 private struct TaxPlanSections: View {
     @Environment(\.modelContext) private var context
     @Bindable var settings: FinanceSettings
-    let transactions: [Transaction]; let categories: [BudgetCategory]; let payments: [EstimatedTaxPayment]; let allocations: [NetAllocation]
+    let transactions: [Transaction]; let categories: [BudgetCategory]; let payments: [EstimatedTaxPayment]; let allocations: [NetAllocation]; let trips: [MileageEntry]
     @Binding var paymentDraft: TaxPaymentDraft?
 
     /// The tax year being paid: last year's until its January installment is due, then this year's.
@@ -42,7 +44,7 @@ private struct TaxPlanSections: View {
     private var plan: EstimatedTaxPlan {
         let now = Date.now
         let posted = EstimatedTaxPayment.posted(yearPayments, through: now)
-        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.map(\.ledgerEntry).posted(through: now), year: year), profile: settings.taxProfile,
+        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile,
                           paidFederal: posted.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                           paidState: posted.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: reserve, now: now)
     }
@@ -65,6 +67,8 @@ private struct TaxPlanSections: View {
 
         Section {
             LabeledContent("Profit so far", value: plan.ytdProfit.money)
+            let driven = MileageLog.summary(trips.driven(through: .now).filter { Calendar.current.component(.year, from: $0.date) == year })
+            if driven.miles > 0 { Text("After a \(driven.deduction.money) mileage deduction, which isn’t cash spent.\(driven.usesFallback ? " It uses the latest IRS rate this version knows." : "")").font(.caption).foregroundStyle(.secondary) }
             LabeledContent("Projected for \(String(plan.taxYear))", value: plan.projectedProfit.money)
             LabeledContent("Self-employment tax", value: plan.estimate.selfEmploymentTax.money)
             LabeledContent("Federal income tax from the business", value: plan.estimate.federalIncomeTax.money)
@@ -151,7 +155,10 @@ private struct RecordTaxPaymentView: View {
             DatePicker("Date", selection: $date, displayedComponents: .date)
             Picker("For tax year", selection: $taxYear) { ForEach([year - 1, year, year + 1], id: \.self) { Text(String($0)).tag($0) } }
             Toggle("Paid from the tax reserve", isOn: $fromReserve)
-        } footer: { Text("A January payment is usually the last installment for the year before.") }
+        } footer: { VStack(alignment: .leading, spacing: 4) {
+            Text("A January payment is usually the last installment for the year before.")
+            Text(fromReserve && reserve > 0.005 ? "The reserve holds \(reserve.moneyExact). Anything past that is taken from your Net." : "This leaves your Net alone. If it was paid from your personal account, also add it as an expense under your tax line.")
+        } }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle("Tax payment")
      .onAppear { taxYear = year; let due = isState ? suggestedState : suggestedFederal; if due > 0 { amount = String(format: "%.2f", due) } }

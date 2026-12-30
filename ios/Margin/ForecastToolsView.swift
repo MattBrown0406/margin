@@ -3,13 +3,14 @@ import SwiftUI
 struct SpendingExplanationView: View {
     let transactions: [Transaction]
     let categories: [BudgetCategory]
+    let funding: FlexibleFunding?
 
     var body: some View {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.appGroup)
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
         let previous = [WidgetSnapshot.load(from: defaults), WidgetSnapshot.previous(from: defaults)]
-            .compactMap { $0 }.first { Calendar.current.isDate($0.day, inSameDayAs: yesterday) }
-        let change = SpendingChange.explain(entries: transactions.map(\.ledgerEntry), lines: categories.map(\.planLine), previous: previous, now: .now)
+            .compactMap { $0 }.first { $0.isFor(yesterday) }
+        let change = SpendingChange.explain(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: funding, previous: previous, now: .now)
         List {
             Section {
                 LabeledContent("Yesterday", value: change.yesterday.moneyExact)
@@ -43,18 +44,18 @@ struct PaymentDelayView: View {
                 ContentUnavailableView("No expected payments", systemImage: "calendar", description: Text("Book a job with expected personal Net in Forecast to test a delay."))
             } else {
                 let job = jobs.first { $0.id == selection } ?? jobs[0]
-                Section("Payment") {
+                Section {
                     Picker("Job", selection: Binding(get: { job.id }, set: { selection = $0 })) {
                         ForEach(jobs) { Text($0.title).tag($0.id) }
                     }
-                    LabeledContent("Expected personal Net", value: job.expectedNet.moneyExact)
+                    LabeledContent("Booked Net, not received yet", value: job.expectedNet.moneyExact)
                     Picker("Delay", selection: $weeks) { Text("2 weeks").tag(2); Text("4 weeks").tag(4) }.pickerStyle(.segmented)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Cash available for bills today").font(.subheadline)
                         TextField("USD", text: $cash).keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder)
                             .accessibilityLabel("Cash available for bills today")
                     }
-                }
+                } header: { Text("Payment") } footer: { Text("A what-if. Unlike the rest of Stabilis, it includes booked pay that hasn’t arrived.") }
                 if let opening = planningNumber(cash, signed: true) {
                     result(job: job, cash: opening)
                 } else { Text("Enter the cash already available for bills. Enter 0 to start with an empty account.").font(.footnote) }
@@ -68,20 +69,19 @@ struct PaymentDelayView: View {
         let original = max(today, calendar.startOfDay(for: job.expectedDate))
         let delayed = calendar.date(byAdding: .day, value: 7 * weeks, to: original) ?? original
         let threshold = calendar.endOfDay(for: now)
-        let spent = entries.personalSpendingThisMonth(through: now, calendar: calendar)
         let bills = lines.compactMap { line -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let due = line.dueDay, !line.isFund, line.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
-            let paid = spent[line.name, default: 0]
+            let paid = BillPayments.paid(line.name, dueDay: due, planned: line.monthlyLimit, in: now, entries: entries, now: now)
             return (line.name, due, line.monthlyLimit, paid >= line.monthlyLimit - 0.005)
         }
         let recurring = RecurringDetector.detect(entries: entries, now: now, ignoredKeys: ignoredMerchants)
         let charges = RecurringDetector.upcoming(recurring: recurring, bills: bills, now: now, until: delayed).map { charge in
             var bill = charge
-            if bill.isBudgetBill && calendar.isSameMonth(bill.date, now) {
-                bill.amount = max(0, bill.amount - max(0, spent[bill.name, default: 0]))
+            if bill.isBudgetBill, let due = bills.first(where: { $0.name == bill.name })?.dueDay {
+                bill.amount = max(0, bill.amount - max(0, BillPayments.paid(bill.name, dueDay: due, planned: bill.amount, in: bill.date, entries: entries, now: now)))
             }
             return bill
-        }
+        }.filter { $0.amount > 0 }
         let scheduled = entries.filter { $0.isNet && $0.date >= threshold }.map { (date: $0.date, amount: $0.amount) }
         let other = (jobs + followingMonthJobs).filter { $0.id != job.id }.map { (date: $0.expectedDate, amount: $0.expectedNet) } + scheduled
         let baseline = PaymentDelay.coverage(cash: cash, incomes: other + [(original, job.expectedNet)], bills: charges, now: now, through: delayed)
@@ -96,6 +96,6 @@ struct PaymentDelayView: View {
             LabeledContent("Extra cash needed on time", value: baseline.buffer.moneyExact)
             LabeledContent("Extra cash needed with delay", value: scenario.buffer.moneyExact).bold()
         }
-        Section { Text("Uses personal bills and detected recurring charges through the delayed date. Expected Net arrives before bills on the same day. Overdue income is assumed to arrive today in the on-time case. Everyday purchases are excluded. Your booking stays at its original date.").font(.footnote) }
+        Section { Text("Uses personal bills and detected recurring charges through the delayed date. Expected Net arrives before bills on the same day. Other booked and scheduled pay is assumed to arrive on time, and overdue pay today in the on-time case. Everyday purchases are excluded. Your booking stays at its original date.").font(.footnote) }
     }
 }

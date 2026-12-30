@@ -5,16 +5,23 @@ import SwiftData
 struct AskContext: Encodable {
     struct Category: Encodable { let name: String; let planned: Double; let spentThisMonth: Double }
     struct Bill: Encodable { let name: String; let amount: Double; let dueDay: Int }
-    struct Month: Encodable { let month: String; let carriedInFromLastMonth: Double; let receivedNet: Double; let expectedNet: Double; let planned: Double; let gap: Double; let runningTotal: Double }
+    struct Month: Encodable { let month: String; let stillHereFromEarlier: Double; let receivedNet: Double; let planned: Double; let stillNeeded: Double; let receivedLeftAfterPlan: Double; let bookedNotReceived: Double }
     struct Reserve: Encodable { let saved: Double; let target: Double }
     struct Purchase: Encodable { let description: String; let amount: Double; let month: String }
 
     let today: String
     let safeToSpendToday: Double
     let dailyAllowance: Double
+    /// Flexible money that's really here, and what the plan has left on paper.
     let flexibleLeftThisMonth: Double
+    let flexibleLeftInPlan: Double
+    let planStillWaitingForPay: Double
+    /// Money that went past the plan, spent or saved, so it isn't there for the rest of it.
+    let wentPastPlan: Double
     let daysLeftInMonth: Int
     let monthlyPlan: Double
+    /// Tells the assistant that only `bookedNotReceived` is money still to come; older app versions mixed it into their totals.
+    let incomeCounted = "receivedOnly"
     let flexibleCategories: [Category]
     let bills: [Bill]
     let forecast: [Month]
@@ -39,20 +46,24 @@ struct AffordView: View {
     @State private var asking = false
     @State private var askError: String?
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var lineChanges: [LineChange]
+    @Query private var trips: [MileageTrip]
     /// Ask Stabilis sends budget details to an outside AI provider, so the first use asks permission.
     @AppStorage("askAssistantConsent") private var askConsent = false
     @State private var confirmingAsk = false
 
     private var now: Date { .now }
     private var targetMonth: Date { Calendar.current.date(byAdding: .month, value: monthOffset, to: Calendar.current.startOfMonth(for: now)) ?? now }
-    private var entries: [LedgerEntry] { transactions.map(\.ledgerEntry) }
-    private var safe: SafeToSpend { .compute(entries: entries, lines: categories.map(\.planLine), now: now) }
-    private var forecast: [ForecastMonth] {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now).forecast
+    private var entries: [LedgerEntry] { transactions.ledgerEntries }
+    private var facts: MoneyFacts {
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList), now: now)
     }
     private var verdict: AffordabilityVerdict? {
-        Double(moneyInput: amount).map { Affordability.evaluate(amount: $0, in: targetMonth, now: now, safe: safe, forecast: forecast) }
+        guard let value = Double(moneyInput: amount) else { return nil }
+        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
+        return Affordability.evaluate(amount: value, in: targetMonth, now: now, safe: safe, forecast: facts.forecast, tracksPay: facts.tracksPay)
     }
 
     var body: some View { NavigationStack { Form {
@@ -69,7 +80,7 @@ struct AffordView: View {
             Section {
                 Label(verdict.headline, systemImage: icon(verdict.level)).font(.headline).foregroundStyle(color(verdict.level))
                 ForEach(verdict.details, id: \.self) { Text($0).font(.subheadline) }
-            } header: { Text("Stabilis says") } footer: { Text("Based on your flexible budget and the jobs you’ve booked. Your Peace Number is never counted as spendable.") }
+            } header: { Text("Stabilis says") } footer: { Text("Based on your flexible budget and money you’ve received. Booked work is never counted. Your Peace Number is never counted as spendable.") }
             Section {
                 if let answer { Text(answer).font(.subheadline) }
                 if let askError { Text(askError).font(.subheadline).foregroundStyle(.red) }
@@ -117,14 +128,15 @@ struct AffordView: View {
 
     private func context(verdict: AffordabilityVerdict, description: String, amount: Double) -> AskContext {
         let calendar = Calendar.current, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
-        let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) }
-        let goal = goals.first { $0.name.localizedCaseInsensitiveContains("peace") } ?? goals.first
+        let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) && !$0.undoesPurchase(before: calendar.startOfMonth(for: now)) }
+        let goal = goals.main(lineChanges.history(.goal))
+        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
-            flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
+            flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, wentPastPlan: safe.beyondPlan, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
             flexibleCategories: categories.filter(\.isFlexible).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
             bills: categories.compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
-            forecast: forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), carriedInFromLastMonth: $0.carriedIn, receivedNet: $0.receivedNet, expectedNet: $0.expectedNet, planned: $0.planned, gap: $0.gap, runningTotal: $0.cumulative) },
+            forecast: facts.forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), stillHereFromEarlier: $0.carriedIn, receivedNet: $0.receivedNet, planned: $0.planned, stillNeeded: $0.stillNeeded, receivedLeftAfterPlan: max(0, $0.cumulative), bookedNotReceived: $0.expectedNet) },
             peaceNumber: goal.map { .init(saved: $0.saved, target: $0.target) },
             purchase: .init(description: description, amount: amount, month: targetMonth.formatted(.dateTime.year().month(.twoDigits))),
             verdict: verdict)

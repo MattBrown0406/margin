@@ -113,6 +113,9 @@ export class FileStore {
   // A deletion that stopped on an error and was abandoned must not leave the account refusing new links forever.
   // Only the deletion that set the marker may clear it, so one failed request can't unmark another still running.
   async cancelDeletion(userId, marker) { return this.update(data => { const user = own(data.users, userId); if (user && user.deleting === marker) delete user.deleting; return true; }); }
+  // At start no deletion can be running, so any marker left is from one a restart cut off; it would refuse new links
+  // forever. Also rewrites the file, so data saved by older versions is normalised on disk, not only in memory.
+  async recoverAfterRestart() { return this.update(data => { for (const user of Object.values(data.users)) delete user.deleting; }); }
   // Final step of account deletion, atomic: refuses while Items remain (so one is never dropped without being
   // revoked at Plaid), otherwise deletes the user and ends every session together.
   async deleteUser(userId) { return this.update(data => { writableKey(userId); const user = own(data.users, userId); if (user && Object.keys(user.items).length) throw Object.assign(new Error('Account changed during deletion; try again'), { status: 409 }); if (user) delete data.users[userId]; data.sessionGenerations[userId] = generationOf(data, userId) + 1; return true; }); }

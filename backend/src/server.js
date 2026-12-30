@@ -7,8 +7,7 @@ import { createAssistant } from './assistant.js';
 
 const config = loadConfig();
 const store = new FileStore(config.dataFile, config.encryptionKey);
-// Rewrite the data file once at start so data saved by older versions is normalised on disk, not only in memory.
-store.update(() => {}).catch(error => console.warn(`Data file could not be normalised: ${error?.message || 'unknown error'}`));
+await store.recoverAfterRestart().catch(error => console.warn(`Data file could not be normalised: ${error?.message || 'unknown error'}`));
 const plaid = new PlaidClient(config);
 const apple = new AppleIdentityVerifier({ bundleId: config.appleBundleId });
 const appleTokens = new AppleTokenClient({ bundleId: config.appleBundleId, teamId: config.appleTeamId, keyId: config.appleKeyId, privateKey: config.applePrivateKey });
@@ -18,6 +17,13 @@ const server = createApp({ config, store, plaid, apple, appleTokens: appleTokens
 server.keepAliveTimeout = 120_000;
 server.headersTimeout = 121_000;
 server.listen(config.port, () => console.log(`Stabilis bank service listening on :${config.port} (${config.plaidEnv})`));
+// Render stops the old instance with SIGTERM on every deploy. Finish requests in progress first: one linking a bank
+// may already have created a billed Plaid Item whose access token isn't saved yet.
+process.once('SIGTERM', () => {
+  server.close(() => server.finishRunning().then(() => store.queue).then(() => process.exit(0)));
+  // A connection that just finished its request is kept open for the next one, which would hold up the stop.
+  setInterval(() => server.closeIdleConnections(), 100);
+});
 // Apple revocations that failed during account deletion are retried at start and then hourly.
 if (appleTokens.configured) {
   const retry = () => retryPendingAppleRevocations({ store, appleTokens }).catch(error => console.warn(`Pending Apple revocations could not be retried: ${error?.message || 'unknown error'}`));

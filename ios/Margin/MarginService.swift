@@ -3,6 +3,11 @@ import Security
 
 /// Where the Margin service lives, from the MARGIN_API_BASE_URL build setting via Info.plist.
 enum MarginService {
+    /// Whether banks were connected the last time this device could ask the service; nil if it never has.
+    static var lastKnownConnected: Bool? {
+        get { UserDefaults.standard.object(forKey: "margin.bankConnected") as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: "margin.bankConnected") }
+    }
     static var baseURL: URL? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "MARGIN_API_BASE_URL") as? String,
               !value.isEmpty, value != "https://api.example.com", !value.hasPrefix("$("),
@@ -28,18 +33,20 @@ final class SessionTokenStore {
     func appleUserID() -> String? { string(for: "appleUserID") }
     func saveAppleUserID(_ id: String) { set(id, for: "appleUserID") }
 
-    /// The session token, unless it is missing or its `exp` claim has passed.
-    func validToken(now: Date = .now) -> String? {
-        guard let token = read() else { return nil }
+    private func claims(_ token: String) -> [String: Any]? {
         let parts = token.split(separator: ".")
         guard parts.count == 3 else { return nil }
         var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let exp = claims["exp"] as? Double, Date(timeIntervalSince1970: exp) > now else { return nil }
+        return Data(base64Encoded: payload).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+    /// The session token, unless it is missing or its `exp` claim has passed.
+    func validToken(now: Date = .now) -> String? {
+        guard let token = read(), let exp = claims(token)?["exp"] as? Double, Date(timeIntervalSince1970: exp) > now else { return nil }
         return token
     }
+    /// Who the session belongs to: the same after signing in again.
+    func userID() -> String? { read().flatMap(claims)?["sub"] as? String }
 
     private func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -72,9 +79,10 @@ struct MarginAPI {
         return MarginAPI(baseURL: url, sessionToken: token)
     }
 
-    func request<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 30, as: T.Type) async throws -> T {
+    func request<T: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: [String: Any]? = nil, timeout: TimeInterval = 30, as: T.Type) async throws -> T {
         // Appending (not resolving) keeps a path prefix on the base URL, e.g. https://host/margin/v1/...
-        var request = URLRequest(url: baseURL.appending(path: path)); request.httpMethod = method
+        let url = baseURL.appending(path: path)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query)); request.httpMethod = method
         if let sessionToken { request.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = timeout
@@ -85,7 +93,12 @@ struct MarginAPI {
             if http.statusCode == 401, let sessionToken {
                 // Only forget the session this request used: a newer sign-in may have replaced it meanwhile.
                 let store = SessionTokenStore()
-                if store.read() == sessionToken { store.delete() }
+                if store.read() == sessionToken {
+                    store.delete()
+                    // The account was deleted or has no banks, so Net worth has no connected balances to wait for.
+                    if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "NO_CONNECTIONS" { MarginService.lastKnownConnected = false }
+                    await BankSyncViewModel.shared.sessionEnded()
+                }
                 throw MarginAPIError(message: "Your session ended. Sign in again in Settings.", status: 401)
             }
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String

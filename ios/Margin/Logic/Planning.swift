@@ -52,31 +52,35 @@ struct SpendingChange {
     let steps: [Step]
     let observed: Bool
     // Successive counterfactuals preserve the floor at zero and the cap at remaining flexible money.
-    static func explain(entries: [LedgerEntry], lines: [PlanLine], previous: WidgetSnapshot?, now: Date,
+    static func explain(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, previous: WidgetSnapshot?, now: Date,
                         calendar: Calendar = .current) -> SpendingChange {
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
-        let old = previous.flatMap { calendar.isDate($0.day, inSameDayAs: yesterday) ? $0 : nil }
+        let old = previous.flatMap { $0.isFor(yesterday, calendar: calendar) ? $0 : nil }
         let past = old ?? WidgetSnapshot(entries: entries.filter { $0.date < calendar.startOfDay(for: now) },
                                          lines: lines, now: yesterday, calendar: calendar)
-        let current = WidgetSnapshot(entries: entries, lines: lines, now: now, calendar: calendar)
+        let current = WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now, calendar: calendar)
         let start = past.safeToSpend(at: yesterday, calendar: calendar)?.safeToday ?? 0
         var last = (start * 100).rounded()
         var steps: [Step] = []
-        func step(_ label: String, _ limit: Double, _ before: Double, _ spent: Double) {
-            let safe = SafeToSpend.make(limit: limit, spentBeforeToday: before, spentToday: spent, now: now, calendar: calendar)
+        func step(_ label: String, _ limit: Double, _ before: Double, _ spent: Double, _ funding: FlexibleFunding?) {
+            let safe = SafeToSpend.make(limit: limit, spentBeforeToday: before, spentToday: spent, funding: funding, now: now, calendar: calendar)
             let cents = (safe.safeToday * 100).rounded()
             if last != cents { steps.append(.init(label: label, amount: (cents - last) / 100)) }
             last = cents
         }
         let rollover = !calendar.isSameMonth(now, yesterday)
         let carried = rollover ? 0 : past.spentBeforeToday + past.spentToday
-        step(rollover ? "New budget month" : "One fewer day to fund", past.flexibleLimit, carried, 0)
-        step("Flexible budget edits", current.flexibleLimit, carried, 0)
-        step("Earlier, scheduled or reclassified spending", current.flexibleLimit, current.spentBeforeToday, 0)
+        // A new month starts with its own pay, not last month's.
+        let held = rollover ? nil : past.funding
+        step(rollover ? "New budget month" : "One fewer day to fund", past.flexibleLimit, carried, 0, held)
+        step("Flexible budget edits", current.flexibleLimit, carried, 0, held)
+        let before = past.funding?.beyondPlan ?? 0, after = current.funding?.beyondPlan ?? 0
+        step(abs(after - before) > 0.005 ? "Money that went past the plan" : "Pay received, or still to come", current.flexibleLimit, carried, 0, current.funding)
+        step("Earlier, scheduled or reclassified spending", current.flexibleLimit, current.spentBeforeToday, 0, current.funding)
         let names = Set(lines.filter(\.isFlexible).map(\.name))
         let purchases = entries.filter { $0.isPersonalExpense && names.contains($0.category) && $0.amount > 0 && calendar.isDate($0.date, inSameDayAs: now) }.total
-        step("Today’s purchases", current.flexibleLimit, current.spentBeforeToday, purchases)
-        step("Today’s refunds", current.flexibleLimit, current.spentBeforeToday, current.spentToday)
+        step("Today’s purchases", current.flexibleLimit, current.spentBeforeToday, purchases, current.funding)
+        step("Today’s refunds", current.flexibleLimit, current.spentBeforeToday, current.spentToday, current.funding)
         return SpendingChange(yesterday: (start * 100).rounded() / 100, today: last / 100, steps: steps, observed: old != nil)
     }
 }

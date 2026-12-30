@@ -52,27 +52,36 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
     /// Signs out of this device only; other devices stay signed in.
     func signOut() { clearSession() }
 
-    /// Ends every session on the service (best effort), e.g. after losing a device.
+    /// Ends every session on the service, e.g. after losing a device. Only says so once the service has confirmed it; if
+    /// it can't be reached, this device stays signed in so the person can try again.
     func signOutEverywhere() async {
-        if let api = MarginAPI.signedIn() {
-            isWorking = true; defer { isWorking = false }
-            _ = try? await api.request("/v1/session", method: "DELETE", as: SignedOutResponse.self)
+        let ended = "Your session ended. Sign in again to sign out your other devices."
+        guard let api = MarginAPI.signedIn() else { clearSession(); message = ended; return }
+        isWorking = true; defer { isWorking = false }
+        do {
+            _ = try await api.request("/v1/session", method: "DELETE", as: SignedOutResponse.self)
+            clearSession()
+            message = "Signed out on all your devices."
+        } catch {
+            refresh()   // a 401 clears the session
+            message = isSignedIn ? "Your other devices are still signed in: \(error.localizedDescription)" : ended
         }
-        clearSession()
-        message = "Signed out on all your devices."
     }
-    private func clearSession() { tokens.delete(); refresh() }
+    private func clearSession() { tokens.delete(); refresh(); BankSyncViewModel.shared.signedOut() }
 
-    func deleteAccount() async {
-        guard let api = MarginAPI.signedIn() else { clearSession(); message = "Your session ended. Sign in again to delete your account."; return }
+    /// True once the service has deleted the account.
+    func deleteAccount() async -> Bool {
+        guard let api = MarginAPI.signedIn() else { clearSession(); message = "Your session ended. Sign in again to delete your account."; return false }
         isWorking = true; defer { isWorking = false }
         do {
             _ = try await api.request("/v1/account", method: "DELETE", as: DeletedResponse.self)
-            clearSession()
+            clearSession(); MarginService.lastKnownConnected = false
             message = "Your Stabilis account and bank connections were deleted. Your budget stays on your devices."
+            return true
         } catch {
             refresh()   // a 401 clears the session; show the signed-out state rather than a dead Delete button
             message = isSignedIn ? error.localizedDescription : "Your session ended. Sign in again to delete your account."
+            return false
         }
     }
 
@@ -125,6 +134,7 @@ struct AccountView: View {
                 Section { Link(destination: privacy) { Label("Privacy Policy", systemImage: "hand.raised") } }
             }
             if let settings = FinanceSettings.pick(settingsList) { RemindersSection(settings: settings) }
+            AppLockSection()
             Section {
                 Toggle("Sync with iCloud", isOn: $iCloudSync)
                 LabeledContent("Status", value: iCloudStatus)
@@ -135,7 +145,14 @@ struct AccountView: View {
         .navigationTitle("Settings")
         .task { await account.checkAppleCredential() }
         .confirmationDialog("Delete your Stabilis account?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete account", role: .destructive) { Task { await account.deleteAccount() } }
+            Button("Delete account", role: .destructive) {
+                Task {
+                    // Every bank went with it, so debts that followed one keep their balance and are updated by hand again.
+                    guard await account.deleteAccount() else { return }
+                    for debt in (try? context.fetch(FetchDescriptor<Debt>())) ?? [] where debt.linkedAccountID != nil { debt.linkedAccountID = nil }
+                    try? context.save()
+                }
+            }
         } message: { Text("This disconnects every bank and deletes what the Stabilis service stores about you. Your budget on this device isn’t affected.") }
     }
 }

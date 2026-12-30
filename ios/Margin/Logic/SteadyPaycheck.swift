@@ -6,11 +6,14 @@ struct SteadyPaycheckPlan: Equatable {
     struct BufferMonth: Equatable, Identifiable {
         var id: Date { monthStart }
         var monthStart: Date
-        /// Net still expected from booked jobs in this month.
-        var expectedIn: Double
+        /// Net booked for this month and not received yet: shown beside the balance, never in it.
+        var bookedIn: Double
         /// The paycheck taken from the buffer this month (0 for the current month, assumed already taken).
         var paycheckOut: Double
+        /// What the money in the buffer today leaves after this month's paycheck.
         var endBalance: Double
+        /// The same if everything booked pays on time.
+        var endBalanceIfPaid: Double
     }
 
     /// Complete months of history used (at most 12, starting from the first month with a Net transfer).
@@ -27,8 +30,10 @@ struct SteadyPaycheckPlan: Equatable {
     var projection: [BufferMonth]
 
     var coversPlan: Bool { paycheck + 0.005 >= plannedMonthly }
-    /// The first projected month the buffer runs dry, counting only work already booked.
+    /// The first projected month that money already in the buffer doesn't cover.
     var firstEmptyMonth: Date? { projection.first { $0.endBalance < -0.005 }?.monthStart }
+    /// The last projected month it does cover.
+    var coveredThrough: Date? { projection.last { $0.endBalance >= -0.005 }?.monthStart }
 }
 
 enum SteadyPaycheck {
@@ -37,7 +42,7 @@ enum SteadyPaycheck {
     /// - Parameters:
     ///   - chosenPaycheck: the person's own monthly amount, or 0 to use the suggestion.
     ///   - buffer: what's in the income buffer today, including Net already received this month.
-    ///   - forecast: `CashFlowForecast.months`, whose `expectedNet` is Net still to come from booked jobs.
+    ///   - forecast: `CashFlowForecast.months`, whose `expectedNet` is Net booked and not received.
     static func plan(entries: [LedgerEntry], chosenPaycheck: Double, buffer: Double, plannedMonthly: Double,
                      forecast: [ForecastMonth], now: Date, calendar: Calendar = .current) -> SteadyPaycheckPlan {
         let current = calendar.startOfMonth(for: now)
@@ -56,11 +61,11 @@ enum SteadyPaycheck {
         let suggested = (average / 50).rounded(.down) * 50
         let paycheck = chosenPaycheck > 0 ? chosenPaycheck : suggested
 
-        var balance = buffer, projection: [SteadyPaycheckPlan.BufferMonth] = []
+        var balance = buffer, ifPaid = buffer, projection: [SteadyPaycheckPlan.BufferMonth] = []
         for month in forecast where month.monthStart >= current {
             let out = month.monthStart == current ? 0 : paycheck
-            balance += month.expectedNet - out
-            projection.append(.init(monthStart: month.monthStart, expectedIn: month.expectedNet, paycheckOut: out, endBalance: balance))
+            balance -= out; ifPaid += month.expectedNet - out
+            projection.append(.init(monthStart: month.monthStart, bookedIn: month.expectedNet, paycheckOut: out, endBalance: balance, endBalanceIfPaid: ifPaid))
         }
         return SteadyPaycheckPlan(monthsOfHistory: totals.count, averageMonthlyNet: average, lowestMonthNet: totals.min() ?? 0,
                                   suggestedPaycheck: max(0, suggested), paycheck: paycheck, plannedMonthly: plannedMonthly,

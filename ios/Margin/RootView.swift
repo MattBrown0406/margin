@@ -11,18 +11,35 @@ struct RootView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query private var financeSettings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @AppStorage("margin.seeded") private var seeded = false
     @AppStorage("margin.ledgerV2Migrated") private var ledgerV2Migrated = false
+    @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
+    @ObservedObject private var bank = BankSyncViewModel.shared
+    @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var lock = AppLock.shared
     @State private var referenceDay = Date.now
     @State private var selectedTab = 0
     @State private var showAdd = false
 
-    private var widgetSnapshot: WidgetSnapshot { WidgetSnapshot(entries: transactions.map(\.ledgerEntry), lines: categories.map(\.planLine), now: referenceDay) }
+    private var widgetSnapshot: WidgetSnapshot {
+        let entries = transactions.ledgerEntries
+        return WidgetSnapshot(entries: entries, lines: categories.map(\.planLine),
+                              funding: NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay)
+    }
+
+    /// Synced bank transactions ready for a decision (Bank accounts lists them).
+    private var toReview: Int {
+        guard !bank.reviewTransactions.isEmpty else { return 0 }
+        return BankReview.awaiting(bank.reviewTransactions.map { ($0.id, $0.pending) }, imported: Set(transactions.compactMap(\.externalID)),
+                                   skipped: Set((try? JSONDecoder().decode([String].self, from: Data(skippedJSON.utf8))) ?? [])).ready
+    }
 
     private var tabs: some View {
         TabView(selection: $selectedTab) {
-            NavigationStack { TodayView(referenceDay: referenceDay, transactions: transactions, categories: categories, goals: goals, bookedJobs: bookedJobs) }
-                .tabItem { Label("Today", systemImage: "sun.max.fill") }.tag(0)
+            NavigationStack { TodayView(referenceDay: referenceDay, transactions: transactions, categories: categories, goals: goals, bookedJobs: bookedJobs, toReview: toReview) }
+                .tabItem { Label("Today", systemImage: "sun.max.fill") }.badge(toReview).tag(0)
             NavigationStack { PlanView(transactions: transactions, categories: categories, bookedJobs: bookedJobs) }
                 .tabItem { Label("Plan", systemImage: "chart.pie.fill") }.tag(1)
             Color.clear.tabItem { Label("Add", systemImage: "plus.circle.fill") }.tag(2)
@@ -39,14 +56,24 @@ struct RootView: View {
                 if value == 2 { showAdd = true; selectedTab = previous }
             }
             .sheet(isPresented: $showAdd) { AddEntryView(transactions: transactions) }
-            .task { seedAndMigrateIfNeeded() }
-            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count]) {
+            .task { seedAndMigrateIfNeeded(); await bank.autoSync() }
+            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, Set(categories.map(\.name)).hashValue]) {
                 removeSyncDuplicates()
             }
     }
 
     var body: some View {
         ledgerTabs
+            .background { LockWindow() }
+            // The lock has its own window; this only covers the moment before that window exists.
+            .overlay { if lock.isLocked { Color.marginCream.ignoresSafeArea() } }
+            // From a tapped reminder. Shown underneath the lock if there is one.
+            .sheet(item: $router.screen) { screen in
+                NavigationStack {
+                    Group { switch screen { case .pauses: PauseListView(); case .checkIn: CheckInView(lastWeek: true) } }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { router.screen = nil } } }
+                }
+            }
             .onChange(of: widgetSnapshot, initial: true) { _, snapshot in WidgetBridge.publish(snapshot) }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 referenceDay = Date.now
@@ -56,6 +83,8 @@ struct RootView: View {
                     referenceDay = Date.now
                     WidgetBridge.publish(widgetSnapshot)
                 }
+                if phase == .active { Task { await bank.autoSync() } }
+                if phase == .background { BankRefresh.schedule() }
                 if phase == .active || phase == .background { Task { await Reminders.reschedule(context: context) } }
             }
     }
@@ -87,16 +116,8 @@ struct RootView: View {
 
     /// Keeps one record per name, choosing the oldest (ties broken by id) so every device keeps the same one.
     private func removeSyncDuplicates() {
-        func survivorsFirst<T>(_ items: [T], createdAt: (T) -> Date, id: (T) -> UUID) -> [T] {
-            items.sorted { (createdAt($0), id($0).uuidString) < (createdAt($1), id($1).uuidString) }
-        }
-        var changed = false
-        for group in Dictionary(grouping: categories, by: { $0.name.lowercased() }).values where group.count > 1 {
-            survivorsFirst(group, createdAt: \.createdAt, id: \.id).dropFirst().forEach { context.delete($0); changed = true }
-        }
-        for group in Dictionary(grouping: goals, by: { $0.name.lowercased() }).values where group.count > 1 {
-            survivorsFirst(group, createdAt: \.createdAt, id: \.id).dropFirst().forEach { context.delete($0); changed = true }
-        }
+        // Lines and goals, and entries still under a name that has since changed.
+        var changed = BudgetEditor.tidy(lines: categories, goals: goals, transactions: transactions, changes: lineChanges, in: context)
         // Two devices can import the same bank transaction before iCloud syncs: keep one per bank id.
         let duplicateGroups = Dictionary(grouping: transactions.filter { $0.externalID != nil }, by: { $0.externalID ?? "" }).values.filter { $0.count > 1 }
         if !duplicateGroups.isEmpty {
@@ -177,24 +198,26 @@ struct RootView: View {
 struct TodayView: View {
     let referenceDay: Date
     @Environment(\.modelContext) private var context
-    let transactions: [Transaction]; let categories: [BudgetCategory]; let goals: [SavingsGoal]; let bookedJobs: [BookedJob]
+    let transactions: [Transaction]; let categories: [BudgetCategory]; let goals: [SavingsGoal]; let bookedJobs: [BookedJob]; let toReview: Int
     @State private var showAfford = false
     @State private var editingTx: Transaction?
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var lineChanges: [LineChange]
+    @Query private var trips: [MileageTrip]
     private var personalExpenses: [Transaction] { transactions.posted(inMonthThrough: referenceDay).filter { !$0.isIncome && $0.ledgerScope == "personal" } }
     private var monthExpenses: Double { personalExpenses.reduce(0) { $0 + $1.amount } }
-    private var safe: SafeToSpend { .compute(entries: transactions.map(\.ledgerEntry), lines: categories.map(\.planLine), now: referenceDay) }
-    private var shortfall: ForecastMonth? {
-        CashFlowForecast.firstShortfall(MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations,
-                                                   settings: FinanceSettings.pick(settingsList), months: 3).forecast)
+    private var facts: MoneyFacts {
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList))
     }
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) { case 5..<12: "Good morning"; case 12..<17: "Good afternoon"; default: "Good evening" }
     }
 
     var body: some View {
-        let safe = safe
+        // Computed once: MoneyFacts walks every transaction.
+        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: referenceDay)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top) {
@@ -208,43 +231,35 @@ struct TodayView: View {
                         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(.white.opacity(0.8), lineWidth: 1))
                         .shadow(color: Color.marginInk.opacity(0.14), radius: 8, y: 4)
                 }
-                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories) } label: {
+                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories, funding: facts.funding) } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text("SAFE TO SPEND TODAY").font(.caption.bold()).foregroundStyle(.white.opacity(0.65)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white) }
                     Text(safe.safeToday.money).font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                    Text(safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
+                    Text(safe.isHeldBack ? (safe.awaitingPay > 0.005 ? "what your pay covers so far" : "what’s here after the rest of your plan") : safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
                     Divider().overlay(.white.opacity(0.2))
-                    HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleLeft.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                    HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleHere.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible, but \(safe.reason("this month’s plan")). Bills come first.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
                 }.padding(22).background(Color.marginInk, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.buttonStyle(.plain).accessibilityIdentifier("safeToSpendDetails").accessibilityHint("Shows changes since yesterday")
                 Button { showAfford = true } label: {
                     HStack(spacing: 13) {
                         Image(systemName: "questionmark.bubble.fill").frame(width: 42, height: 42).background(Color.marginLime.opacity(0.5), in: RoundedRectangle(cornerRadius: 13))
-                        VStack(alignment: .leading, spacing: 3) { Text("Can I afford it?").font(.headline); Text("Check a purchase against your plan and booked work").font(.caption).foregroundStyle(.secondary) }
+                        VStack(alignment: .leading, spacing: 3) { Text("Can I afford it?").font(.headline); Text("Check a purchase against your plan and the money you’ve received").font(.caption).foregroundStyle(.secondary) }
                         Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }.marginCard()
                 }.buttonStyle(.plain)
-                LeftToAssignCard(transactions: transactions)
+                PauseCard()
+                LeftToAssignCard(left: facts.leftToAssign)
                 TaxSetAsideCard(transactions: transactions)
                 RolloverCard(transactions: transactions, categories: categories)
-                if let shortfall {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.marginCoral)
-                        Text("\(shortfall.monthStart.formatted(.dateTime.month(.wide))) runs \((-shortfall.cumulative).money) short unless more work books for it.").font(.subheadline.bold())
-                    }.frame(maxWidth: .infinity, alignment: .leading).marginCard()
-                }
+                LeanRestoreCard(categories: categories)
+                if facts.tracksPay, facts.planned > 0 { NavigationLink { LeanPlanView() } label: { CoverageCard(facts: facts) }.buttonStyle(.plain).accessibilityHint("Shows what could wait") }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text("Personal spending this month").font(.headline); Spacer(); Text(monthExpenses.money).bold() }
                     ProgressView(value: min(max(monthExpenses, 0) / max(1, categories.reduce(0) { $0 + $1.monthlyLimit }), 1)).tint(.marginLime).scaleEffect(y: 2)
                     Text("Business money stays separate until you record an actual Net transfer.").font(.subheadline).foregroundStyle(.secondary)
                 }.marginCard()
-                NavigationLink { BankAccountsView() } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: "building.columns.fill").frame(width: 42, height: 42).background(Color.marginLime.opacity(0.5), in: RoundedRectangle(cornerRadius: 13))
-                        VStack(alignment: .leading, spacing: 3) { Text("Bank accounts").font(.headline); Text("Connect and review imported transactions").font(.caption).foregroundStyle(.secondary) }
-                        Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                    }.marginCard()
-                }.buttonStyle(.plain)
+                BankCard(ready: toReview)
                 MoneyToolsCard()
                 HStack { Text("Recent activity").font(.title3.bold()); Spacer(); NavigationLink("See all") { ActivityView(transactions: transactions) }.font(.subheadline.bold()) }
                 if categories.isEmpty {
@@ -255,15 +270,18 @@ struct TodayView: View {
                 }
                 else if transactions.isEmpty { Text("Nothing recorded yet. Tap Add when you spend or when a job pays.").font(.subheadline).foregroundStyle(.secondary) }
                 ForEach(transactions.prefix(4)) { tx in Button { editingTx = tx } label: { TransactionRow(tx: tx).contentShape(Rectangle()) }.buttonStyle(.plain) }
-                if let goal = goals.first {
-                    NavigationLink { GoalsView(goals: goals) } label: {
+                if let goal = goals.main(lineChanges.history(.goal)) {
+                    NavigationLink { GoalsView() } label: {
                         VStack(alignment: .leading, spacing: 12) {
                             Label(goal.name, systemImage: goal.icon).font(.headline)
                             HStack(alignment: .firstTextBaseline) { Text(goal.saved.money).font(.title.bold()); Text("of \(goal.target.money)").foregroundStyle(.secondary) }
-                            ProgressView(value: goal.target > 0 ? min(goal.saved / goal.target, 1) : 1).tint(.marginMint)
+                            ProgressView(value: goal.target > 0 ? min(max(0, goal.saved / goal.target), 1) : 1).tint(.marginMint)
                             Text(goal.saved >= goal.target ? "You’ve reached your \(goal.name)." : "You’re \((goal.target-goal.saved).money) away from your \(goal.name).").font(.subheadline).foregroundStyle(.secondary)
+                            if goals.count > 1 { Text("\(goals.count - 1) more goal\(goals.count == 2 ? "" : "s")").font(.caption.bold()).foregroundStyle(.secondary) }
                         }.marginCard()
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).accessibilityIdentifier("goals")
+                } else if !categories.isEmpty {
+                    NavigationLink { GoalsView() } label: { Label("Add a savings goal", systemImage: "star.fill").font(.headline).frame(maxWidth: .infinity, alignment: .leading).marginCard() }.buttonStyle(.plain).accessibilityIdentifier("goals")
                 }
             }.padding()
         }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
@@ -279,17 +297,16 @@ struct PlanView: View {
     let bookedJobs: [BookedJob]
     @Query private var financeSettings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var trips: [MileageTrip]
     @State private var section = 0
-    private var netIncome: Double { NetAssignment.monthNet(transactions) }
     private var planned: Double { categories.reduce(0) { $0 + $1.monthlyLimit } }
-    /// NET INCOME includes late-last-month Net still unassigned (it funds this month); PLANNED is what the plan needs
+    /// NET INCOME includes Net from earlier months that's still here (it funds this month); PLANNED is what the plan needs
     /// from Net, since tax already set aside from Gross funds that much of the tax line.
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations,
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips,
                    settings: FinanceSettings.pick(financeSettings), months: 1)
     }
-
-    private var groupNames: [String] { Array(Set(categories.map(\.groupName))).sorted() }
 
     var body: some View {
         ScrollView {
@@ -315,19 +332,24 @@ struct PlanView: View {
                 }.marginCard()
             }
             // Computed once: MoneyFacts walks every transaction.
-            let facts = facts, carriedIn = facts.forecast.first?.carriedIn ?? 0, netIn = netIncome + carriedIn, plannedFromNet = facts.plannedFromNetThisMonth
+            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, saved = facts.forecast.first?.saved ?? 0, past = facts.forecast.first?.overspent ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
             HStack(spacing: 10) {
                 PlanSummary(label: "NET INCOME", value: netIn, dark: true)
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
-                PlanSummary(label: "LEFT", value: netIn - plannedFromNet, dark: false)
+                PlanSummary(label: "LEFT", value: netIn - saved - past - plannedFromNet, dark: false)
             }
-            let notes = [carriedIn > 0.005 ? "Net includes \(carriedIn.money) that arrived late last month." : nil,
-                         planned - plannedFromNet > 0.005 ? "Planned is after \((planned - plannedFromNet).money) of tax set aside from job payments." : nil].compactMap { $0 }
+            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, past > 0.005 ? "Left is after \(past.money) that went past the plan: spending over a line, or next month’s bills." : nil, netIn > NetAssignment.monthNet(facts.entries) + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
+                         facts.taxFromGrossThisMonth > 0.005 ? "Planned is after \(facts.taxFromGrossThisMonth.money) of tax set aside from job payments." : nil,
+                         facts.carry.paidAheadTotal > 0.005 ? "Planned leaves out \(facts.carry.paidAheadTotal.money) of this month’s bills you paid last month." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }
-            ForEach(groupNames, id: \.self) { group in
+            if !categories.isEmpty {
+                NavigationLink { BudgetEditorView() } label: { Label("Edit budget", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity) }.buttonStyle(.bordered).tint(.marginInk).accessibilityIdentifier("editBudget")
+            }
+            let spent = facts.entries.personalSpendingThisMonth(through: .now)
+            ForEach(Dictionary(grouping: categories.inPlanOrder.enumerated(), by: \.element.groupName).sorted { $0.value[0].offset < $1.value[0].offset }, id: \.key) { group in
                 VStack(alignment: .leading, spacing: 9) {
-                    Text(group.uppercased()).font(.caption.bold()).tracking(1)
-                    ForEach(categories.filter { $0.groupName == group }.sorted { $0.name < $1.name }) { BudgetLineRow(category: $0, transactions: transactions) }
+                    Text(group.key.uppercased()).font(.caption.bold()).tracking(1).accessibilityAddTraits(.isHeader)
+                    ForEach(group.value.map(\.element)) { BudgetLineRow(category: $0, spent: spent[$0.name] ?? 0) }
                 }
             }
         }
@@ -339,17 +361,17 @@ struct PlanView: View {
             Text("Due dates stay separate from everyday spending so nothing sneaks up on you.").foregroundStyle(.secondary)
             // The tax line and sinking funds have due days for planning, but they're set-asides, not bills.
             let taxLine = FinanceSettings.pick(financeSettings)?.taxLineName ?? "Tax reserve"
-            let posted = transactions.map(\.ledgerEntry).personalSpendingThisMonth(through: .now)
+            let entries = transactions.ledgerEntries
             ForEach(categories.filter { $0.dueDay != nil && !$0.isFund && $0.name.caseInsensitiveCompare(taxLine) != .orderedSame }.sorted { ($0.dueDay ?? 0) < ($1.dueDay ?? 0) }) { bill in
                 // Net of refunds: a credit alone (or a charge fully refunded) doesn't mean the bill was paid.
-                let paidAmount = posted[bill.name, default: 0]
+                let paidAmount = BillPayments.paid(bill.name, dueDay: bill.dueDay ?? 1, planned: bill.monthlyLimit, in: .now, entries: entries, now: .now)
                 let paid = paidAmount > 0.005
                 HStack(spacing: 12) {
                     VStack { Text("DUE").font(.caption2.bold()); Text("\(bill.dueDay ?? 0)").font(.title3.bold()) }
                         .frame(width: 48, height: 48).background(paid ? Color.marginMint.opacity(0.35) : Color.marginInk, in: RoundedRectangle(cornerRadius: 13)).foregroundStyle(paid ? Color.marginInk : Color.white)
                     VStack(alignment: .leading) { Text(bill.name).bold(); Text(paid ? "Paid \(paidAmount.money)" : "Upcoming").font(.caption).foregroundStyle(.secondary) }
                     Spacer(); Text(bill.monthlyLimit.money).bold()
-                }.marginCard()
+                }.accessibilityElement(children: .combine).marginCard()
             }
             RecurringChargesSection(transactions: transactions, categories: categories, bookedJobs: bookedJobs).padding(.top, 8)
         }
@@ -360,6 +382,8 @@ struct InterventionIncomeView: View {
     @Environment(\.modelContext) private var context
     @Query private var allocations: [NetAllocation]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var allTrips: [MileageTrip]
+    @Query private var bookedJobs: [BookedJob]
     let transactions: [Transaction]
     @State private var selectedGross: Transaction?
     private var month: [Transaction] { transactions.posted(inMonthThrough: .now) }
@@ -379,8 +403,8 @@ struct InterventionIncomeView: View {
 
     var body: some View {
         // Set-aside rates per tax year and decisions per job, worked out once for every card.
-        let settings = FinanceSettings.pick(settingsList), shown = grossEntries + earlierEntries
-        let rates = Dictionary(uniqueKeysWithValues: Set(shown.map(JobTaxSetAside.year(of:))).map { ($0, JobTaxSetAside.rate(transactions: transactions, settings: settings, year: $0)) })
+        let settings = FinanceSettings.pick(settingsList), shown = grossEntries + earlierEntries, trips = allTrips.entries(bookings: bookedJobs)
+        let rates = Dictionary(uniqueKeysWithValues: Set(shown.map(JobTaxSetAside.year(of:))).map { ($0, JobTaxSetAside.rate(transactions: transactions, trips: trips, settings: settings, year: $0)) })
         let decisions = Dictionary(grouping: allocations.filter(JobTaxSetAside.isDecision), by: \.target)
         VStack(alignment: .leading, spacing: 14) {
             Text("Income is recorded when an intervention pays—not on a payroll schedule.").font(.subheadline).foregroundStyle(.secondary)
@@ -388,15 +412,15 @@ struct InterventionIncomeView: View {
                 IncomeTotalCard(title: "GROSS", amount: gross, note: "Received by business", dark: true)
                 IncomeTotalCard(title: "NET", amount: net, note: "Transferred personal", dark: false)
             }
-            ForEach(grossEntries) { jobCard($0, rates: rates, decisions: decisions) }
+            ForEach(grossEntries) { jobCard($0, rates: rates, decisions: decisions, trips: trips) }
             if grossEntries.isEmpty { ContentUnavailableView("No intervention income", systemImage: "briefcase", description: Text("Use Add to record money when a job pays.")) }
             if !earlierEntries.isEmpty {
-                DisclosureGroup("Earlier jobs (\(earlierEntries.count))") { VStack(spacing: 12) { ForEach(earlierEntries) { jobCard($0, rates: rates, decisions: decisions) } }.padding(.top, 8) }.tint(.marginInk)
+                DisclosureGroup("Earlier jobs (\(earlierEntries.count))") { VStack(spacing: 12) { ForEach(earlierEntries) { jobCard($0, rates: rates, decisions: decisions, trips: trips) } }.padding(.top, 8) }.tint(.marginInk)
             }
         }.sheet(item: $selectedGross) { RecordNetTransferView(grossEntry: $0, transactions: transactions) }
     }
 
-    private func jobCard(_ job: Transaction, rates: [Int: Double], decisions: [String: [NetAllocation]]) -> some View {
+    private func jobCard(_ job: Transaction, rates: [Int: Double], decisions: [String: [NetAllocation]], trips: [MileageEntry]) -> some View {
         let end = Calendar.current.endOfDay(for: .now)
         let recorded = job.netTransfers(in: transactions)
         let transfers = recorded.filter { $0.date < end }
@@ -404,9 +428,12 @@ struct InterventionIncomeView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack { VStack(alignment: .leading) { Text(job.title).font(.headline); Text(job.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(job.amount.money).bold() }
             let spentOnJob = transactions.filter { $0.date < end && !$0.isIncome && $0.ledgerScope == "business" && $0.jobID != nil && $0.jobID == job.jobID }.reduce(0) { $0 + $1.amount }
-            if spentOnJob != 0 {
-                HStack { Text("Job expenses \(spentOnJob.money)"); Spacer(); Text("Profit \((job.amount - spentOnJob).money)\(job.amount > 0 ? " · \(((job.amount - spentOnJob) / job.amount).wholePercent)" : "")").bold() }
+            let driven = MileageLog.summary(trips.filter { $0.jobID != nil && $0.jobID == job.jobID && $0.date < end })
+            if spentOnJob != 0 || driven.miles > 0 {
+                let profit = job.amount - spentOnJob - driven.deduction
+                HStack { Text("Job expenses \(spentOnJob.money)"); Spacer(); Text("Profit \(profit.money)\(job.amount > 0 ? " · \((profit / job.amount).wholePercent)" : "")").bold() }
                     .font(.caption).foregroundStyle(.secondary)
+                if driven.miles > 0 { Text("Profit is after \(driven.deduction.money) for \(driven.miles.formatted(.number.precision(.fractionLength(0...1)))) miles, a deduction rather than cash spent.").font(.caption).foregroundStyle(.secondary) }
             }
             JobTaxSetAsideRow(job: job, decisions: job.jobID.flatMap { decisions[$0.uuidString] } ?? [], rate: rates[JobTaxSetAside.year(of: job)] ?? 0)
             Divider()
@@ -446,7 +473,11 @@ struct RecordNetTransferView: View {
         return transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.date >= from && !($0.jobID.map(grossJobIDs.contains) ?? false) }
     }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if grossEntry.modelContext == nil || grossEntry.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section("Intervention") { LabeledContent("Job", value: grossEntry.title); LabeledContent("Gross received", value: grossEntry.amount.money) }
         if !unlinkedTransfers.isEmpty {
             Section {
@@ -460,13 +491,17 @@ struct RecordNetTransferView: View {
             Section("Actual personal transfer") { TextField("Net amount", text: $amount).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $date, displayedComponents: .date) }
         }
         Section { Button(existing == nil ? "Record Net transfer" : "Link transfer") {
+            guard grossEntry.modelContext != nil, !grossEntry.isDeleted else { dismiss(); return }
             if grossEntry.jobID == nil { grossEntry.jobID = UUID() }
             if let existing {
                 // A standalone transfer may have been marked as a booking's payment; that mark follows it to the job.
                 if let old = existing.jobID, let job = grossEntry.jobID, old != job {
+                    let more = transactions.contains { $0.jobID == old && $0.id != existing.id }
                     for booking in bookedJobs {
                         if booking.paidJobID == old { booking.paidJobID = job }
-                        if booking.ignoredPaymentIDs.contains(old) { booking.ignoredPaymentIDs = booking.ignoredPaymentIDs.map { $0 == old ? job : $0 } }
+                        if let restored = BookingNet.linked(expectedNet: booking.expectedNet, ignored: booking.ignoredPaymentIDs, from: old, amount: existing.amount, moreToLink: more) {
+                            (booking.expectedNet, booking.ignoredPaymentIDs) = restored
+                        } else if booking.ignoredPaymentIDs.contains(old) { booking.ignoredPaymentIDs = booking.ignoredPaymentIDs.map { $0 == old ? job : $0 } }
                     }
                 }
                 existing.jobID = grossEntry.jobID; try? context.save(); dismiss(); return
@@ -479,37 +514,24 @@ struct RecordNetTransferView: View {
 
 struct PlanSummary: View {
     let label: String; let value: Double; let dark: Bool
-    var body: some View { VStack(alignment: .leading, spacing: 5) { Text(label).font(.caption2.bold()).opacity(0.65); Text(value.money).font(.headline.bold()) }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(dark ? Color.marginInk : Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(dark ? Color.white : Color.marginInk) }
+    var body: some View { VStack(alignment: .leading, spacing: 5) { Text(label).font(.caption2.bold()).opacity(0.65).lineLimit(1).minimumScaleFactor(0.6); Text(value.money).font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.5) }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(dark ? Color.marginInk : Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(dark ? Color.white : Color.marginInk) }
 }
 
 struct BudgetLineRow: View {
-    @Environment(\.modelContext) private var context
-    @Bindable var category: BudgetCategory
-    let transactions: [Transaction]
+    let category: BudgetCategory
+    /// This month, split purchases counted by part.
+    let spent: Double
     @State private var editing = false
-    private var spent: Double { transactions.posted(inMonthThrough: .now).filter { !$0.isIncome && $0.ledgerScope == "personal" && $0.category == category.name }.reduce(0) { $0 + $1.amount } }
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack { Label(category.name, systemImage: category.icon).font(.subheadline.bold()); Spacer(); Button(category.monthlyLimit.money) { editing = true }.buttonStyle(.bordered) }
-            ProgressView(value: min(max(spent, 0) / max(category.monthlyLimit, 1), 1)).tint(spent > category.monthlyLimit ? .marginCoral : .marginMint)
+            HStack { Label(category.name, systemImage: category.icon).font(.subheadline.bold()); Spacer()
+                Button(category.monthlyLimit.money) { editing = true }.buttonStyle(.bordered)
+                    .accessibilityLabel("\(category.name), \(category.monthlyLimit.money) planned").accessibilityHint("Edits this line") }
+            ProgressView(value: min(max(spent, 0) / max(category.monthlyLimit, 1), 1)).tint(spent > category.monthlyLimit ? .marginCoral : .marginMint).accessibilityHidden(true)
             HStack { Text("Spent \(spent.money)"); Spacer(); Text("Remaining \((category.monthlyLimit-spent).money)") }.font(.caption).foregroundStyle(.secondary)
             if category.isFund { Label("Fund balance \(category.fundBalance.money) of \(category.fundTarget.money)", systemImage: "banknote.fill").font(.caption.bold()).foregroundStyle(.green) }
             if let day = category.dueDay { Text("Due on the \(day.ordinal)").font(.caption.bold()).foregroundStyle(.orange) }
-        }.marginCard().sheet(isPresented: $editing) { NavigationStack { Form {
-            Section("Planned each month") { TextField("Planned", value: $category.monthlyLimit, format: .number).keyboardType(.decimalPad) }
-            if category.isFund {
-                Section { TextField("Balance", value: $category.fundBalance, format: .number).keyboardType(.decimalPad); TextField("Target", value: $category.fundTarget, format: .number).keyboardType(.decimalPad) }
-                    header: { Text("Fund") } footer: { Text("Update the balance when you move money into this fund or spend from it.") }
-            }
-        }.numberPadDone().navigationTitle(category.name).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { editing = false } } }
-            // Swiping the sheet away skips Done, so clean up and save here. Negative amounts would corrupt every total.
-            .onDisappear {
-                category.monthlyLimit = max(0, category.monthlyLimit); category.fundBalance = max(0, category.fundBalance); category.fundTarget = max(0, category.fundTarget)
-                // A fund and a goal with the same name (the Peace Number) are one pot of money.
-                // Fetched here rather than with @Query, which would observe goals from every budget row.
-                if category.isFund, let goal = (try? context.fetch(FetchDescriptor<SavingsGoal>()))?.first(where: { $0.name.caseInsensitiveCompare(category.name) == .orderedSame }) { goal.saved = category.fundBalance; if category.fundTarget > 0 { goal.target = category.fundTarget } }
-                try? context.save()
-            } } }
+        }.marginCard().sheet(isPresented: $editing) { LineEditView(line: category) }
     }
 }
 
@@ -523,7 +545,7 @@ struct ActivityView: View {
     let transactions: [Transaction]
     @State private var search = ""; @State private var scope = "all"
     @State private var editing: Transaction?
-    var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.category.localizedCaseInsensitiveContains(search)) } }
+    var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.splitParts.contains { $0.category.localizedCaseInsensitiveContains(search) }) } }
     var body: some View {
         List {
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented).listRowBackground(Color.clear)
@@ -546,14 +568,23 @@ struct ActivityView: View {
         let removedGross = Set(removed.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap(\.jobID))
         let remaining = transactions.filter { $0.isIncome && !removedIDs.contains($0.id) }
         let remainingGross = Set(remaining.filter { $0.incomeKind == "gross" }.compactMap(\.jobID))
+        // - a Net left behind by an earlier Gross deletion is now gone too: what was taken off for it goes back on. First,
+        //   so deleting a Gross and its Net together (handled below) doesn't also count here.
+        for tx in removed where tx.isIncome && tx.incomeKind == "net" {
+            guard let id = tx.jobID else { continue }
+            let more = transactions.contains { $0.jobID == id && $0.id != tx.id }
+            for job in bookedJobs {
+                if let restored = BookingNet.linked(expectedNet: job.expectedNet, ignored: job.ignoredPaymentIDs, from: id, amount: tx.amount, moreToLink: more) { (job.expectedNet, job.ignoredPaymentIDs) = restored }
+            }
+        }
         for job in bookedJobs where job.status == "paid" || job.status == "settled" {
             guard let id = job.paidJobID, removedJobIDs.contains(id) else { continue }
             let netLeft = remaining.filter { $0.incomeKind == "net" && $0.jobID == id }.reduce(0) { $0 + $1.amount }
             if !remaining.contains(where: { $0.jobID == id }) { job.status = "booked"; job.paidJobID = nil }
             else if job.status == "paid", removedGross.contains(id), !remainingGross.contains(id), job.expectedNet - netLeft > 0.005 {
                 // Those Nets are already counted; they must not be matched as this booking's payment either.
-                job.expectedNet -= netLeft; job.status = "booked"; job.paidJobID = nil
-                if !job.ignoredPaymentIDs.contains(id) { job.ignoredPaymentIDs.append(id) }
+                (job.expectedNet, job.ignoredPaymentIDs) = BookingNet.gone(expectedNet: job.expectedNet, ignored: job.ignoredPaymentIDs, jobID: id, received: netLeft)
+                job.status = "booked"; job.paidJobID = nil
             }
         }
         // A deleted job's set-aside decision goes with it (a job entered again is offered a set-aside again).
@@ -584,6 +615,8 @@ struct ActivityView: View {
 
 struct ReportsView: View {
     let transactions: [Transaction]; let categories: [BudgetCategory]
+    @Query private var allTrips: [MileageTrip]
+    @Query private var bookedJobs: [BookedJob]
     @State private var scope = "all"; @State private var exportDocument: MarginXLSXDocument?; @State private var exporting = false
     private var month: [Transaction] { transactions.posted(inMonthThrough: .now) }
     private var shown: [Transaction] { month.filter { scope == "all" || $0.ledgerScope == scope } }
@@ -592,9 +625,10 @@ struct ReportsView: View {
     private var businessExpense: Double { month.filter { !$0.isIncome && $0.ledgerScope == "business" }.reduce(0) { $0 + $1.amount } }
     private var personalExpense: Double { month.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount } }
     private var year: Int { Calendar.current.component(.year, from: .now) }
-    private var postedEntries: [LedgerEntry] { transactions.map(\.ledgerEntry).posted(through: .now) }
-    private var yearJobs: [JobSummary] { JobProfit.summaries(entries: postedEntries, year: year) }
-    private var scheduleC: ScheduleCReport { ScheduleC.report(entries: postedEntries, year: year) }
+    private var postedEntries: [LedgerEntry] { transactions.ledgerEntries.posted(through: .now) }
+    private var trips: [MileageEntry] { allTrips.entries(bookings: bookedJobs).driven(through: .now) }
+    private var yearJobs: [JobSummary] { JobProfit.summaries(entries: postedEntries, trips: trips, year: year) }
+    private var scheduleC: ScheduleCReport { ScheduleC.report(entries: postedEntries, trips: trips, year: year) }
     var body: some View {
         ScrollView { VStack(alignment: .leading, spacing: 16) {
             Text("Reports").font(.largeTitle.bold())
@@ -607,11 +641,12 @@ struct ReportsView: View {
             }.font(.headline).marginCard()
             NavigationLink { MonthCloseView() } label: { Label("Month-end close", systemImage: "checklist") }.buttonStyle(.bordered)
             NavigationLink { JobQuoteView() } label: { Label("Quote a job", systemImage: "function") }.buttonStyle(.bordered)
+            NavigationLink { MileageView() } label: { Label("Mileage", systemImage: "car.fill") }.buttonStyle(.bordered).accessibilityIdentifier("mileage")
             JobProfitCard(year: year, jobs: yearJobs, scheduleC: scheduleC)
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented)
             ForEach(shown) { TransactionRow(tx: $0) }
-            Button { exportDocument = MarginXLSXDocument(transactions: transactions, categories: categories); exporting = true } label: { Label("Export Excel (.xlsx)", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity).padding(5) }.buttonStyle(.borderedProminent).tint(.marginInk)
-            Text("Exports Summary, Income & Jobs, Expenses, Budget, and Category Totals for this month, plus Job Profit and a Schedule C summary for the year.").font(.caption).foregroundStyle(.secondary)
+            Button { exportDocument = MarginXLSXDocument(transactions: transactions, categories: categories, trips: allTrips, bookings: bookedJobs); exporting = true } label: { Label("Export Excel (.xlsx)", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity).padding(5) }.buttonStyle(.borderedProminent).tint(.marginInk)
+            Text("Exports Summary, Income & Jobs, Expenses, Budget, and Category Totals for this month, plus Job Profit, Mileage and a Schedule C summary for the year.").font(.caption).foregroundStyle(.secondary)
         }.padding() }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: MarginXLSXDocument.contentType, defaultFilename: "Stabilis-Monthly-Report") { _ in }
     }
@@ -628,6 +663,7 @@ struct JobProfitCard: View {
                 Text("When a job pays, tag its business expenses to it (Add › Business › For job) to see what each one really earned.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 HStack { ReportMetric(label: "AVG PROFIT / JOB", value: totals.averageProfit); ReportMetric(label: "JOB EXPENSES", value: totals.expenses) }
+                if totals.mileage > 0 { Text("Profit is also after \(totals.mileage.money) of mileage, a deduction rather than cash spent.").font(.caption).foregroundStyle(.secondary) }
                 if let best = totals.best { Text("Most profitable: \(best.title), \(best.profit.money)\(best.margin.map { " (\($0.wholePercent))" } ?? "")").font(.subheadline) }
                 ForEach(jobs.prefix(5)) { job in
                     HStack { VStack(alignment: .leading) { Text(job.title).font(.subheadline.bold()); Text(job.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary) }
@@ -636,64 +672,29 @@ struct JobProfitCard: View {
             }
             Divider()
             LabeledContent("Schedule C net profit (YTD)", value: scheduleC.netProfit.money).font(.subheadline.bold())
-            Text("Gross receipts \(scheduleC.grossReceipts.money) minus \(scheduleC.totalExpenses.money) deductible business expenses. A starting point for your tax preparer, not tax advice.").font(.caption).foregroundStyle(.secondary)
+            Text("Gross receipts \(scheduleC.grossReceipts.money) minus \(scheduleC.totalExpenses.money) deductible business expenses\(scheduleC.lines.first { $0.line == ScheduleC.carLine.line }.map { ", including \($0.amount.money) for mileage" } ?? ""). A starting point for your tax preparer, not tax advice.").font(.caption).foregroundStyle(.secondary)
         }.marginCard()
     }
 }
 
 struct ReportMetric: View { let label: String; let value: Double; var body: some View { VStack(alignment: .leading, spacing: 5) { Text(label).font(.caption2.bold()).foregroundStyle(.secondary); Text(value.money).font(.title3.bold()) }.frame(maxWidth: .infinity, alignment: .leading).marginCard() } }
 
-struct GoalsView: View {
-    let goals: [SavingsGoal]
-    @State private var editing: SavingsGoal?
-    var body: some View { ScrollView { VStack(alignment: .leading, spacing: 18) {
-        Text("Goals").font(.largeTitle.bold()); Text("Savings is a promise to your future self.").foregroundStyle(.secondary)
-        ForEach(goals) { goal in VStack(alignment: .leading, spacing: 14) { Image(systemName: goal.icon).font(.title).foregroundStyle(Color.marginInk); Text(goal.name).font(.title2.bold()); Text("\(goal.saved.money) saved of \(goal.target.money)"); ProgressView(value: goal.target > 0 ? min(goal.saved/goal.target, 1) : 1).tint(.marginLime).scaleEffect(y: 2); Text("\((goal.target > 0 ? goal.saved / goal.target : 1).wholePercent) complete").font(.caption.bold()).foregroundStyle(.secondary)
-            Button("Update progress") { editing = goal }.buttonStyle(.bordered).tint(.marginInk) }.marginCard() }
-    }.padding() }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
-        .sheet(item: $editing) { GoalEditView(goal: $0) } }
-}
-
-/// Records money moved into a goal, or corrects its totals. Without this a goal could never show progress.
-struct GoalEditView: View {
-    @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
-    @Query private var categories: [BudgetCategory]
-    let goal: SavingsGoal
-    @State private var added = ""; @State private var saved = ""; @State private var target = ""
-    /// Blank or "0" means zero; anything else must be a valid amount.
-    private func amountOrZero(_ text: String) -> Double? {
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
-        return Double(moneyInput: trimmed)
-    }
-    private var canSave: Bool { amountOrZero(added) != nil && amountOrZero(saved) != nil && Double(moneyInput: target) != nil }
-    var body: some View { NavigationStack { Form {
-        Section { TextField("Amount to add", text: $added).keyboardType(.decimalPad) } header: { Text("Add money") } footer: { Text("What you just moved into savings for \(goal.name).") }
-        Section("Totals") { LabeledContent("Saved so far") { TextField("0", text: $saved).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }; LabeledContent("Target") { TextField("Target", text: $target).keyboardType(.decimalPad).multilineTextAlignment(.trailing) } }
-    }.numberPadDone().navigationTitle(goal.name).onAppear { saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target) }
-     .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-        ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!canSave) }
-     } } }
-    private func save() {
-        guard let add = amountOrZero(added), let current = amountOrZero(saved), let goalTarget = Double(moneyInput: target) else { return }
-        goal.saved = current + add; goal.target = goalTarget
-        // Keep the same-named sinking fund (the Peace Number) in step: they are one pot of money.
-        for fund in categories where fund.isFund && fund.name.caseInsensitiveCompare(goal.name) == .orderedSame { fund.fundBalance = goal.saved; fund.fundTarget = goal.target }
-        try? context.save(); dismiss()
-    }
-}
-
 struct TransactionRow: View {
     let tx: Transaction
     /// Refunds are stored as negative expenses and shown as money coming back.
     private var amountPrefix: String { tx.isIncome || tx.amount < 0 ? "+" : "−" }
-    private var detail: String { "\(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(tx.category)" : tx.category))" }
+    private var category: String { tx.splitParts.map(\.category).joined(separator: " + ") }
+    /// Dated ahead: it hasn't happened, and counts from its day.
+    private var isScheduled: Bool { tx.date >= Calendar.current.endOfDay(for: .now) }
+    private var detail: String {
+        let day = tx.date.formatted(Calendar.current.isDate(tx.date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+        return "\(isScheduled ? "Scheduled for " : "")\(day) · \(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))"
+    }
     var body: some View { HStack(spacing: 13) {
-        Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle())
+        Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome && !isScheduled ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle()).accessibilityHidden(true)
         VStack(alignment: .leading) { Text(tx.title).font(.subheadline.bold()); Text(detail).font(.caption).foregroundStyle(.secondary) }
-        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).foregroundStyle(tx.isIncome ? .green : .primary)
-    }.padding(.vertical, 5) }
+        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1).foregroundStyle(isScheduled ? Color.secondary : tx.isIncome ? Color.green : Color.primary)
+    }.padding(.vertical, 5).accessibilityElement(children: .combine) }
 }
 
 struct AddEntryView: View {
@@ -701,14 +702,20 @@ struct AddEntryView: View {
     @Query private var categories: [BudgetCategory]
     @State private var saveError: String?
     let transactions: [Transaction]
+    /// Starts the expense form filled in (a paused purchase that's now being bought).
+    struct Prefill { var title: String; var amount: Double; var category: String? }
+    var prefill: Prefill? = nil
+    /// Called once the entry is safely saved.
+    var onSaved: () -> Void = {}
     @Query private var rules: [MerchantRule]
     @State private var type = 0
     @State private var jobID: UUID?
     /// Set once the person picks a category themselves, so a remembered one never overrides their choice.
     @State private var categoryPicked = false
     @State private var title = ""; @State private var amount = ""; @State private var date = Date(); @State private var category = ""; @State private var essential = true; @State private var scope = "personal"
+    @State private var split = SplitDraft()
     @State private var gross = ""; @State private var grossDate = Date(); @State private var net = ""; @State private var netDate = Date()
-    private var personalCategoryNames: [String] { categories.sorted { ($0.groupName, $0.name) < ($1.groupName, $1.name) }.map(\.name) }
+    private var personalCategoryNames: [String] { categories.inPlanOrder.map(\.name) }
     private var categoryOptions: [String] { scope == "business" ? businessCategoryNames : personalCategoryNames }
     /// Recent jobs a business expense can be charged to, for per-job profit.
     private var recentJobs: [Transaction] {
@@ -718,9 +725,9 @@ struct AddEntryView: View {
     private var hasTitle: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// A typed Net that can't be parsed must block saving rather than be silently dropped.
     private var netIsValid: Bool { net.trimmingCharacters(in: .whitespaces).isEmpty || Double(moneyInput: net) != nil }
-    private var canSave: Bool { hasTitle && (type == 0 ? Double(moneyInput: amount) != nil && categoryOptions.contains(category) : Double(moneyInput: gross) != nil && netIsValid) }
+    private var canSave: Bool { hasTitle && (type == 0 ? Double(moneyInput: amount) != nil && categoryOptions.contains(category) && split.isValid(total: Double(moneyInput: amount), main: category) : Double(moneyInput: gross) != nil && netIsValid) }
     var body: some View { NavigationStack { Form {
-        Picker("Type", selection: $type) { Text("Expense").tag(0); Text("Intervention income").tag(1) }.pickerStyle(.segmented)
+        if prefill == nil { Picker("Type", selection: $type) { Text("Expense").tag(0); Text("Intervention income").tag(1) }.pickerStyle(.segmented) }
         if type == 0 {
             Section("Expense") { TextField("Merchant or description", text: $title); TextField("Amount", text: $amount).keyboardType(.decimalPad); DatePicker("Date", selection: $date, displayedComponents: .date) }
             Section("Ledger") {
@@ -729,7 +736,8 @@ struct AddEntryView: View {
                     Text("Your categories will appear when your existing budget syncs. If you’re starting fresh, choose a starter budget to log this expense.").font(.caption)
                     Button("Use the starter budget") { StarterBudget.insert(into: context) }
                 } else {
-                    Picker("Category", selection: Binding(get: { category }, set: { category = $0; categoryPicked = true })) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }
+                    Picker("Category", selection: Binding(get: { category }, set: { category = $0; categoryPicked = true })) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }.accessibilityIdentifier("category")
+                    SplitEditor(draft: $split, total: Double(moneyInput: amount), main: category, options: categoryOptions)
                 }
                 if scope == "personal" { Toggle("This was necessary", isOn: $essential) }
                 if scope == "business", !recentJobs.isEmpty {
@@ -744,8 +752,14 @@ struct AddEntryView: View {
             Section("Net transfer — optional") { Text("Leave this blank if the money has not moved into your personal account yet.").font(.caption).foregroundStyle(.secondary); TextField("Amount transferred personal", text: $net).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $netDate, displayedComponents: .date) }
         }
         Section { Button("Save entry") { saveEntry() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
-    }.numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        .onAppear(perform: resetCategoryIfNeeded).onChange(of: scope) { resetCategoryIfNeeded(); applyRememberedCategory() }
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        .onAppear {
+            if let prefill, title.isEmpty, amount.isEmpty {
+                title = prefill.title; amount = String(format: "%.2f", prefill.amount)
+                if let wanted = prefill.category, personalCategoryNames.contains(wanted) { category = wanted; categoryPicked = true }
+            }
+            resetCategoryIfNeeded()
+        }.onChange(of: scope) { split = SplitDraft(); resetCategoryIfNeeded(); applyRememberedCategory() }
         .onChange(of: personalCategoryNames) { resetCategoryIfNeeded(); applyRememberedCategory() }
         .onChange(of: title) { applyRememberedCategory() }
         .alert("Couldn’t save entry", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
@@ -757,7 +771,7 @@ struct AddEntryView: View {
     private func resetCategoryIfNeeded() { if !categoryOptions.contains(category) { category = categoryOptions.first ?? ""; categoryPicked = false } }
     /// "Safeway" → the category last used for Safeway in this ledger, unless the person already chose one.
     private func applyRememberedCategory() {
-        guard type == 0, !categoryPicked, let remembered = MerchantRules.category(for: title, scope: scope, rules: rules.map(\.info), options: categoryOptions) else { return }
+        guard type == 0, !categoryPicked, !split.isSplit, let remembered = MerchantRules.category(for: title, scope: scope, rules: rules.map(\.info), options: categoryOptions) else { return }
         category = remembered
     }
     private func saveEntry() {
@@ -769,14 +783,18 @@ struct AddEntryView: View {
         writer.autosaveEnabled = false
         do {
             if type == 0, let value = Double(moneyInput: amount) {
-                writer.insert(Transaction(title: name, amount: value, date: date, category: category, isEssential: scope == "personal" ? essential : true, ledgerScope: scope, jobID: scope == "business" ? jobID : nil))
-                MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer)
+                let entry = Transaction(title: name, amount: value, date: date, category: category, isEssential: scope == "personal" ? essential : true, ledgerScope: scope, jobID: scope == "business" ? jobID : nil)
+                entry.splitsJSON = split.stored(scope: scope, isRefund: false)
+                writer.insert(entry)
+                // A split purchase says nothing about where the next one belongs.
+                if !split.isSplit { MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer) }
             } else if let grossValue = Double(moneyInput: gross) {
                 let jobID = UUID()
                 writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
                 if let netValue = Double(moneyInput: net) { writer.insert(Transaction(title: name, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
             }
             try writer.save()
+            onSaved()
             dismiss()
         } catch {
             saveError = error.localizedDescription

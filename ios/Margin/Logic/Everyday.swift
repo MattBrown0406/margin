@@ -39,6 +39,15 @@ struct ReminderPlan: Equatable {
     var date: Date
     var title: String
     var body: String
+    /// The screen a tap opens (`ReminderPlan.Screen`), if it isn't just the app.
+    var screen: Screen? = nil
+
+    enum Screen: String, Identifiable { case pauses, checkIn; var id: String { rawValue } }
+
+    /// With the app lock on, names and amounts stay off the lock screen.
+    var withoutDetails: ReminderPlan {
+        var plan = self; plan.title = "Stabilis reminder"; plan.body = "Open Stabilis to see it."; return plan
+    }
 }
 
 enum ReminderSchedule {
@@ -56,11 +65,10 @@ enum ReminderSchedule {
     /// - Net: if Net is waiting to be assigned, tomorrow at 9 AM.
     /// - Taxes: a week before the next estimated-tax due date, at 9 AM, with what's due.
     /// - Parameters:
-    ///   - paidRecently: bills with a payment in the last week; a due date within the next 10 days counts as covered
-    ///     (rent due the 1st, paid on the 29th).
+    ///   - paidEarly: bills whose next month's payment is already made (rent due the 1st, paid on the 29th).
     ///   - netArrived: when the newest unassigned Net came in; the reminder is the morning after, or the next 9 AM if
     ///     that's already gone.
-    static func plan(bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidRecently: Set<String> = [],
+    static func plan(bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidEarly: Set<String> = [],
                      leftToAssign: Double, netArrived: Date? = nil,
                      nextTaxDue: (date: Date, amount: Double, quarter: Int)?, includeBills: Bool, includeNet: Bool, includeTaxes: Bool,
                      now: Date, calendar: Calendar = .current) -> [ReminderPlan] {
@@ -75,7 +83,7 @@ enum ReminderSchedule {
                           let remindDay = calendar.date(byAdding: .day, value: -2, to: due) else { continue }
                     let fire = at9(remindDay, calendar: calendar)
                     guard fire > now, fire <= until else { continue }
-                    if paidRecently.contains(bill.name), let soon = calendar.date(byAdding: .day, value: 10, to: now), due <= soon { continue }
+                    if paidEarly.contains(bill.name), calendar.monthsBetween(now, month) == 1 { continue }
                     plans.append(ReminderPlan(id: "bill|\(bill.name)|\(calendar.monthKey(for: due))", date: fire, title: "\(bill.name) is due \(due.formatted(.dateTime.weekday(.wide)))",
                                               body: "\(bill.amount.money) is planned for it, due the \(calendar.component(.day, from: due).ordinalString)."))
                 }
@@ -98,6 +106,19 @@ enum ReminderSchedule {
             }
         }
         return plans.sorted { $0.date < $1.date }
+    }
+
+    /// One reminder per paused purchase whose 24 hours aren't up yet, at the moment they are.
+    static func pauses(_ items: [(id: UUID, title: String, amount: Double, addedAt: Date)], now: Date) -> [ReminderPlan] {
+        items.filter { !PausePolicy.isReady($0.addedAt, now: now) }.sorted { $0.addedAt < $1.addedAt }.map { item in
+            ReminderPlan(id: "pause|\(item.id.uuidString)", date: PausePolicy.readyAt(item.addedAt), title: "Still want \(item.title)?",
+                         body: "The 24 hours are up on \(item.amount.money). Either answer is fine.", screen: .pauses)
+        }
+    }
+    static func weekly(now: Date, calendar: Calendar = .current) -> ReminderPlan? {
+        WeeklyCheckIn.nextReminder(now: now, calendar: calendar).map {
+            ReminderPlan(id: "weekly|\(calendar.dayKey(for: $0))", date: $0, title: "Your week, in a minute", body: "A quick look at last week’s spending, whenever you’re ready.", screen: .checkIn)
+        }
     }
 }
 

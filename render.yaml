@@ -8,7 +8,8 @@ services:
     # A persistent disk needs a paid instance; the service keeps its data (bank access tokens encrypted) in one file on that disk.
     plan: starter
     buildCommand: npm ci --omit=dev
-    startCommand: npm start
+    # Run node directly so the stop signal on a deploy reaches the service, which then finishes requests in progress.
+    startCommand: node src/server.js
     healthCheckPath: /health
     autoDeploy: true
     disk:

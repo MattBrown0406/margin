@@ -6,17 +6,20 @@ import WidgetKit
 enum WidgetBridge {
     static func publish(_ snapshot: WidgetSnapshot) {
         snapshot.save(to: UserDefaults(suiteName: WidgetSnapshot.appGroup))
-        WidgetCenter.shared.reloadAllTimelines()
+        reload()
     }
+    static func reload() { WidgetCenter.shared.reloadAllTimelines() }
 
     /// Recomputes from the store (used by intents, which run without the app's views), publishes, and
     /// returns today's numbers.
     @MainActor @discardableResult
     static func publish(from context: ModelContext, now: Date = .now) throws -> SafeToSpend {
-        let entries = try context.fetch(FetchDescriptor<Transaction>()).map(\.ledgerEntry)
-        let lines = try context.fetch(FetchDescriptor<BudgetCategory>()).map(\.planLine)
-        publish(WidgetSnapshot(entries: entries, lines: lines, now: now))
-        return SafeToSpend.compute(entries: entries, lines: lines, now: now)
+        let transactions = try context.fetch(FetchDescriptor<Transaction>()), categories = try context.fetch(FetchDescriptor<BudgetCategory>())
+        let entries = transactions.ledgerEntries, lines = categories.map(\.planLine)
+        let funding = NetAssignment.funding(entries: entries, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()), taxPayments: try context.fetch(FetchDescriptor<EstimatedTaxPayment>()),
+                                            settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
+        publish(WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now))
+        return SafeToSpend.compute(entries: entries, lines: lines, funding: funding, now: now)
     }
 }
 
@@ -38,7 +41,7 @@ struct LogExpenseIntent: AppIntent {
         let cents = (amount * 100).rounded() / 100
         guard cents > 0, cents.isFinite else { throw $amount.needsValueError("How much was it?") }
         let context = MarginStore.shared.mainContext
-        guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>())) else {
+        guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>()), history: try context.fetch(FetchDescriptor<LineChange>()).history()) else {
             throw $category.needsValueError("Which category was it?")
         }
         let name = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,19 +49,23 @@ struct LogExpenseIntent: AppIntent {
         try context.save()
         let safe = try WidgetBridge.publish(from: context)
         if scope == "business" { return .result(dialog: "Logged \(cents.moneyExact) as a business \(chosen) expense.") }
+        if AppLock.hidesAmounts { return .result(dialog: "Logged \(cents.moneyExact) in \(chosen).") }
         return .result(dialog: "Logged \(cents.moneyExact) in \(chosen). You can still spend \(safe.safeToday.money) today.")
     }
 
     /// The spoken category and its ledger: one of the person's budget categories (personal) or a business
     /// category, matched case-insensitively. Nothing spoken means "Personal". A spoken category that matches
     /// nothing returns nil so Siri asks again instead of guessing.
-    static func resolveCategory(_ spoken: String?, in categories: [BudgetCategory]) -> (String, String)? {
+    static func resolveCategory(_ spoken: String?, in categories: [BudgetCategory], history: LineHistory) -> (String, String)? {
         guard let spoken = spoken?.trimmingCharacters(in: .whitespaces), !spoken.isEmpty else {
             let names = categories.sorted { $0.name < $1.name }
-            return (names.first { $0.name == "Personal" }?.name ?? names.first(where: \.isFlexible)?.name ?? "Personal", "personal")
+            let usual = history.current("Personal")
+            return (names.first { $0.name == usual }?.name ?? names.first(where: \.isFlexible)?.name ?? names.first { !$0.isFund }?.name ?? "Personal", "personal")
         }
         if let match = categories.first(where: { $0.name.caseInsensitiveCompare(spoken) == .orderedSame }) { return (match.name, "personal") }
         if let business = businessCategoryNames.first(where: { $0.caseInsensitiveCompare(spoken) == .orderedSame }) { return (business, "business") }
+        // A line's earlier name still works ("Fuel" after it became "Gas").
+        if let now = history.current(spoken), now.caseInsensitiveCompare(spoken) != .orderedSame, let match = categories.first(where: { $0.name == now }) { return (match.name, "personal") }
         return nil
     }
 }
@@ -72,8 +79,9 @@ struct SafeToSpendIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if AppLock.hidesAmounts { return .result(dialog: "Stabilis is locked. Open the app to see what’s safe to spend, or allow Siri in its settings under App lock.") }
         let safe = try WidgetBridge.publish(from: MarginStore.shared.mainContext)
-        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleLeft.money) flexible left for the next \(safe.daysLeft) days.")
+        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleHere.money) flexible left for the next \(safe.daysLeft) days.\(safe.isHeldBack ? " That’s what’s here so far: \(safe.reason("this month’s plan"))." : "")")
     }
 }
 

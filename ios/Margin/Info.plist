@@ -8,6 +8,12 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<string>fetch</string>
+	</array>
+	<!-- Looks for new bank transactions now and then (BankRefresh). -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.mattbrown.margin.bankrefresh</string>
 	</array>
 	<key>MARGIN_API_BASE_URL</key>
 	<string>$(MARGIN_API_BASE_URL)</string>

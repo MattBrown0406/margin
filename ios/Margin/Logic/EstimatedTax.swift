@@ -27,7 +27,7 @@ struct TaxProfile: Equatable {
     var includeQBI: Bool = false
 }
 
-/// Federal figures for one tax year (IRS Rev. Proc. 2025-32 and the SSA's 2026 wage base).
+/// Federal figures for one tax year. Add the next year's each fall, when the IRS and SSA publish them.
 struct TaxYearTable {
     var year: Int
     var standardDeduction: [FilingStatus: Double]
@@ -35,6 +35,7 @@ struct TaxYearTable {
     var brackets: [FilingStatus: [(Double, Double)]]
     var socialSecurityWageBase: Double
 
+    /// IRS Rev. Proc. 2025-32 and the SSA's 2026 wage base.
     static let y2026 = TaxYearTable(
         year: 2026,
         standardDeduction: [.single: 16_100, .marriedJoint: 32_200, .headOfHousehold: 24_150],
@@ -45,8 +46,19 @@ struct TaxYearTable {
         ],
         socialSecurityWageBase: 184_500)
 
+    /// IRS Rev. Proc. 2026-35 and the SSA's 2027 wage base (91 FR, October 26, 2026).
+    static let y2027 = TaxYearTable(
+        year: 2027,
+        standardDeduction: [.single: 16_600, .marriedJoint: 33_200, .headOfHousehold: 24_925],
+        brackets: [
+            .single: [(12_800, 0.10), (52_025, 0.12), (109_125, 0.22), (208_325, 0.24), (264_550, 0.32), (661_375, 0.35), (.infinity, 0.37)],
+            .marriedJoint: [(25_600, 0.10), (104_050, 0.12), (218_250, 0.22), (416_650, 0.24), (529_100, 0.32), (793_650, 0.35), (.infinity, 0.37)],
+            .headOfHousehold: [(18_250, 0.10), (69_650, 0.12), (109_100, 0.22), (208_300, 0.24), (264_550, 0.32), (661_350, 0.35), (.infinity, 0.37)],
+        ],
+        socialSecurityWageBase: 192_300)
+
     /// The newest table at or before `year`; later years reuse it until it is updated (amounts drift with inflation).
-    static func forYear(_ year: Int) -> TaxYearTable { y2026 }
+    static func forYear(_ year: Int) -> TaxYearTable { [y2027].first { $0.year <= year } ?? y2026 }
 
     func incomeTax(_ taxable: Double, status: FilingStatus) -> Double {
         var tax = 0.0, lower = 0.0
@@ -106,8 +118,9 @@ struct EstimatedTaxPlan: Equatable {
     var dueNextState: Double
     func isPaid(through quarter: Int) -> Bool {
         let through = installments.filter { $0.quarter <= quarter }
-        return paidFederal >= (through.reduce(0) { $0 + $1.federal } * 100).rounded() / 100
-            && paidState >= (through.reduce(0) { $0 + $1.state } * 100).rounded() / 100
+        // Half a cent of tolerance: payments added up as Doubles can land a hair under.
+        return paidFederal + 0.005 >= (through.reduce(0) { $0 + $1.federal } * 100).rounded() / 100
+            && paidState + 0.005 >= (through.reduce(0) { $0 + $1.state } * 100).rounded() / 100
     }
 
     /// Share of each job's Gross to set aside to cover this year's federal and state tax.
@@ -176,6 +189,22 @@ enum EstimatedTax {
             return day == observed
         }
         return false
+    }
+
+    /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
+    static func setAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, year: Int, now: Date, calendar: Calendar = .current) -> Double {
+        let report = ScheduleC.report(entries: entries.posted(through: now, calendar: calendar), trips: trips.driven(through: now, calendar: calendar), year: year, calendar: calendar)
+        // For a past year, project as of its end.
+        let asOf = calendar.component(.year, from: now) > year ? (calendar.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? now) : now
+        return plan(report: report, profile: profile, paidFederal: 0, paidState: 0, reserve: 0, now: asOf, calendar: calendar).setAsideRate
+    }
+
+    /// What would be set aside from jobs still to pay (a what-if only): this year's rate or, until this year's first job
+    /// pays, last year's.
+    static func forecastSetAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, now: Date, calendar: Calendar = .current) -> Double {
+        let year = calendar.component(.year, from: now)
+        let paidThisYear = entries.posted(through: now, calendar: calendar).contains { $0.isGross && calendar.component(.year, from: $0.date) == year }
+        return setAsideRate(entries: entries, trips: trips, profile: profile, year: paidThisYear ? year : year - 1, now: now, calendar: calendar)
     }
 
     static func plan(report: ScheduleCReport, profile: TaxProfile, paidFederal: Double, paidState: Double, reserve: Double,

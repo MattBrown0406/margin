@@ -25,6 +25,8 @@ struct BankConnectionDTO: Codable, Identifiable {
     let linkedAt: String
     let lastSyncedAt: String?
     let requiresAttention: Bool
+    /// Set after asking for fresh balances: this bank couldn't be reached, so these are the last saved ones.
+    let balancesStale: Bool?
 }
 struct ImportedBankTransaction: Codable, Identifiable {
     let id: String
@@ -41,34 +43,152 @@ private struct LinkTokenResponse: Codable { let linkToken: String; let expiratio
 private struct ExchangeResponse: Codable { let itemId: String; let institutionName: String; let accounts: [BankAccountDTO] }
 private struct SyncResponse: Codable { let added: Int; let modified: Int; let removed: Int; let transactions: [ImportedBankTransaction]; let hasMore: Bool? }
 
+/// Synced transactions waiting for review, kept on this device so the badge and the list survive a restart without asking
+/// the bank again. Belongs to one signed-in person; removed on sign-out.
+private struct BankReviewCache: Codable {
+    var owner: String
+    var transactions: [ImportedBankTransaction] = []
+    /// Banks that need the person to log in again.
+    var needLogin: [String] = []
+
+    private static var file: URL? { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "bank-review.json") }
+    static func load(owner: String) -> BankReviewCache? {
+        guard let file, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Self.self, from: data), saved.owner == owner else { return nil }
+        return saved
+    }
+    /// False when it couldn't be written (before the phone's first unlock after a restart, for one).
+    @discardableResult func save() -> Bool {
+        guard var file = Self.file, let data = try? JSONEncoder().encode(self), (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return false }
+        var values = URLResourceValues(); values.isExcludedFromBackup = true; try? file.setResourceValues(values)
+        return true
+    }
+    static func delete() { if let file { try? FileManager.default.removeItem(at: file) } }
+}
+
 @MainActor final class BankSyncViewModel: ObservableObject {
+    /// The one behind Bank accounts, the review list and its badge. (Net worth uses its own, for balances only.)
+    static let shared = BankSyncViewModel(keepsReview: true)
+    nonisolated static let autoSyncKey = "margin.autoBankSync"
+    nonisolated static let refreshTaskID = "com.mattbrown.margin.bankrefresh"
+    private static let lastSuccessKey = "margin.bankAutoSyncedAt", lastAttemptKey = "margin.bankAutoSyncTriedAt"
+
+    private let keepsReview: Bool
+    init(keepsReview: Bool = false) { self.keepsReview = keepsReview; if keepsReview { startSession() } }
+
+    @Published private(set) var needLogin: [String] = []
+    private var isAutoSyncing = false
+    /// Connections disconnected here. An answer that was already on its way must not bring them back.
+    private var disconnected: Set<String> = []
     @Published var connections: [BankConnectionDTO] = []
     @Published var reviewTransactions: [ImportedBankTransaction] = []
     @Published var isWorking = false
     @Published var errorMessage: String?
     @Published var linkToken: String?
+    /// `connections` is what the service last reported, not an empty list because nothing has loaded.
+    private(set) var hasLoaded = false
 
     private var api: MarginAPI? { MarginAPI.signedIn() }
     var isConfigured: Bool { api != nil }
+    /// Connections as the service reports them (clearing the list on sign-out says nothing about them).
+    private func received(_ all: [BankConnectionDTO]) {
+        let latest = all.filter { !disconnected.contains($0.itemId) }
+        connections = latest; hasLoaded = true; MarginService.lastKnownConnected = !latest.isEmpty
+        needLogin = latest.filter(\.requiresAttention).map(\.institutionName)
+        // A bank disconnected on another device takes its waiting items with it. (One just linked may not list its
+        // accounts yet; an incomplete list says nothing about what's gone.)
+        if latest.allSatisfy({ !$0.accounts.isEmpty }) {
+            let live = Set(latest.flatMap(\.accounts).map(\.id))
+            reviewTransactions.removeAll { !live.contains($0.accountId) }
+        }
+        saveReview()
+    }
+    @discardableResult private func saveReview() -> Bool {
+        guard keepsReview, let owner = SessionTokenStore().userID() else { return false }
+        return BankReviewCache(owner: owner, transactions: reviewTransactions, needLogin: needLogin).save()
+    }
+    /// Starts over for whoever is signed in now, with what was waiting for them on this device.
+    private func startSession() {
+        let token = api?.sessionToken
+        connections = []; reviewTransactions = []; needLogin = []; errorMessage = nil; hasLoaded = false; loadedSession = token
+        guard keepsReview, token != nil, let owner = SessionTokenStore().userID() else { return }
+        if let saved = BankReviewCache.load(owner: owner) { reviewTransactions = saved.transactions; needLogin = saved.needLogin }
+        else { UserDefaults.standard.removeObject(forKey: Self.lastSuccessKey); UserDefaults.standard.removeObject(forKey: Self.lastAttemptKey) }
+    }
+    /// The person signed out (or deleted the account): nothing of theirs stays here.
+    func signedOut() {
+        BankReviewCache.delete()
+        [Self.lastSuccessKey, Self.lastAttemptKey].forEach(UserDefaults.standard.removeObject)
+        linkToken = nil; repairingItemID = nil
+        startSession()
+    }
+    /// The session ran out. What's waiting is hidden until they sign in again.
+    func sessionEnded() { startSession() }
 
     /// Set while Plaid Link runs in update mode to repair an existing connection's login.
     private var repairingItemID: String?
     private var loadedSession: String?
 
-    func load() async {
+    /// - Parameter refresh: ask the banks for their latest balances rather than the ones saved at the last sync.
+    func load(refresh: Bool = false) async {
         objectWillChange.send()   // sign-in state may have changed while this screen was hidden
         let currentAPI = api
-        if loadedSession != currentAPI?.sessionToken {
-            connections = []; reviewTransactions = []; errorMessage = nil
-            loadedSession = currentAPI?.sessionToken
-        }
+        if loadedSession != currentAPI?.sessionToken { startSession() }
         guard let currentAPI else { return }
         await work {
-            let latest = try await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self)
+            let latest = try await currentAPI.request("/v1/plaid/accounts", query: refresh ? [URLQueryItem(name: "refresh", value: "1")] : [], as: ConnectionsResponse.self)
             guard currentAPI.sessionToken == self.api?.sessionToken else { return }
-            self.connections = latest.connections
+            self.received(latest.connections)
         }
-        if api == nil { connections = []; reviewTransactions = [] }
+        if api == nil { startSession() }
+    }
+
+    /// Looks for new bank transactions by itself: when the app is opened, and now and then in the background. They only
+    /// ever go to the review list. Failures are silent and tried again later: this is a convenience, not a warning light.
+    func autoSync() async {
+        let store = UserDefaults.standard
+        guard keepsReview, !isAutoSyncing, !isWorking, let currentAPI = api,
+              BankReview.shouldSync(enabled: store.object(forKey: Self.autoSyncKey) as? Bool ?? true, signedIn: true, lastKnownConnected: MarginService.lastKnownConnected,
+                                    lastSuccess: store.object(forKey: Self.lastSuccessKey) as? Date, lastAttempt: store.object(forKey: Self.lastAttemptKey) as? Date, now: .now) else { return }
+        isAutoSyncing = true; defer { isAutoSyncing = false }
+        if loadedSession != currentAPI.sessionToken { startSession() }
+        store.set(Date.now, forKey: Self.lastAttemptKey)
+        /// Signing out, or in as someone else, while an answer is on its way makes the answer nobody's.
+        func isCurrent() -> Bool { currentAPI.sessionToken == api?.sessionToken && loadedSession == currentAPI.sessionToken }
+        do {
+            let latest = try await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections
+            guard isCurrent() else { return }
+            received(latest)
+            var allWorked = true
+            // A bank waiting for its login can't be synced until the person reconnects it; asking anyway would only fail.
+            for connection in latest where !connection.requiresAttention && !disconnected.contains(connection.itemId) {
+                do {
+                    let synced = try await fetch(connection, using: currentAPI)
+                    guard isCurrent() else { return }
+                    keep(synced, for: connection)
+                } catch { guard isCurrent(), !Task.isCancelled else { return }; allWorked = false }
+            }
+            // Balances and sync times changed, and a failed bank may have been marked as needing its login.
+            if !latest.isEmpty, let fresh = try? await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, isCurrent() { received(fresh) }
+            // Results that couldn't be kept don't count as a sync, so the next chance to look isn't skipped.
+            if allWorked, isCurrent(), saveReview() { store.set(Date.now, forKey: Self.lastSuccessKey) }
+        } catch { /* offline, asleep or signed out: try again another time */ }
+    }
+
+    /// A connection's saved transactions, after asking its bank for new ones. A very large first sync arrives in parts;
+    /// keep going while the service says there's more (bounded).
+    private func fetch(_ connection: BankConnectionDTO, using api: MarginAPI) async throws -> [ImportedBankTransaction] {
+        var response = try await api.request("/v1/plaid/sync", method: "POST", body: ["itemId": connection.itemId], as: SyncResponse.self)
+        for _ in 0..<10 where response.hasMore == true {
+            response = try await api.request("/v1/plaid/sync", method: "POST", body: ["itemId": connection.itemId], as: SyncResponse.self)
+        }
+        return response.transactions
+    }
+    /// Keeps other connections' items waiting in review; replaces only this connection's.
+    private func keep(_ synced: [ImportedBankTransaction], for connection: BankConnectionDTO) {
+        guard !disconnected.contains(connection.itemId) else { return }
+        let accountIDs = Set(connection.accounts.map(\.id)).union(synced.map(\.accountId))
+        reviewTransactions = reviewTransactions.filter { !accountIDs.contains($0.accountId) } + synced
+        saveReview()
     }
     func beginLink(repairing connection: BankConnectionDTO? = nil) async {
         guard let api else { errorMessage = "Sign in with Apple in Settings before connecting a bank."; return }
@@ -85,24 +205,18 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         guard let api else { errorMessage = Self.sessionEnded; return }
         await work {
             _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self)
-            self.connections = try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections
+            self.received(try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections)
         }
     }
     func sync(_ connection: BankConnectionDTO) async {
         guard let api else { errorMessage = Self.sessionEnded; return }
         await work {
-            // A very large first sync arrives in parts; keep going while the service says there's more (bounded).
-            var response = try await api.request("/v1/plaid/sync", method: "POST", body: ["itemId": connection.itemId], as: SyncResponse.self)
-            for _ in 0..<10 where response.hasMore == true {
-                response = try await api.request("/v1/plaid/sync", method: "POST", body: ["itemId": connection.itemId], as: SyncResponse.self)
-            }
-            let synced = response.transactions
-            // Keep other connections' items waiting in review; replace only this connection's.
-            let accountIDs = Set(connection.accounts.map(\.id)).union(synced.map(\.accountId))
-            self.reviewTransactions = self.reviewTransactions.filter { !accountIDs.contains($0.accountId) } + synced
+            let synced = try await self.fetch(connection, using: api)
+            guard api.sessionToken == self.api?.sessionToken else { return }
+            self.keep(synced, for: connection)
         }
         // Refresh either way: balances change after a sync, and a failed sync may have flagged the login.
-        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections { connections = fresh }
+        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, api.sessionToken == self.api?.sessionToken { received(fresh) }
     }
     func disconnect(_ connection: BankConnectionDTO) async {
         guard let api else { errorMessage = Self.sessionEnded; return }
@@ -110,7 +224,8 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         await work {
             _ = try await api.request("/v1/plaid/connections/\(connection.itemId)", method: "DELETE", as: Result.self)
             let accountIDs = Set(connection.accounts.map(\.id))
-            self.connections.removeAll { $0.id == connection.id }; self.reviewTransactions.removeAll { accountIDs.contains($0.accountId) }
+            self.disconnected.insert(connection.itemId)
+            self.reviewTransactions.removeAll { accountIDs.contains($0.accountId) }; self.received(self.connections)
         }
     }
     private static let sessionEnded = "Your session ended. Sign in again in Settings."
@@ -124,9 +239,12 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
 struct BankAccountsView: View {
     @SwiftUI.Environment(\.modelContext) private var context
     @Query private var existing: [Transaction]
-    @StateObject private var model = BankSyncViewModel()
+    @ObservedObject private var model = BankSyncViewModel.shared
+    @AppStorage(BankSyncViewModel.autoSyncKey) private var autoSync = true
     @Query private var categories: [BudgetCategory]
     @Query private var rules: [MerchantRule]
+    @Query private var debts: [Debt]
+    @Query private var lineChanges: [LineChange]
     @AppStorage("margin.bankAccountScopes") private var accountScopesJSON = "{}"
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
     @State private var reviewScopes: [String: String] = [:]
@@ -134,6 +252,8 @@ struct BankAccountsView: View {
     @State private var reviewCategories: [String: String] = [:]
     /// The job each review item is tied to. An explicit "Not linked" is stored as `.some(nil)`.
     @State private var reviewJobs: [String: UUID?] = [:]
+    @State private var reviewSplits: [String: SplitDraft] = [:]
+    @State private var reviewExtras: Set<String> = []
     @State private var pendingDisconnect: BankConnectionDTO?
 
     /// Only transactions that still need a decision: not yet imported and not skipped.
@@ -162,7 +282,7 @@ struct BankAccountsView: View {
                 }
                 ForEach(model.connections) { connection in
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack { Image(systemName: "building.columns.fill"); Text(connection.institutionName).font(.headline); Spacer(); Menu { Button("Disconnect", role: .destructive) { pendingDisconnect = connection } } label: { Image(systemName: "ellipsis") } }
+                        HStack { Image(systemName: "building.columns.fill"); Text(connection.institutionName).font(.headline); Spacer(); Menu { Button("Disconnect", role: .destructive) { pendingDisconnect = connection } } label: { Image(systemName: "ellipsis").padding(6) }.accessibilityLabel("More for \(connection.institutionName)") }
                         if connection.requiresAttention {
                             HStack { Label("Bank login needs attention", systemImage: "exclamationmark.triangle.fill").font(.subheadline.bold()).foregroundStyle(.orange); Spacer(); Button("Reconnect") { Task { await model.beginLink(repairing: connection) } }.buttonStyle(.bordered).disabled(model.isWorking) }
                         }
@@ -214,11 +334,15 @@ struct BankAccountsView: View {
                                 }
                             }
                             if tx.amount > 0 || reviewIncomeKind(tx) == "refund" {
-                                Picker("Ledger", selection: Binding(get: { reviewScope(tx) }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil })) {
+                                Picker("Ledger", selection: Binding(get: { reviewScope(tx) }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil; reviewSplits[tx.id] = nil })) {
                                     Text("Personal").tag("personal"); Text("Business").tag("business")
                                 }.pickerStyle(.segmented)
                                 Picker("Category", selection: Binding(get: { reviewCategory(tx) }, set: { reviewCategories[tx.id] = $0 })) {
                                     ForEach(categoryOptions(for: reviewScope(tx)), id: \.self) { Text($0).tag($0) }
+                                }
+                                SplitEditor(draft: Binding(get: { reviewSplits[tx.id] ?? SplitDraft() }, set: { reviewSplits[tx.id] = $0 }), total: abs(tx.amount), main: reviewCategory(tx), options: categoryOptions(for: reviewScope(tx)))
+                                if reviewScope(tx) == "personal", tx.amount > 0 {
+                                    Toggle("This was necessary", isOn: Binding(get: { !reviewExtras.contains(tx.id) }, set: { if $0 { reviewExtras.remove(tx.id) } else { reviewExtras.insert(tx.id) } }))
                                 }
                                 if reviewScope(tx) == "business", !linkableJobs.isEmpty {
                                     Picker("For job", selection: Binding(get: { reviewJobs[tx.id] ?? nil }, set: { reviewJobs[tx.id] = .some($0) })) {
@@ -230,27 +354,42 @@ struct BankAccountsView: View {
                             HStack {
                                 Button("Skip") { skip(tx) }.buttonStyle(.bordered)
                                 Spacer()
-                                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD")
+                                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD" || !splitIsValid(tx))
                             }
                         }.marginCard()
                     }
                 }
+                if model.isConfigured {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Check for new transactions automatically", isOn: $autoSync).font(.subheadline.bold()).accessibilityIdentifier("autoSync")
+                        Text("When you open Stabilis, and sometimes in the background. New ones wait here for you; nothing is added to your budget until you import it.").font(.caption).foregroundStyle(.secondary)
+                    }.marginCard()
+                }
                 if let error = model.errorMessage { Text(error).font(.subheadline).foregroundStyle(.red).marginCard() }
                 if model.isWorking { ProgressView().frame(maxWidth: .infinity) }
             }.padding()
-        }.background(Color.marginCream.ignoresSafeArea()).task { await model.load() }
+        }.keepsSplitFieldInView().background(Color.marginCream.ignoresSafeArea()).task { await model.load() }
         #if canImport(LinkKit)
         .sheet(isPresented: Binding(get: { model.linkToken != nil }, set: { if !$0 { model.cancelLink() } })) {
             if let token = model.linkToken { PlaidLinkPresenter(linkToken: token) { publicToken, institution in Task { await model.completeLink(publicToken: publicToken, institutionName: institution) } } onExit: { message in model.cancelLink(); if let message { model.errorMessage = message } } }
         }
         #endif
         .confirmationDialog("Disconnect \(pendingDisconnect?.institutionName ?? "bank")?", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { if let connection = pendingDisconnect { Task { await model.disconnect(connection) } } }
+            Button("Disconnect", role: .destructive) { if let connection = pendingDisconnect { Task { await disconnect(connection) } } }
         } message: { Text("Stabilis stops syncing this bank. Transactions you already imported stay in your ledger.") }
     }
 
+    /// Debts that followed one of its accounts keep their balance and go back to being updated by hand.
+    private func disconnect(_ connection: BankConnectionDTO) async {
+        await model.disconnect(connection)
+        guard !model.connections.contains(where: { $0.id == connection.id }), model.errorMessage == nil else { return }
+        let accounts = Set(connection.accounts.map(\.id))
+        for debt in debts where debt.linkedAccountID.map(accounts.contains) == true { debt.linkedAccountID = nil }
+        try? context.save()
+    }
+
     private func categoryOptions(for scope: String) -> [String] {
-        scope == "business" ? businessCategoryNames : categories.sorted { ($0.groupName, $0.name) < ($1.groupName, $1.name) }.map(\.name)
+        scope == "business" ? businessCategoryNames : categories.inPlanOrder.map(\.name)
     }
     /// Maps Plaid's primary category onto one of the user's categories for the chosen ledger.
     private func suggestedCategory(_ plaidCategory: String, scope: String) -> String {
@@ -259,7 +398,11 @@ struct BankAccountsView: View {
         if scope == "business" {
             switch plaidCategory { case "TRAVEL", "TRANSPORTATION": guess = "Travel"; case "FOOD_AND_DRINK": guess = "Meals"; case "GENERAL_SERVICES": guess = "Professional fees"; default: guess = "Other business" }
         } else {
-            switch plaidCategory { case "FOOD_AND_DRINK": guess = "Groceries"; case "TRANSPORTATION": guess = "Fuel"; case "RENT_AND_UTILITIES": guess = "Utilities"; case "MEDICAL": guess = "Health"; case "ENTERTAINMENT": guess = "Fun money"; default: guess = "Personal" }
+            let line: String
+            switch plaidCategory { case "FOOD_AND_DRINK": line = "Groceries"; case "TRANSPORTATION": line = "Fuel"; case "RENT_AND_UTILITIES": line = "Utilities"; case "MEDICAL": line = "Health"; case "ENTERTAINMENT": line = "Fun money"; default: line = "Personal" }
+            // The starter line, or whatever it's been renamed to (or its entries moved to) since.
+            let history = lineChanges.history(), live = Set(options)
+            guess = history.lineNow(for: line, live: live) ?? history.lineNow(for: "Personal", live: live) ?? line
         }
         return options.contains(guess) ? guess : (options.first ?? guess)
     }
@@ -311,8 +454,12 @@ struct BankAccountsView: View {
     private func currency(of tx: ImportedBankTransaction) -> String {
         tx.currency ?? model.connections.flatMap(\.accounts).first { $0.id == tx.accountId }?.currency ?? "USD"
     }
+    private func splitIsValid(_ tx: ImportedBankTransaction) -> Bool {
+        guard tx.amount > 0 || reviewIncomeKind(tx) == "refund" else { return true }     // income isn't split
+        return (reviewSplits[tx.id] ?? SplitDraft()).isValid(total: abs(tx.amount), main: reviewCategory(tx))
+    }
     private func importTransaction(_ imported: ImportedBankTransaction) {
-        guard !imported.pending, currency(of: imported) == "USD", !existing.contains(where: { $0.externalID == imported.id }) else { return }
+        guard !imported.pending, currency(of: imported) == "USD", splitIsValid(imported), !existing.contains(where: { $0.externalID == imported.id }) else { return }
         let creditKind = imported.amount < 0 ? reviewIncomeKind(imported) : nil
         let date = bankDay(imported.date) ?? .now
         let tx: Transaction
@@ -324,12 +471,14 @@ struct BankAccountsView: View {
         } else {
             // A refund is stored as a negative expense so it reduces spending in its category.
             let scope = reviewScope(imported)
-            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported), ledgerScope: scope,
+            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported),
+                             isEssential: !(scope == "personal" && imported.amount > 0 && reviewExtras.contains(imported.id)), ledgerScope: scope,
                              jobID: scope == "business" ? (reviewJobs[imported.id] ?? nil) : nil)
+            tx.splitsJSON = reviewSplits[imported.id]?.stored(scope: scope, isRefund: creditKind == "refund")
         }
         tx.externalID = imported.id; tx.externalAccountID = imported.accountId; tx.externalName = imported.name; tx.isPending = false
         context.insert(tx)
-        if !tx.isIncome { MerchantRule.learn(title: imported.name, scope: tx.ledgerScope, category: tx.category, rules: rules, in: context) }
+        if !tx.isIncome, tx.splitsJSON == nil { MerchantRule.learn(title: imported.name, scope: tx.ledgerScope, category: tx.category, rules: rules, in: context) }
         try? context.save()
     }
 
@@ -352,6 +501,26 @@ struct BankAccountsView: View {
         if let chosen = reviewIncomeKinds[transaction.id] { return chosen }
         guard ["INCOME", "TRANSFER_IN"].contains(transaction.category) else { return "refund" }
         return accountScope(transaction.accountId) == "business" ? "gross" : "net"
+    }
+}
+
+/// Today's way in to the banks, with how many transactions wait for a decision.
+struct BankCard: View {
+    @ObservedObject private var bank = BankSyncViewModel.shared
+    let ready: Int
+    var body: some View {
+        NavigationLink { BankAccountsView() } label: {
+            HStack(spacing: 13) {
+                Image(systemName: "building.columns.fill").frame(width: 42, height: 42).background(Color.marginLime.opacity(0.5), in: RoundedRectangle(cornerRadius: 13))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Bank accounts").font(.headline)
+                    Text(bank.needLogin.isEmpty ? (ready > 0 ? "New transactions are ready for you" : "Connect and review imported transactions") : "\(bank.needLogin.joined(separator: ", ")) needs you to log in again").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if ready > 0 { Text("\(ready) to review").font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5).background(Color.marginLime, in: Capsule()).accessibilityIdentifier("toReview") }
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }.marginCard()
+        }.buttonStyle(.plain)
     }
 }
 

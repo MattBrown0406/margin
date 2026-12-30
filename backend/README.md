@@ -24,7 +24,7 @@ All JSON. Errors are `{ "error": string, "code"?: string }`. `code` is only ever
 | `POST /v1/auth/apple` | none | `{ identityToken, nonce, authorizationCode? }` | `200 { sessionToken, expiresAt, userId }` |
 | `POST /v1/plaid/link-token` | bearer | `{ itemId? }` | `200 { linkToken, expiration }` |
 | `POST /v1/plaid/exchange` | bearer | `{ publicToken, institutionName? }` | `201 { itemId, institutionName, accounts }` |
-| `GET /v1/plaid/accounts` | bearer | | `200 { connections }` |
+| `GET /v1/plaid/accounts` | bearer | | `200 { connections }`; with `?refresh=1`, balances are fetched from Plaid first and each connection has `balancesStale` (true when its bank couldn't be reached and the balances are the saved ones) |
 | `POST /v1/plaid/sync` | bearer | `{ itemId }` | `200 { added, modified, removed, hasMore, accounts, transactions }` |
 | `DELETE /v1/plaid/connections/:itemId` | bearer | | `200 { disconnected: true }` |
 | `DELETE /v1/account` | bearer | | `200 { deleted: true }` |
@@ -42,7 +42,7 @@ All JSON. Errors are `{ "error": string, "code"?: string }`. `code` is only ever
 
 ### Sessions and revocation
 
-Every bearer route rejects an ended session with `401` "Your session has ended. Sign in again." Each user has a **session generation**: an integer, 0 until the user first revokes, kept outside the user record (so it outlives account deletion) and bumped by one, atomically, by every revocation. A session is valid only while its `gen` claim equals the current generation; a token without `gen` (for example one from an external issuer) counts as generation 0, so it stops working the first time its user revokes. No clocks are involved: signing in again right after a revocation works, and a second revocation in the same second still ends that new session.
+Every bearer route rejects an ended session with `401` "Your session has ended. Sign in again." (with `code: "NO_CONNECTIONS"` when the user has no banks connected, for example after deleting the account). Each user has a **session generation**: an integer, 0 until the user first revokes, kept outside the user record (so it outlives account deletion) and bumped by one, atomically, by every revocation. A session is valid only while its `gen` claim equals the current generation; a token without `gen` (for example one from an external issuer) counts as generation 0, so it stops working the first time its user revokes. No clocks are involved: signing in again right after a revocation works, and a second revocation in the same second still ends that new session.
 
 Data files written by the earlier timestamp scheme still load: every user listed in their `revocations` starts at generation 1 (so sessions minted before the upgrade stay ended for users who had revoked, and those users sign in again), and the old field is dropped on the next write.
 
@@ -53,7 +53,7 @@ Data files written by the earlier timestamp scheme still load: every user listed
 
 `DELETE /v1/account` is resumable: the caller's session stays valid until the very last step, so after any failure the app retries the same request.
 
-1. The user record is marked `deleting`. From then on a link (`POST /v1/plaid/exchange`) is refused with `409` "Account is being deleted" and the just-exchanged Item is removed at Plaid, so nothing billed is left behind. The flag stays set if deletion fails, so linking stays blocked until a retry finishes.
+1. The user record is marked `deleting`. From then on a link (`POST /v1/plaid/exchange`) is refused with `409` "Account is being deleted" and the just-exchanged Item is removed at Plaid, so nothing billed is left behind. The flag is cleared if deletion fails or the service restarts, so an abandoned deletion doesn't block new links; a retry sets it again.
 2. Each linked Item is revoked at Plaid (`/item/remove`; Items Plaid already forgot are treated as removed) and deleted locally. Any other Plaid failure stops the request with that error; the remaining Items and the session are kept.
 3. When Apple credentials are configured and a refresh token is stored, it is revoked at `https://appleid.apple.com/auth/revoke`. If that fails, the encrypted token moves to a top-level `pendingAppleRevocations` queue (`{ token, queuedAt }`, outliving the user record) and deletion continues. The server retries the queue at start and then hourly (only with Apple credentials): an entry is dropped once Apple accepts it, kept while it fails, and dropped with a warning after 30 days. An Apple refresh token from a sign-in that lands mid-deletion goes straight to that queue.
 4. One atomic store step deletes the user record and bumps the session generation together, ending every session; it refuses with `409` if an Item is somehow still stored, so an Item is never dropped without being revoked at Plaid.
@@ -65,11 +65,11 @@ Deleting an account with no data also returns `200`. A link that completes after
 `POST /v1/ask` sends the budget snapshot the phone computed (`context`, a plain JSON object at most 6 levels deep with at most 400 keys and array items in total, ≤ 8000 characters serialized) and a `question` (1–500 characters) to Claude, which explains the app's verdict in ≤ 120 words. The snapshot leaves the device and is sent to Anthropic, so disclose this in the privacy policy.
 
 - `400` invalid `question` or `context`
-- `422` "Margin can't help with that question." when Claude declines
+- `422` "Stabilis can't help with that question." when Claude declines
 - `429` "Daily question limit reached" after 30 questions per user in a rolling 24 hours (a question that fails with `429`, `503` or an unbilled `502` hands its per-user and global slots back; answers, `422` refusals, and billed replies with no usable text count); `429` "Ask Stabilis is at capacity today" after `ASK_DAILY_GLOBAL_LIMIT` (default 2000) questions across all users in a rolling 24 hours (both in memory, per process); `429` "Assistant is busy, try again shortly" when Anthropic rate-limits
 - `502` upstream failure (including a reply cut off before any text); `503` "Ask Stabilis isn't configured" without `ANTHROPIC_API_KEY`
 
-Each question is capped at `max_tokens: 3000` with `effort: "low"`, and the SDK retries a failed call at most once. A reply cut off at the token cap returns the text written so far.
+Each question is capped at `max_tokens: 3000` with `effort: "low"`, and a failed call is not retried. A reply cut off at the token cap returns the text written so far.
 
 Ask Stabilis uses the official `@anthropic-ai/sdk` package, loaded only on the first question. Run `npm install` in `backend/` before enabling it; the other routes and the tests need no dependencies.
 

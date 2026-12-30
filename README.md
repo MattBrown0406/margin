@@ -7,7 +7,8 @@ A private, local-first daily budgeting app designed to reduce unnecessary spendi
 ## Product idea
 Margin answers one useful daily question: **What can I safely spend today and still hit my goals?**
 
-- Daily safe-to-spend number based on remaining flexible budget and days left
+- **Only money that has been received counts.** Booked jobs, scheduled transfers and Net not yet moved are shown separately as "Booked, not received yet" and never enter a total, verdict or warning
+- Daily safe-to-spend number based on the flexible budget, the days left, and how much of the plan received pay covers so far
 - True zero-based planning with a visible `Left to assign` balance
 - Custom budget groups and editable line items
 - Job-based intervention income with no assumed paycheck or payroll cycle
@@ -16,19 +17,28 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Sinking funds with balances, targets, and monthly-needed guidance
 - Bill due dates and an upcoming-bills view
 - Monthly reports with business retained cash, personal margin, and ledger/category filters
-- Real `.xlsx` export with Summary, Income & Jobs, Expenses, Budget, and Category Totals worksheets
+- Real `.xlsx` export with Summary, Income & Jobs, Expenses, Budget, Category Totals, Job Profit, Mileage, and Schedule C worksheets
 - Savings goals with progress tracking
 - Optional read-only Plaid account linking for Bank of America and other supported institutions
 - Connected balances, pending/posted handling, a review-before-import inbox, deduplication, and disconnect controls
 - Manual/local budgeting remains fully usable without a bank connection
 - iCloud backup and sync across iPhone and iPad (SwiftData + CloudKit), with Sign in with Apple for the bank service
-- Booked-job pipeline and a six-month cash-flow forecast ("December is $2,100 short unless more work books")
+- A six-month forecast of how far received money carries the plan ("What you've received covers your plan through March 12. The rest of March needs $4,200 more."), with booked work listed beside it and an "if it all pays on time" note
 - Profit per job: tag business expenses to the job they served; per-job margin, and a year-to-date Schedule C summary in Reports and the Excel export
-- Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Margin", "What can I spend today in Margin"
-- "Can I afford it?": an on-device verdict for this month or a future month, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
+- Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Stabilis", "What can I spend today in Stabilis"
+- "Can I afford it?": an on-device verdict for this month or a future month, from money already received, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
+- **Edit the budget** (Plan › Edit budget): add, rename, delete, regroup and reorder lines and groups; set due day, flexible/fixed/fund; add, edit and delete goals. A rename carries through everything keyed by that name (entries, splits, merchant rules, Net assignments, the debt plan line, Siri, export); deleting a line with history asks where its entries go
+- **24-hour pause** (Today › 24-hour pause): park something you want, see the time left, get a reminder when the day is up, then record it as an expense, keep it on the list, or let it go, with a running total of money kept
+- **Edit or reschedule a booking** (Plan › Forecast › Edit): change a booking's title, date, Gross and Net in place, keeping its payment link
+- **Lean-month plan** (Plan › Forecast › Lean-month plan): mark lines that can wait; see what to trim, and by how much, to cover the first month that received money doesn't, in your own order — a suggestion only, applied and reversed by hand
+- **Automatic bank sync**: checks connected banks when the app opens or returns to the foreground (throttled) and in the background, with a review badge on Today; nothing imports without a manual decision
+- **Weekly check-in** (Today › Money tools › Week in review): a kind summary of the week's personal spending using the "This was necessary" answers, with an optional reminder on the first day of the week (Sunday in the US)
+- **Mileage log** (Reports › Mileage): log drives for work and get the IRS standard mileage deduction by trip date, feeding job profit, the Schedule C car-and-truck line, and estimated taxes; flags business expenses that may double-count the standard rate
+- **Split a purchase** across categories in Add or when editing an entry; every total that groups by category (safe-to-spend, reports, budget remaining, recurring, export, month close, widget, Siri) honors the split
+- **App lock** (Settings › App lock): optional Face ID/Touch ID/Optic ID with the device passcode as fallback, off by default; hides contents in the app switcher and locks again after a short grace period
 - Money tools (Today › Money tools):
-  - **Steady paycheck**: turns job-based income into one monthly paycheck from an income buffer (suggested from the last 12 months of Net), with buffer runway and a month-by-month projection from booked work
-  - **Taxes**: quarterly estimated taxes from the business ledger (2026 federal brackets and standard deduction, self-employment tax, optional simplified QBI, flat state rate, prior-year safe harbor), the share of each job's Gross to set aside, the due-date schedule, payments, and a tax reserve
+  - **Steady paycheck**: turns job-based income into one monthly paycheck from an income buffer (suggested from the last 12 months of Net), with buffer runway and a month-by-month projection of the money in the buffer today
+  - **Taxes**: quarterly estimated taxes from the business ledger (2026 and 2027 federal brackets and standard deductions, self-employment tax, optional simplified QBI, flat state rate, prior-year safe harbor), the share of each job's Gross to set aside, the due-date schedule, payments, and a tax reserve
   - **Assign Net**: every Net transfer gets a job — bills due before the next expected job first, then taxes, funds, the rest of the plan, and everyday money; extra goes to a chosen fund; each assignment can be undone. At the start of a month, last month's unspent flexible money can roll into a fund
   - **Debt payoff**: a fixed monthly debt payment (all minimums plus an extra amount); you choose which debt goes first (smallest balance, highest rate, highest interest cost, fastest freed-up cash flow, or your own order), and each paid-off debt's payment rolls into the next. Shows the debt-free date, interest, and savings versus minimums only
   - **Net worth**: what you own (entered or from connected accounts) minus what you owe, with a monthly trend
@@ -37,9 +47,26 @@ Margin answers one useful daily question: **What can I safely spend today and st
 ### Native planning and reporting
 
 - Tap **Safe to Spend** on Today to see how the number changed since yesterday. A comparison without a saved observation is labeled as an estimate.
-- In **Plan › Forecast › Test a late payment**, choose a job, enter cash available for bills, and compare a two- or four-week delay with on-time payment.
+- In **Plan › Forecast › What if a payment is late?**, choose a job, enter cash available for bills, and compare a two- or four-week delay with on-time payment. This is a what-if, so unlike everything else it uses booked pay.
 - In **Reports › Month-end close**, reconcile both ledgers to their statements, match the month’s entries, and save or export a dated accountant copy. Revised closes preserve earlier copies.
 - In **Reports › Quote a job**, select similar paid jobs, record their actual hours, and estimate a quote from job costs, target take-home per hour, and a chosen reserve percentage.
+
+### How received money is counted
+
+- Net counts from the day it reaches the personal account. A future-dated entry counts from its date.
+- Each month's Net pays for that month's plan first; what's beyond the plan carries into the next. Net from the last five days of a month can help cover that month while it lasts; from the 1st, whatever of it wasn't spent or promised is for the new one.
+- Money already spent, assigned, moved to a fund or set aside for tax doesn't carry, so a dollar that has gone never counts again (`NetCarry` in `ios/Margin/Logic/NetAllocation.swift`).
+- A purchase from a sinking fund, or a tax payment, comes out of what was saved for it. Anything past that came out of Net, so it counts as gone.
+- A fund's balance, once typed in this version, is taken as knowing about purchases recorded up to then; later ones come off it, and what the balance came down by is what the fund paid, the oldest first (Net paid the rest). A refund is in it as far as it's higher than those purchases would have left it (`FundBalance`). A balance never typed is taken as never lowered for a purchase.
+- A tax payment bigger than the reserve takes the rest from Net. One in the tax planner and one on the tax line are taken for the same payment when they're the same size within a week.
+- A sinking fund can pay for what its balance says it holds, or what the plan has put in it, whichever is more, but never both added together, since a balance kept up by hand already includes the plan's amount.
+- A refund is matched to the purchase it undoes: same category, on or before its day, by title and amount where possible, else the latest big enough (of two equal charges in one month, one of those: a double charge). See `matchingRefunds` in `Ledger.swift`. One from an earlier month comes back as money to assign, or into the fund that paid, as far as this money paid for it. It never makes this month's everyday budget bigger or cancels out this month's own bill.
+- Raising a fund's or goal's balance by hand asks whether the money came from Net recorded here. If so it's recorded like any other assignment, so it can't also be left to assign. What the fund held already without showing it (the plan's amount from earlier months, or a refund) isn't taken from this month's Net.
+- Carried money and funds together are capped at what the account and the funds could really hold, followed day by day. Two simulators replay made-up histories with known cash to check it. Measured over six seeds of five kinds of life, all with far more refunds than normal, two histories in 150,000 came out high, by $25 at most. A fourth simulation adds typed balances, rollovers, tax payments and plan edits: what's left to spend was more than the money there once in 360,000 histories (by $55), and the total behind it (money, funds and reserve) was high in up to 4 in 1,000 of the hardest ones. The other direction is more common: in a third simulation with a few refunds a year, about 6% of people with a typed fund saw it hold over $50 less than it did, until they typed the balance again. What they can't see is a balance raised by hand that nobody said came from Net: that is taken as money saved before. (One typed when nothing was left to assign isn't asked about.)
+- Assigning Net to a fund moves no money by itself: if it was then spent on something else, the fund can't pay with it.
+- Net saved beyond the plan (extra sent to a fund or goal) isn't available to the plan any more.
+- Safe to Spend is held to what received money covers after the rest of the plan. Whatever went past the plan (a bill higher than its line, next month's bill paid now) is gone from it too, in the forecast and coverage as well. The app says which it is: pay still to come, or money that went past the plan. What last month's plan left unspent, a paycheck from the income buffer, and Net assigned to everyday spending all count as here (the last only up to what's left once everything paid or assigned elsewhere is out). Last month's leftover isn't counted on top of a paycheck it was part of. A paycheck is taken at its word, since the buffer may hold money from before the app: if it was really made of what the plan had for a fund or taxes, and that is spent as well, today's amount can be too high (about 6 in 10,000 made-up histories with heavy fund and tax spending, by up to about $400). With no Net ever recorded, it goes by the plan alone.
+- The tax planner still projects the year's profit from its pace so far, since that is an estimate of what will be owed, not money to spend.
 
 ## Interactive HTML prototype
 Open `web/index.html` directly, or run:
@@ -84,24 +111,32 @@ The app now uses capabilities that need a paid Apple Developer team. In Xcode, s
 | iCloud › CloudKit | `iCloud.com.mattbrown.margin` | Backup and sync |
 | App Groups (app and widget) | `group.com.mattbrown.margin` | Sharing today's numbers with the widget |
 | Sign in with Apple | — | Signing in to the bank service and Ask Stabilis |
-| Background Modes › Remote notifications | — | CloudKit sync pushes |
+| Push Notifications (`aps-environment`) and Background Modes › Remote notifications | — | CloudKit sync pushes |
 
-Before a TestFlight or App Store build, open the CloudKit Console and **deploy the schema from Development to Production**; otherwise production sync fails silently. New record types (FinanceSettings, Debt, Asset, NetWorthSnapshot, NetAllocation, EstimatedTaxPayment, MerchantRule, ClosedMonth) and new fields (FinanceSettings reminders and `taxSetAsideSince`, Transaction `externalName` and `workHours`) need this deploy too. Run the app once in Development after any model change so the schema is up to date.
+Before a TestFlight or App Store build, open the CloudKit Console and **deploy the schema from Development to Production**; otherwise production sync fails silently. New record types (FinanceSettings, Debt, Asset, NetWorthSnapshot, NetAllocation, EstimatedTaxPayment, MerchantRule, ClosedMonth, `MileageTrip`, `LineChange`) and new fields need this deploy too. Run the app once in Development after any model change so the schema is up to date.
 
-If you change the bundle prefix, update `ios/Margin/Margin.entitlements`, `ios/MarginWidget/MarginWidget.entitlements`, and `WidgetSnapshot.appGroup`. Without iCloud the app quietly keeps data on the device; sync can also be turned off in Settings.
+The ten-features update (this PR) is additive only — no existing field was renamed, removed, retyped, or made unique, so upgrading never loses or changes existing data. New record types: `MileageTrip` (date, miles, isRoundTrip, purpose, destination, jobID, createdAt) and `LineChange` (id, kind, fromName, toName, removed, changedAt — one per rename/deletion of a budget line or goal). New fields: `Transaction.splitsJSON` (optional); `BudgetCategory.sortOrder`, `.addedByHand`, `.canWait`, `.waitOrder`, `.leanOriginalLimit`, `.leanTrimmedLimit`, `.leanUntilMonthKey` (all defaulted); `SavingsGoal.addedByHand` (defaulted); `FinanceSettings.remindWeekly` (defaulted); `BudgetCategory.fundBalanceDate` and `.fundPaidJSON` (optional); `NetAllocation.byHand` (defaulted); `PauseItem.category`, `.status`, `.decidedAt` (the model itself predates this PR; these three fields are new and optional/defaulted). Deploy these to Production the same way as any other schema change.
+
+If you change the bundle prefix, update `project.yml` (then run `xcodegen generate`), `ios/Margin/Margin.entitlements`, `ios/MarginWidget/MarginWidget.entitlements`, `WidgetSnapshot.appGroup`, and `APPLE_BUNDLE_ID` in `render.yaml` (otherwise the bank service refuses every sign-in). Without iCloud the app quietly keeps data on the device; sync can also be turned off in Settings.
 
 New installs start with the starter budget only (no sample transactions), because with iCloud sync sample entries would reach every device.
 
 ## Tests
 
 ```bash
-swift test            # money logic: safe-to-spend, forecast, job profit, Schedule C, affordability, debt payoff, taxes, paycheck, Net assignment, recurring
+swift test            # money logic: safe-to-spend, forecast, job profit, Schedule C, affordability, debt payoff, taxes, paycheck, Net assignment, recurring, splits, mileage, pause, lean plan, weekly check-in, app lock, budget editing
 cd backend && npm test
 ```
 
+`Tests/MarginTests` (in-app unit tests on real SwiftData models, e.g. rename/delete propagation) and `Tests/MarginUITests` (drives the actual forms in a simulator) run inside Xcode — `-only-testing:MarginTests` or `-only-testing:MarginUITests` — since they need the full app target, not `swift test`.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and push to main: `swift test`, the backend's `npm test` and `npm audit`, and an unsigned Xcode build of the app and widget (Release, generic iOS) plus `MarginTests` in a simulator. Nothing in CI signs, deploys, or uses secrets.
+
 ## Deploying the bank service (Render)
 
-`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). Everything else is preset. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
+`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). `ANTHROPIC_API_KEY` turns on Ask Stabilis; without it, it answers that it isn’t set up. `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` let deleting an account revoke its Apple sign-in, which App Review requires: set them before real people sign in, since earlier sign-ins can’t be revoked later. The rest is preset, except what OAuth banks (Bank of America among them) need in Plaid Production: a redirect address registered with Plaid and set as `PLAID_REDIRECT_URI`, plus an associated domain in the app. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
 
 ## Secure bank service
 

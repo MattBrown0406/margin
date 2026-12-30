@@ -6,24 +6,27 @@ struct RecurringChargesSection: View {
     @Environment(\.modelContext) private var context
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var trips: [MileageTrip]
     let transactions: [Transaction]; let categories: [BudgetCategory]; let bookedJobs: [BookedJob]
 
     private var settings: FinanceSettings? { FinanceSettings.pick(settingsList) }
     private var recurring: [RecurringCharge] {
-        RecurringDetector.detect(entries: transactions.map(\.ledgerEntry), now: .now, ignoredKeys: Set(settings?.ignoredRecurringKeys ?? []))
+        RecurringDetector.detect(entries: transactions.ledgerEntries, now: .now, ignoredKeys: Set(settings?.ignoredRecurringKeys ?? []))
     }
 
     var body: some View {
-        let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
+        let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
         let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
-        let posted = transactions.map(\.ledgerEntry).personalSpendingThisMonth(through: .now)
+        let entries = facts.entries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, posted[c.name, default: 0] > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now) > 0.005)
         }
-        let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, now: .now, until: until)
+        let paidEarly = BillPayments.paidEarly(bills, entries: entries, now: .now)
+        let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, now: .now, until: until)
         let active = recurring.filter { !$0.mayHaveStopped }
 
         VStack(alignment: .leading, spacing: 12) {
@@ -36,9 +39,9 @@ struct RecurringChargesSection: View {
                         HStack {
                             Text(item.isOverdue ? "Overdue" : item.date.formatted(.dateTime.month(.abbreviated).day())).font(.caption.bold())
                                 .foregroundStyle(item.isOverdue ? Color.marginCoral : .primary).frame(width: 58, alignment: .leading)
-                            Text(item.name).font(.subheadline); if !item.isBudgetBill { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
+                            Text(item.name).font(.subheadline); if !item.isBudgetBill { Image(systemName: "repeat").accessibilityLabel("repeats").font(.caption2).foregroundStyle(.secondary) }
                             Spacer(); Text(item.amount.money).font(.subheadline.bold())
-                        }
+                        }.accessibilityElement(children: .combine)
                     }
                     Divider()
                     HStack { Text("Total").bold(); Spacer(); Text(upcoming.reduce(0) { $0 + $1.amount }.money).bold() }
@@ -57,7 +60,7 @@ struct RecurringChargesSection: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) { Text(charge.lastAmount.moneyExact).bold(); Text("≈ \(charge.monthlyCost.money)/mo").font(.caption).foregroundStyle(.secondary) }
-                    }
+                    }.accessibilityElement(children: .combine)
                     if let increase = charge.priceIncrease, let previous = charge.previousAmount {
                         Label("Went up \(increase.moneyExact) (was \(previous.moneyExact))", systemImage: "arrow.up.right").font(.caption.bold()).foregroundStyle(Color.marginCoral)
                     }
@@ -65,7 +68,7 @@ struct RecurringChargesSection: View {
                          : charge.nextDate < Calendar.current.startOfDay(for: .now) ? "Expected around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted)); not charged yet"
                          : "Next around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Not recurring") { ignore(charge.id) }.font(.caption.bold()).tint(.marginInk)
+                    Button("Not recurring") { ignore(charge.id) }.font(.caption.bold()).tint(.marginInk).accessibilityLabel("\(charge.name) is not recurring")
                 }.marginCard()
             }
         }

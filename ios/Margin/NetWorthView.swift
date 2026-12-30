@@ -14,6 +14,8 @@ struct NetWorthView: View {
     @State private var adding = false
     /// Set once the bank balances are known (or there are none to know), so a failed load never writes a snapshot.
     @State private var balancesKnown = false
+    /// The load has finished, so balances that aren't known are missing rather than on their way.
+    @State private var loaded = false
 
     private static let assetTypes: Set<String> = ["depository", "investment", "brokerage"]
     private static let debtTypes: Set<String> = ["credit", "loan"]
@@ -24,24 +26,29 @@ struct NetWorthView: View {
         let linked = Set(debts.compactMap(\.linkedAccountID))
         return connectedAccounts.filter { Self.debtTypes.contains($0.type) && !linked.contains($0.id) }
     }
-    private var missingBalances: Bool { (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
+    /// Connected cards and loans that are probably a debt already listed. Not counted, or recorded, until the person says.
+    private var lookalikes: [String: String] {
+        BankLinks.lookalikes(debts: debts.filter { $0.linkedAccountID == nil }.map { ($0.name, $0.balance) }, accounts: connectedDebts.map { ($0.id, $0.name, $0.currentBalance) })
+    }
+    private var missingBalances: Bool { !lookalikes.isEmpty || balanceUnavailable }
+    private var balanceUnavailable: Bool { (loaded && !balancesKnown) || bank.connections.contains { $0.balancesStale == true } || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
     private var assetsTotal: Double { assets.reduce(0) { $0 + $1.value } + connectedAssets.reduce(0) { $0 + ($1.currentBalance ?? 0) } }
-    private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + connectedDebts.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }
+    private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + { let same = lookalikes; return connectedDebts.filter { same[$0.id] == nil }.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }() }
 
     var body: some View {
-        let assetsTotal = assetsTotal, debtsTotal = debtsTotal
+        let assetsTotal = assetsTotal, debtsTotal = debtsTotal, same = lookalikes
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(missingBalances ? "KNOWN NET WORTH" : "NET WORTH").font(.caption.bold()).foregroundStyle(.secondary)
                     Text((assetsTotal - debtsTotal).money).font(.system(size: 40, weight: .bold, design: .rounded)).foregroundStyle(assetsTotal - debtsTotal < 0 ? Color.marginCoral : .primary)
-                    if !missingBalances, let change = monthChange { Text("\(change >= 0 ? "Up" : "Down") \(abs(change).money) since \(previousSnapshot?.monthStart.formatted(.dateTime.month(.wide)) ?? "last month")").font(.subheadline).foregroundStyle(change >= 0 ? Color.green : Color.marginCoral) }
+                    if !missingBalances, let change = monthChange { Text("\(change >= 0 ? "Up" : "Down") \(abs(change).money) since \(previousSnapshot?.month.formatted(.dateTime.month(.wide)) ?? "last month")").font(.subheadline).foregroundStyle(change >= 0 ? Color.green : Color.marginCoral) }
                 }.padding(.vertical, 4)
                 HStack { ReportMetric(label: "OWN", value: assetsTotal); ReportMetric(label: "OWE", value: debtsTotal) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             // Plain values read here, in the body: a Chart reading the stored snapshots inside its own closure isn't
             // tracked by SwiftUI, so an updated snapshot (this month's, after an edit) would leave a stale point.
-            let trend = snapshots.suffix(24).map { (month: $0.monthStart, value: $0.netWorth) }
+            let trend = snapshots.suffix(24).map { (month: $0.month, value: $0.netWorth) }
             if trend.count > 1 {
                 Section("Trend") {
                     Chart(trend, id: \.month) { point in
@@ -66,6 +73,7 @@ struct NetWorthView: View {
                 ForEach(connectedDebts) { account in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack { Label(account.name, systemImage: "building.columns"); Spacer(); Text(account.balanceText).bold() }
+                        if let name = same[account.id] { Text("This looks like your \(name). It isn’t counted until you choose below.").font(.caption).foregroundStyle(Color.marginCoral) }
                         let unlinked = debts.filter { $0.linkedAccountID == nil }
                         if unlinked.isEmpty { Button("Add to my payoff plan") { track(account) }.font(.caption.bold()).disabled(account.currentBalance == nil) }
                         else {
@@ -82,19 +90,23 @@ struct NetWorthView: View {
             if bank.connections.flatMap(\.accounts).contains(where: { $0.currency != "USD" }) {
                 Section { Text("Totals use USD. Accounts in other currencies are shown under Bank accounts.").font(.caption) }
             }
-            if missingBalances { Section { Text("A connected balance is unavailable. This month’s snapshot will update when it returns.").font(.caption) } }
+            if balanceUnavailable { Section { Text(bank.isConfigured ? "A connected bank’s latest balance is unavailable. This month’s snapshot will update when it returns; if the bank needs you to log in again, reconnect it under Bank accounts."
+                                                  : "Your connected bank balances aren’t included. Sign in from Settings to load them; this month’s snapshot will update then.").font(.caption) } }
             if let error = bank.errorMessage { Section { Text(error).font(.caption).foregroundStyle(.secondary) } }
         }
         .numberPadDone().navigationTitle("Net worth")
         .task {
-            balancesKnown = false
+            balancesKnown = false; loaded = false
             let wasConfigured = bank.isConfigured
-            await bank.load()
+            await bank.load(refresh: true)
             // Without a working bank connection, connected balances are unknown: show what's known but don't record it
             // (unless nothing here depends on the bank).
-            let loaded = bank.isConfigured && bank.errorMessage == nil
-            balancesKnown = loaded || (!wasConfigured && debts.allSatisfy { $0.linkedAccountID == nil })
-            if loaded { followBankBalances() }
+            let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil
+            let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
+            if reached { releaseGoneLinks(); followBankBalances() }
+            balancesKnown = reached || ((!wasConfigured || MarginService.lastKnownConnected == false) && !BankLinks.balancesExpected(lastKnownConnected: MarginService.lastKnownConnected, hasImports: hasImports,
+                                                                                      hasLinkedDebt: debts.contains { $0.linkedAccountID != nil }))
+            loaded = true
             recordSnapshot(into: removeDuplicateSnapshots())
         }
         .onChange(of: [assetsTotal, debtsTotal]) { recordSnapshot(into: currentSnapshot) }
@@ -121,6 +133,17 @@ struct NetWorthView: View {
             debt.balance = max(0, balance); changed = true
         }
         if changed { try? context.save() }
+    }
+    /// A reconnected bank's accounts have new ids. A debt whose account is gone keeps its balance and stops following it;
+    /// "It's my …" below links it to the new one (never guessed: two cards can have the same name).
+    private func releaseGoneLinks() {
+        // A connection just made may not have its accounts yet; an incomplete list says nothing about what's gone.
+        guard bank.connections.allSatisfy({ !$0.accounts.isEmpty }) else { return }
+        let live = Set(bank.connections.flatMap(\.accounts).map(\.id))
+        let gone = debts.filter { debt in debt.linkedAccountID.map { !live.contains($0) } ?? false }
+        guard !gone.isEmpty else { return }
+        gone.forEach { $0.linkedAccountID = nil }
+        try? context.save()
     }
     private func link(_ debt: Debt, to account: BankAccountDTO) {
         debt.linkedAccountID = account.id
@@ -172,16 +195,21 @@ private struct AssetEditView: View {
         if Double(trimmed) == 0 { return 0 }
         return Double(moneyInput: trimmed)
     }
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if let asset, asset.modelContext == nil || asset.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         TextField("Name (e.g. Savings, 401(k), Home)", text: $name)
         Picker("Type", selection: $kind) { Text("Cash & savings").tag("cash"); Text("Investments & retirement").tag("investment"); Text("Home or property").tag("property"); Text("Vehicle").tag("vehicle"); Text("Other").tag("other") }
         LabeledContent("Value") { TextField("0", text: $value).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
-    }.numberPadDone().navigationTitle(asset == nil ? "Add asset" : asset!.name)
+    }.numberPadDone().navigationTitle(asset?.name ?? "Add asset")
      .onAppear { if let asset { name = asset.name; kind = asset.kind; value = String(format: "%.2f", asset.value) } }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
             Button("Save") {
+                if let asset, asset.modelContext == nil || asset.isDeleted { dismiss(); return }
                 guard let amount else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespaces)
                 if let asset { asset.name = trimmed; asset.kind = kind; asset.value = amount } else { context.insert(Asset(name: trimmed, kind: kind, value: amount)) }

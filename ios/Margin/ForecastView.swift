@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Booked-but-unpaid jobs and the six-month cash-flow calendar they produce.
+/// How far received money carries the plan over the next six months, with booked-but-unpaid jobs beside it.
 struct ForecastView: View {
     @Environment(\.modelContext) private var context
     let transactions: [Transaction]
@@ -9,25 +9,28 @@ struct ForecastView: View {
     let bookedJobs: [BookedJob]
     @State private var booking = false
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var trips: [MileageTrip]
     @Query private var settingsList: [FinanceSettings]
     @State private var payingJob: BookedJob?
+    @State private var editingJob: BookedJob?
 
     private var openJobs: [BookedJob] { bookedJobs.filter(\.isOpen).sorted { $0.expectedDate < $1.expectedDate } }
-    /// Unpaid bookings older than this no longer count in the forecast.
+    /// Unpaid bookings older than this are no longer listed as on their way.
     private var graceStart: Date { Calendar.current.date(byAdding: .day, value: -CashFlowForecast.overdueGraceDays, to: .now) ?? .distantPast }
-    private var entries: [LedgerEntry] { transactions.map(\.ledgerEntry) }
-    /// Payments already recorded (Add, bank import) that look like a booking's; those bookings stop counting.
+    private var entries: [LedgerEntry] { transactions.ledgerEntries }
+    /// Payments already recorded (Add, bank import) that look like a booking's; those bookings are no longer waiting.
     private var likelyPayments: [UUID: LedgerEntry] {
         CashFlowForecast.likelyPayments(for: openJobs.map(\.info), entries: entries, claimed: Set(bookedJobs.compactMap(\.paidJobID)))
     }
-    private var months: [ForecastMonth] {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), months: 7).forecast
+    private var facts: MoneyFacts {
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList), months: 7)
     }
 
-    /// Paid jobs whose Net transfers so far fall short, with what's still expected — shown so it's never invisible.
+    /// Paid jobs whose Net transfers so far fall short, with what's still to come — shown so it's never invisible.
     private var awaitingTransfers: [(job: BookedJob, remaining: Double)] {
         let expected = Dictionary(BookedJob.expectedIncome(bookedJobs, entries: entries).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        // Only jobs the forecast still counts (within the overdue grace, measured from when the payment arrived), so
+        // Only jobs the forecast still lists (within the overdue grace, measured from when the payment arrived), so
         // the caption below stays true.
         return bookedJobs.filter { $0.status == "paid" }.compactMap { job in expected[job.id].flatMap { $0.expectedDate >= graceStart ? (job, $0.expectedNet) : nil } }
             .sorted { $0.job.expectedDate < $1.job.expectedDate }
@@ -35,32 +38,37 @@ struct ForecastView: View {
 
     var body: some View {
         // Include the following month when a four-week delay crosses the end of the calendar.
-        let horizon = months, likely = likelyPayments, awaiting = awaitingTransfers
+        let facts = facts, horizon = facts.forecast, likely = likelyPayments, awaiting = awaitingTransfers
         let months = Array(horizon.dropLast())
         VStack(alignment: .leading, spacing: 14) {
-            Text("Booked work, projected forward. Net expected from each booked job counts in the month it should pay.").font(.subheadline).foregroundStyle(.secondary)
+            Text("Only Net that has reached your personal account counts. Booked work is listed separately until it pays.").font(.subheadline).foregroundStyle(.secondary)
+            CoverageCard(facts: facts)
+            BookedCard(months: months)
             NavigationLink {
                 let settings = FinanceSettings.pick(settingsList)
                 PaymentDelayView(jobs: months.flatMap(\.jobs).filter { $0.expectedNet > 0 }, followingMonthJobs: horizon.last?.jobs ?? [],
                                  entries: entries, lines: categories.map(\.planLine),
                                  taxLine: settings?.taxLineName ?? "Tax reserve", ignoredMerchants: Set(settings?.ignoredRecurringKeys ?? []))
-            } label: { Label("Test a late payment", systemImage: "calendar.badge.clock") }
-            ForecastHeadline(months: months)
+            } label: { Label("What if a payment is late?", systemImage: "calendar.badge.clock") }
+            NavigationLink { LeanPlanView() } label: { Label("Lean-month plan", systemImage: "scissors") }.accessibilityIdentifier("leanPlan")
             VStack(spacing: 0) { ForEach(months) { ForecastMonthRow(month: $0); if $0.id != months.last?.id { Divider() } } }.marginCard()
 
             if !awaiting.isEmpty {
                 Text("Waiting on transfers").font(.title3.bold())
                 ForEach(awaiting, id: \.job.id) { item in
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack { Text(item.job.title).font(.headline); Spacer(); Text("\(item.remaining.money) Net still expected").font(.subheadline.bold()) }
-                        Text("Counted as coming to your personal account. Done moving money for this job? Tell Stabilis so the forecast stops expecting it.").font(.caption).foregroundStyle(.secondary)
-                        Button("Done transferring") { item.job.status = "settled"; try? context.save() }.buttonStyle(.bordered).tint(.marginInk)
+                        HStack { Text(item.job.title).font(.headline); Spacer(); Text("\(item.remaining.money) Net not transferred yet").font(.subheadline.bold()) }
+                        Text("It counts once it reaches your personal account. Done moving money for this job? Tell Stabilis so it’s no longer listed as on its way.").font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Done transferring") { item.job.status = "settled"; try? context.save() }.buttonStyle(.bordered).tint(.marginInk)
+                            Button("Edit") { editingJob = item.job }.buttonStyle(.bordered).tint(.marginInk).accessibilityLabel("Edit \(item.job.title)")
+                        }
                     }.marginCard()
                 }
             }
             HStack { Text("Booked jobs").font(.title3.bold()); Spacer(); Button { booking = true } label: { Label("Book a job", systemImage: "plus") }.font(.subheadline.bold()).tint(.marginInk) }
             if openJobs.isEmpty {
-                ContentUnavailableView("Nothing booked", systemImage: "calendar.badge.plus", description: Text("Add interventions you’ve booked so Stabilis can show which months are covered."))
+                ContentUnavailableView("Nothing booked", systemImage: "calendar.badge.plus", description: Text("Add interventions you’ve booked to keep them beside your plan until they pay."))
             }
             ForEach(openJobs) { job in
                 let overdue = job.expectedDate < Calendar.current.startOfDay(for: .now)
@@ -70,7 +78,7 @@ struct ForecastView: View {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(job.title).font(.headline)
-                            Text("Expected \(job.expectedDate.formatted(date: .abbreviated, time: .omitted))\(uncounted ? " · overdue, no longer counted in the forecast" : overdue ? " · overdue" : "")")
+                            Text("Expected \(job.expectedDate.formatted(date: .abbreviated, time: .omitted))\(uncounted ? " · overdue, no longer listed as on its way" : overdue ? " · overdue" : "")")
                                 .font(.caption).foregroundStyle(overdue ? Color.marginCoral : .secondary)
                         }
                         Spacer()
@@ -78,27 +86,35 @@ struct ForecastView: View {
                     }
                     if let payment = likely[job.id] {
                         Label(payment.isGross
-                              ? "Looks paid: \(payment.amount.money) Gross on \(payment.date.formatted(date: .abbreviated, time: .omitted)) (“\(payment.title)”). Its Net still counts as expected until you record the transfer."
-                              : "Looks paid: \(payment.amount.money) Net on \(payment.date.formatted(date: .abbreviated, time: .omitted)) (“\(payment.title)”). It no longer counts as expected.", systemImage: "checkmark.circle")
+                              ? "Looks paid: \(payment.amount.money) Gross on \(payment.date.formatted(date: .abbreviated, time: .omitted)) (“\(payment.title)”). Its Net counts once you record the transfer."
+                              : "Looks paid: \(payment.amount.money) Net on \(payment.date.formatted(date: .abbreviated, time: .omitted)) (“\(payment.title)”). It’s no longer listed as on its way.", systemImage: "checkmark.circle")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    HStack {
-                        if let payment = likely[job.id] {
-                            Button("That’s it") { job.status = "paid"; job.paidJobID = payment.jobID; try? context.save() }.buttonStyle(.borderedProminent).tint(.marginInk)
-                            Button("Not this one") { if let id = payment.jobID { job.ignoredPaymentIDs.append(id); try? context.save() } }.buttonStyle(.bordered)
-                        } else {
-                            Button("Mark paid") { payingJob = job }.buttonStyle(.borderedProminent).tint(.marginInk)
-                        }
-                        Spacer()
-                        Menu { Button("Cancel booking", role: .destructive) { job.status = "cancelled"; try? context.save() } } label: { Image(systemName: "ellipsis").padding(8) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack { bookingActions(job, likely: likely[job.id]); Spacer(); bookingMenu(job) }
+                        VStack(alignment: .leading) { bookingActions(job, likely: likely[job.id]); bookingMenu(job) }
                     }
                 }.marginCard()
             }
         }
-        .sheet(isPresented: $booking) { BookJobView(netRate: CashFlowForecast.historicalNetRate(entries: transactions.map(\.ledgerEntry), now: .now)) }
+        .sheet(isPresented: $booking) { BookJobView(netRate: CashFlowForecast.historicalNetRate(entries: transactions.ledgerEntries, now: .now)) }
+        .sheet(item: $editingJob) { BookJobView(netRate: nil, job: $0) }
         .sheet(item: $payingJob) { job in
             MarkJobPaidView(job: job, recordedPayments: recordedPayments(near: job))
         }
+    }
+
+    @ViewBuilder private func bookingActions(_ job: BookedJob, likely: LedgerEntry?) -> some View {
+        if let payment = likely {
+            Button("That’s it") { job.status = "paid"; job.paidJobID = payment.jobID; try? context.save() }.buttonStyle(.borderedProminent).tint(.marginInk)
+            Button("Not this one") { if let id = payment.jobID { job.ignoredPaymentIDs.append(id); try? context.save() } }.buttonStyle(.bordered)
+        } else {
+            Button("Mark paid") { payingJob = job }.buttonStyle(.borderedProminent).tint(.marginInk)
+        }
+        Button("Edit") { editingJob = job }.buttonStyle(.bordered).tint(.marginInk).accessibilityLabel("Edit or reschedule \(job.title)")
+    }
+    private func bookingMenu(_ job: BookedJob) -> some View {
+        Menu { Button("Cancel booking", role: .destructive) { job.status = "cancelled"; try? context.save() } } label: { Image(systemName: "ellipsis").padding(8) }.accessibilityLabel("More for \(job.title)")
     }
 }
 
@@ -119,37 +135,59 @@ extension ForecastView {
     }
 }
 
-private struct ForecastHeadline: View {
+/// How far received money goes. Never a warning: a month that isn't funded yet is normal when pay comes per job.
+struct CoverageCard: View {
+    let facts: MoneyFacts
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: facts.coverage.nextMonth == nil ? "checkmark.seal.fill" : "calendar").font(.title2).foregroundStyle(Color.marginInk)
+            VStack(alignment: .leading, spacing: 4) {
+                if facts.tracksPay {
+                    Text(facts.coverage.headline(now: .now)).font(.headline)
+                    if let detail = facts.coverage.detail(now: .now) { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                    if facts.carry.money > 0.005 { Text("Includes \(facts.carry.money.money) still here from earlier months.").font(.caption).foregroundStyle(.secondary) }
+                    if facts.coverage.nextMonth.map({ Calendar.current.isSameMonth($0, .now) }) == true, facts.unspentLastMonth >= 1 {
+                        Text("Last month’s everyday money looks \(facts.unspentLastMonth.money) unspent. Safe to Spend can use it; it isn’t counted here, in case some spending wasn’t recorded.").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Record a Net transfer to see how far it goes.").font(.headline)
+                    Text("Use Add when money reaches your personal account.").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, alignment: .leading).marginCard().accessibilityElement(children: .combine).accessibilityIdentifier("coverage")
+    }
+}
+
+/// Work that's booked or scheduled, kept apart from money that has arrived.
+struct BookedCard: View {
     let months: [ForecastMonth]
     var body: some View {
-        let short = CashFlowForecast.firstShortfall(months)
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: short == nil ? "checkmark.seal.fill" : "exclamationmark.triangle.fill").font(.title2).foregroundStyle(short == nil ? Color.marginMint : Color.marginCoral)
-            if let short {
-                Text("\(short.monthStart.formatted(.dateTime.month(.wide))) runs \((-short.cumulative).money) short unless more work books for it.").font(.headline)
-            } else if let last = months.last {
-                Text("Booked work covers your plan through \(last.monthStart.formatted(.dateTime.month(.wide).year())).").font(.headline)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading).marginCard()
+        let booked = CashFlowForecast.booked(months)
+        if booked > 0.005 {
+            // Only a month that's covered with everything before it covered too.
+            let through = months.allSatisfy({ $0.planned <= 0 }) ? nil : months.prefix { $0.cumulativeIfPaid >= -0.005 }.last
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline) { Text("Booked, not received yet").font(.subheadline); Spacer(); Text(booked.money).font(.subheadline.bold()) }
+                Text(through.map { "If it all pays on time, your plan would be covered through \($0.monthStart.formatted(.dateTime.month(.wide)))." } ?? "It isn’t counted above.").font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading).marginCard().accessibilityElement(children: .combine).accessibilityIdentifier("booked")
+        }
     }
 }
 
 private struct ForecastMonthRow: View {
     let month: ForecastMonth
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
                 Text(month.monthStart.formatted(.dateTime.month(.wide).year())).font(.subheadline.bold())
-                Text((month.carriedIn > 0.005 ? "\(month.carriedIn.money) from late last month + " : "") + (month.receivedNet > 0 ? "\(month.receivedNet.money) in + " : "") + "\(month.expectedNet.money) expected · plan \(month.planned.money)")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !month.overdueJobs.isEmpty { Text("Includes \(month.overdueJobs.count) overdue job\(month.overdueJobs.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(Color.marginCoral) }
+                Spacer()
+                Text(month.isCovered ? "Covered" : "\(month.stillNeeded.money) to go").font(.subheadline.bold()).foregroundStyle(month.isCovered ? Color.green : .primary)
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(month.isShort ? "Short \((-month.gap).money)" : "Covered +\(month.gap.money)").font(.subheadline.bold()).foregroundStyle(month.isShort ? Color.marginCoral : .green)
-                Text("Running \(month.cumulative.money)").font(.caption2).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 9)
+            Text("Plan \(month.planned.money)" + (month.isCovered || month.covered <= 0.005 ? "" : ", \(month.covered.money) covered")).font(.caption).foregroundStyle(.secondary)
+            if month.expectedNet > 0.005 { Text("Booked, not received yet: \(month.expectedNet.money)").font(.caption).foregroundStyle(.secondary) }
+            if !month.overdueJobs.isEmpty { Text("Includes \(month.overdueJobs.count) overdue job\(month.overdueJobs.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(Color.marginCoral) }
+        }.padding(.vertical, 9).accessibilityElement(children: .combine)
     }
 }
 
@@ -157,15 +195,55 @@ struct BookJobView: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
     /// Share of Gross that has reached the personal account historically; pre-fills the Net estimate.
     let netRate: Double?
+    /// The booking being changed; nil books a new one. Changing one keeps the record itself, so its payment, the
+    /// payments marked "not this one" and its place in the forecast all stay attached.
+    var job: BookedJob? = nil
     @State private var title = ""; @State private var gross = ""; @State private var net = ""; @State private var date = Date()
     /// The last Net estimate Margin filled in; once the person types something else, stop overwriting it.
     @State private var autoNet = ""
     @State private var netEdited = false
 
     private var rate: Double { netRate ?? 0.6 }
-    private var canSave: Bool { !title.trimmingCharacters(in: .whitespaces).isEmpty && Double(moneyInput: gross) != nil && (net.isEmpty || Double(moneyInput: net) != nil) }
+    private var canSave: Bool {
+        !title.trimmingCharacters(in: .whitespaces).isEmpty && Double(moneyInput: gross) != nil && (job == nil ? net.isEmpty || Double(moneyInput: net) != nil : planningNumber(net) != nil)
+    }
 
-    var body: some View { NavigationStack { Form {
+    var body: some View {
+        if let job, job.modelContext == nil || job.isDeleted { Color.clear.onAppear { dismiss() } } else if job != nil { editForm } else { addForm }
+    }
+
+    private var editForm: some View { NavigationStack { Form {
+        Section("Job") {
+            TextField("Intervention or client", text: $title).accessibilityIdentifier("bookingTitle")
+            DatePicker("Expected to pay", selection: $date, displayedComponents: .date)
+        }
+        Section {
+            amountField("Expected Gross", $gross, id: "bookingGross")
+            amountField("Expected Net", $net, id: "bookingNet")
+        } footer: {
+            Text(job?.status == "paid" ? "This job has paid. Net is the total you expect to reach your personal account for it, transfers already made included."
+                 : "Net is what you still expect to reach your personal account. It’s listed as booked, and counts once it arrives.")
+        }
+    }.numberPadDone().navigationTitle("Edit booking").navigationBarTitleDisplayMode(.inline)
+     .onAppear {
+        guard let job, title.isEmpty else { return }
+        title = job.title; gross = String(format: "%.2f", job.expectedGross); net = String(format: "%.2f", job.expectedNet); date = job.expectedDate
+     }
+     .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) { Button("Save") { saveEdit() }.disabled(!canSave) }
+     } } }
+    private func amountField(_ title: String, _ text: Binding<String>, id: String) -> some View {
+        LabeledContent(title) { TextField("0", text: text).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel(title).accessibilityIdentifier(id) }
+    }
+    private func saveEdit() {
+        guard let job, job.modelContext != nil, !job.isDeleted, let grossValue = Double(moneyInput: gross), let netValue = planningNumber(net) else { return }
+        job.title = title.trimmingCharacters(in: .whitespaces); job.expectedGross = grossValue; job.expectedNet = netValue
+        if date != job.expectedDate { job.expectedDate = Calendar.current.entryDate(for: date) }
+        try? context.save(); dismiss()
+    }
+
+    private var addForm: some View { NavigationStack { Form {
         Section("Job") {
             TextField("Intervention or client", text: $title)
             TextField("Expected Gross", text: $gross).keyboardType(.decimalPad)
@@ -198,7 +276,11 @@ struct MarkJobPaidView: View {
 
     private var canSave: Bool { existingJobID != nil || (Double(moneyInput: gross) != nil && (net.isEmpty || Double(moneyInput: net) != nil)) }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if job.modelContext == nil || job.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         if !recordedPayments.isEmpty {
             Section {
                 Picker("Payment", selection: $existingJobID) {
@@ -217,6 +299,7 @@ struct MarkJobPaidView: View {
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
+        guard job.modelContext != nil, !job.isDeleted else { dismiss(); return }
         if let existingJobID {
             job.status = "paid"; job.paidJobID = existingJobID
             try? context.save(); dismiss(); return
