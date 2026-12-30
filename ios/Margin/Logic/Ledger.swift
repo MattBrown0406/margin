@@ -11,11 +11,15 @@ struct LedgerEntry: Equatable {
     var incomeKind: String? = nil
     var jobID: UUID? = nil
     var title: String = ""
+    /// For a refund: when the purchase it undoes was made (`matchingRefunds`), or its own date if none was found.
+    var refundOf: Date? = nil
 
     var isGross: Bool { isIncome && incomeKind == "gross" }
     var isNet: Bool { isIncome && incomeKind == "net" }
     var isPersonalExpense: Bool { !isIncome && ledgerScope == "personal" }
     var isBusinessExpense: Bool { !isIncome && ledgerScope == "business" }
+    /// A refund of something bought before `start`. It isn't this month's spending undone; it's money coming back (`NetCarry`).
+    func undoesPurchase(before start: Date) -> Bool { amount < 0 && !isIncome && (refundOf.map { $0 < start } ?? false) }
 }
 
 /// One budget line as the money logic sees it.
@@ -63,12 +67,51 @@ extension Sequence where Element == LedgerEntry {
         return filter { $0.date < end }
     }
 
+    /// By category, refunds of this month's own purchases taken off.
     func personalSpendingThisMonth(through day: Date, calendar: Calendar = .current) -> [String: Double] {
         let start = calendar.startOfMonth(for: day)
-        return posted(through: day, calendar: calendar).reduce(into: [:]) { totals, entry in
-            if entry.isPersonalExpense && entry.date >= start { totals[entry.category, default: 0] += entry.amount }
+        return Array(self).matchingRefunds(calendar: calendar).posted(through: day, calendar: calendar).reduce(into: [:]) { totals, entry in
+            if entry.isPersonalExpense && entry.date >= start && !entry.undoesPurchase(before: start) { totals[entry.category, default: 0] += entry.amount }
         }
     }
 
     var total: Double { reduce(0) { $0 + $1.amount } }
+}
+
+private struct Refundable { let date: Date; let title: String; let amount: Double; var left: Double }
+
+extension Array where Element == LedgerEntry {
+    /// Works out which purchase each personal refund undoes: one in the same category on or before its day, by title and amount
+    /// if it can, else the latest big enough, else the latest ones together (the refund is then in parts).
+    func matchingRefunds(calendar: Calendar = .current) -> [LedgerEntry] {
+        let refunds = indices.filter { self[$0].isPersonalExpense && self[$0].amount < 0 && self[$0].refundOf == nil }
+        guard !refunds.isEmpty else { return self }
+        func plain(_ title: String) -> String { title.trimmingCharacters(in: .whitespaces).lowercased() }
+        let names = Set(refunds.map { self[$0].category })
+        var purchases = Dictionary(grouping: filter { $0.isPersonalExpense && $0.amount > 0 && names.contains($0.category) }, by: \.category)
+            .mapValues { $0.sorted { $0.date < $1.date }.map { Refundable(date: $0.date, title: plain($0.title), amount: $0.amount, left: $0.amount) } }
+        var parts: [Int: [LedgerEntry]] = [:]
+        for index in refunds.sorted(by: { self[$0].date < self[$1].date }) {
+            let entry = self[index], title = plain(entry.title), end = calendar.endOfDay(for: entry.date)
+            var list = purchases[entry.category] ?? [], amount = -entry.amount, found: [LedgerEntry] = []
+            func take(_ index: Int, _ part: Double) {
+                list[index].left -= part; amount -= part
+                var piece = entry; piece.amount = -part; piece.refundOf = list[index].date; found.append(piece)
+            }
+            let before = list.indices.filter { list[$0].date < end && list[$0].left > 0.005 }, whole = before.filter { list[$0].left >= amount - 0.005 }
+            func exact(_ index: Int) -> Bool { abs(list[index].amount - amount) < 0.005 }
+            /// Paid twice in one month: the likelier one to be returned.
+            func twice(_ index: Int) -> Bool {
+                guard exact(index) else { return false }
+                return before.contains { other in other != index && exact(other) && list[other].title == list[index].title && calendar.isSameMonth(list[other].date, list[index].date) }
+            }
+            let named = whole.filter { list[$0].title == title }
+            let best: Int? = named.last(where: twice) ?? named.last(where: exact) ?? named.last
+            if let best = best ?? whole.last(where: exact) ?? whole.last { take(best, Swift.min(amount, list[best].left)) }
+            else { for index in before.reversed() where amount > 0.005 { take(index, Swift.min(amount, list[index].left)) } }
+            if amount > 0.005 { var rest = entry; rest.amount = -amount; rest.refundOf = entry.date; found.append(rest) }
+            purchases[entry.category] = list; parts[index] = found
+        }
+        return indices.flatMap { parts[$0] ?? [self[$0]] }
+    }
 }

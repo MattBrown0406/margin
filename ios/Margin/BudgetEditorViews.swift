@@ -29,7 +29,8 @@ struct BudgetEditorView: View {
     @Query private var categories: [BudgetCategory]
     @State private var editing: BudgetCategory?
     @State private var adding = false
-    @State private var renamingGroup: String?
+    /// Kept after the alert closes: SwiftUI may close it before running its button.
+    @State private var renamingGroup: String?; @State private var isRenamingGroup = false
     @State private var groupName = ""
     @State private var error: String?
 
@@ -50,7 +51,7 @@ struct BudgetEditorView: View {
                         Menu {
                             Button("Move group up", systemImage: "arrow.up") { reorder(PlanOrder.moving(group: group.name, by: -1, in: places)) }.disabled(index == 0)
                             Button("Move group down", systemImage: "arrow.down") { reorder(PlanOrder.moving(group: group.name, by: 1, in: places)) }.disabled(index == groups.count - 1)
-                            Button("Rename group", systemImage: "pencil") { groupName = group.name; renamingGroup = group.name }
+                            Button("Rename group", systemImage: "pencil") { groupName = group.name; renamingGroup = group.name; isRenamingGroup = true }
                         } label: { Image(systemName: "ellipsis.circle").padding(.vertical, 4) }.textCase(nil).accessibilityLabel("\(group.name) group options")
                     }
                 }
@@ -60,7 +61,7 @@ struct BudgetEditorView: View {
         .navigationTitle("Edit budget").toolbar { EditButton() }
         .sheet(item: $editing) { LineEditView(line: $0) }
         .sheet(isPresented: $adding) { LineEditView(line: nil) }
-        .alert("Rename group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
+        .alert("Rename group", isPresented: $isRenamingGroup) {
             TextField("Group name", text: $groupName)
             Button("Rename") { renameGroup() }.disabled(BudgetNames.clean(groupName).isEmpty || BudgetNames.clean(groupName).count > BudgetNames.maxLength)
             Button("Cancel", role: .cancel) {}

@@ -222,7 +222,7 @@ struct RolloverCard: View {
         guard !prev.isEmpty else { return 0 }
         let flexibleNames = Set(categories.filter(\.isFlexible).map(\.name))
         let personalSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
-        let flexibleSpend = max(0, prev.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) }.total)      // a refund doesn't make the budget bigger
+        let flexibleSpend = max(0, transactions.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.current.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.current.startOfMonth(for: previousMonth)) }.total)
         let net = prev.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount }
         let flexibleLeft = categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
         let spokenFor: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
@@ -306,7 +306,7 @@ struct AssignNetView: View {
         // Bills for this month already paid last month don't need any of this month's Net.
         for (name, amount) in facts.carry.paidAhead { assigned[name, default: 0] += amount }
         let entries = facts.entries
-        var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
+        var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) && !$0.undoesPurchase(before: monthStart) }
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)
         for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, planned: category.monthlyLimit, in: .now, entries: entries, now: .now) } }
         let targets = NetAllocator.targets(lines: categories.map(\.planLine), taxLineName: settings?.taxLineName ?? "Tax reserve", assigned: assigned, spent: spent)

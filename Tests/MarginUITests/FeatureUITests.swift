@@ -145,6 +145,18 @@ final class FeatureUITests: XCTestCase {
         reach(text(containing: "Taxes uses this line")); XCTAssertFalse(app.buttons["deleteLine"].exists)
     }
 
+    func testRenameABudgetGroup() {
+        launch()
+        tab("Plan"); reach(app.buttons["editBudget"]).tap()
+        let more = app.buttons.matching(NSPredicate(format: "label ENDSWITH ' group options'")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5)); reach(more).tap()
+        let rename = app.buttons["Rename group"]; XCTAssertTrue(rename.waitForExistence(timeout: 5)); rename.tap()
+        let field = app.alerts.textFields.firstMatch; XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40) + "Day to day"); app.alerts.buttons["Rename"].tap()
+        let renamed = app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] 'Day to day'")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 5)); shot("group-renamed")
+    }
+
     func testAddEditAndDeleteAGoal() {
         launch()
         reach(app.buttons["goals"]).tap()

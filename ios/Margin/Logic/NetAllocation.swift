@@ -127,6 +127,8 @@ enum NetCarry {
         /// (Anything more was paid some other way.) That's what a refund can give back.
         var over: [String: Double] = [:]
         var paidOver = 0.0
+        /// How much of the bills' and everyday lines' spending within the plan this money paid for, less what was refunded.
+        var paidWithin = 0.0
         var paidAheadTotal: Double { paidAhead.values.reduce(0, +) }
     }
 
@@ -158,6 +160,7 @@ enum NetCarry {
     static func carry(nets: [(date: Date, amount: Double)], entries: [LedgerEntry], lines: [PlanLine], assigned: [NetAssigned], taxLineName: String,
                       setAside: [String: Double] = [:], balances: [String: Double] = [:], balancesAt: [String: Date] = [:], fundPaid: [String: [String: Double]] = [:], moved: [NetAssigned] = [], taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = [],
                       now: Date, calendar: Calendar = .current) -> Carry {
+        let entries = entries.matchingRefunds(calendar: calendar)
         let thisMonth = calendar.startOfMonth(for: now), today = calendar.endOfDay(for: now), first = nets.map(\.date).min() ?? now
         guard let yearAgo = calendar.date(byAdding: .month, value: -12, to: thisMonth) else { return Carry() }
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
@@ -210,16 +213,19 @@ enum NetCarry {
         // The money itself, as an upper limit: what's in the account, and what's in the pots. Purchases it couldn't cover were paid some
         // other way. A balance kept up by hand may include plan amounts that left the account (`byHandLeft`).
         var account = 0.0, inPots = carry.held.values.reduce(0, +), byHandLeft = carry.counted
-        /// Refunds in `mine` of earlier months' purchases: how much of each line's spending over the plan they undo, and what that
-        /// puts back in this money.
-        /// (What a balance typed since already went up by is back in the fund instead.)
-        func refund(_ mine: [LedgerEntry], _ key: String) -> (undone: [String: Double], back: Double) {
-            guard mine.contains(where: { $0.amount < 0 }), !carry.over.isEmpty else { return ([:], 0) }
-            let undone = Dictionary(mine.map { (line($0.category), $0.amount) }, uniquingKeysWith: +).reduce(into: [String: Double]()) { undone, spent in
-                let amount = min(-spent.value + min(0, fundPaid[spent.key]?[key] ?? 0), carry.over[spent.key] ?? 0)
-                if amount > 0.005 { undone[spent.key] = amount }
+        /// What refunds of earlier months' purchases put back: in this money, and in the pots that paid. Money only as far as this money paid
+        /// for them.
+        /// - Returns: also how much of each line's spending over the plan they undo.
+        func refund(_ returned: [LedgerEntry], _ key: String) -> (undone: [String: Double], within: Double, back: Double, toPots: [String: Double]) {
+            var undone: [String: Double] = [:], within = 0.0, toPots: [String: Double] = [:]
+            for (name, amount) in Dictionary(returned.map { (line($0.category), -$0.amount) }, uniquingKeysWith: +) {
+                // What a typed balance already went up by is back in the fund.
+                let over = min(max(0, amount + min(0, fundPaid[name]?[key] ?? 0)), carry.over[name] ?? 0)
+                undone[name] = over
+                if potNames.contains(name) { toPots[name] = amount - over } else { within += amount - over }
             }
-            return (undone, min(carry.paidOver, undone.values.reduce(0, +)))
+            within = min(within, carry.paidWithin)
+            return (undone, within, min(carry.paidOver, undone.values.reduce(0, +)) + within, toPots)
         }
 
         var index = purchases.startIndex
@@ -234,31 +240,27 @@ enum NetCarry {
             while index < purchases.endIndex, purchases[index].date < month { index += 1 }
             var after = index
             while after < purchases.endIndex, purchases[after].date < next { after += 1 }
-            let mine = Array(purchases[index..<after]); index = after
+            let all = Array(purchases[index..<after]), mine = all.filter { !$0.undoesPurchase(before: month) }; index = after
             let key = calendar.monthKey(for: month), received = nets.filter { $0.date >= month && $0.date < next }
-            let (undone, back) = refund(mine, key)
+            let returned = refund(all.filter { $0.undoesPurchase(before: month) }, key)
+            for (name, amount) in returned.toPots { carry.held[name, default: 0] += amount; if balancesAt[name] == nil { carry.unmoved[name, default: 0] += amount } }
             let lateNets = received.filter { $0.date >= lateStart }, late = lateNets.reduce(0) { $0 + $1.amount }
-            let before = carry.money + back + received.filter { $0.date < lateStart }.reduce(0) { $0 + $1.amount }
+            let before = carry.money + returned.back + received.filter { $0.date < lateStart }.reduce(0) { $0 + $1.amount }
             let assignments = assignedByMonth[key] ?? [], allGiven = assignments.reduce(0) { $0 + $1.amount }
             let taxFromGross = min(max(0, taxLine), setAside[key] ?? 0)
             let spokenFor = Affordability.spokenFor(entries: mine, lines: lines, assigned: assignments.map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName, taxFromGross: taxFromGross,
                                                     held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: next.addingTimeInterval(-1), calendar: calendar)
             // What really went out or was promised. Paying for something it was assigned to counts once, and a repair or a tax
             // payment comes out of its pot (what was in it, and what this month's Net put in) before anything else.
-            var pot = Dictionary(pots.map { line in let put = given(assignments, to: line); return (line.name, (carry.held[line.name] ?? 0) + put.planned + put.extra - (undone[line.name] ?? 0)) }, uniquingKeysWith: { a, _ in a })
+            var pot = Dictionary(pots.map { line in let put = given(assignments, to: line); return (line.name, (carry.held[line.name] ?? 0) + put.planned + put.extra) }, uniquingKeysWith: { a, _ in a })
             var past: [String: Double] = [:]
-            var spending = mine.compactMap { entry -> LedgerEntry? in
+            let spending = mine.compactMap { entry -> LedgerEntry? in
                 guard let there = pot[entry.category] else { return entry }
                 // A refund first undoes what the pot couldn't pay for.
                 let fromNet = entry.amount >= 0 ? max(0, entry.amount - max(0, there)) : max(entry.amount, -(past[entry.category] ?? 0))
                 past[entry.category, default: 0] += fromNet; pot[entry.category] = there - (entry.amount - fromNet)
                 guard abs(fromNet) > 0.005 else { return nil }
                 var rest = entry; rest.amount = fromNet; return rest
-            }
-            // Refunds already in `before` don't pay for this month's spending as well.
-            for (name, amount) in undone where !potNames.contains(name) {
-                guard var entry = mine.last(where: { line($0.category) == name && $0.amount < 0 }) else { continue }
-                entry.amount = amount; spending.append(entry)
             }
             let spent = Dictionary(spending.map { (line($0.category), $0.amount) }, uniquingKeysWith: +)
             let promised = Dictionary(assignments.filter { !saves.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
@@ -313,13 +315,13 @@ enum NetCarry {
                 let put = given(assignments, to: line), new = shared.new[line.name] ?? 0
                 counted[line.name, default: 0] -= shared.known[line.name] ?? 0
                 let bought = mine.filter { $0.category == line.name }, refunds = balancesAt[line.name] == nil ? -bought.filter { $0.amount < 0 }.total : 0   // or in the typed balance
-                let after = max(0, (carry.held[line.name] ?? 0) + put.planned + new + put.extra - bought.total - (undone[line.name] ?? 0))
+                let after = max(0, (carry.held[line.name] ?? 0) + put.planned + new + put.extra - bought.total)
                 unmoved[line.name] = min(after, (unmoved[line.name] ?? 0) + refunds + new); held[line.name] = after
             }
             var unspent = max(0, min(stayed, everyday))
             // Follow the account through the month, then never count more than is there.
             var took: [String: Double] = [:]       // by purchases from pots that were empty
-            for (_, amount, pot) in (received.map { ($0.date, $0.amount, String?.none) } + mine.map { ($0.date, -$0.amount, potNames.contains($0.category) ? $0.category : nil) }).sorted(by: { ($0.0, $1.1) < ($1.0, $0.1) }) {
+            for (_, amount, pot) in (received.map { ($0.date, $0.amount, String?.none) } + all.map { ($0.date, -$0.amount, potNames.contains($0.category) ? $0.category : nil) }).sorted(by: { ($0.0, $1.1) < ($1.0, $0.1) }) {
                 let fromPot = pot != nil ? min(max(0, inPots), max(0, -amount)) : 0
                 inPots -= fromPot; if let pot, amount < 0 { took[pot, default: 0] += -amount - fromPot }
                 account = max(0, account + amount + fromPot)
@@ -346,9 +348,10 @@ enum NetCarry {
             paidOver = min(overTotal, paidOver + max(0, counting - left - unspent - held.values.reduce(0, +)))
             for line in pots { let more = elsewhere(line, nextKey); held[line.name, default: 0] += more; inPots += more }
             var over = carry.over.merging(spokenFor.over, uniquingKeysWith: +)
-            for (name, amount) in undone { over[name, default: 0] -= amount }
+            for (name, amount) in returned.undone { over[name, default: 0] -= amount }
             carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead, held: held, counted: counted, unmoved: unmoved,
-                          over: over.filter { $0.value > 0.005 }, paidOver: max(0, carry.paidOver - back) + paidOver)
+                          over: over.filter { $0.value > 0.005 }, paidOver: max(0, carry.paidOver - returned.back + returned.within) + paidOver,
+                          paidWithin: max(0, carry.paidWithin - returned.within) + min(before + late, spent.reduce(0) { potNames.contains($1.key) ? $0 : $0 + max(0, $1.value - (spokenFor.over[$1.key] ?? 0)) }))
             month = next
         }
         // A balance typed since is what the fund holds, whatever the months above made of it.
@@ -374,7 +377,9 @@ enum NetCarry {
             carry.held[pot.name] = holds + more + (carry.unmoved[pot.name] ?? 0)
         }
         // Refunds so far this month of earlier purchases are here.
-        carry.money = ((carry.money + refund(purchases.filter { $0.date >= thisMonth }, calendar.monthKey(for: thisMonth)).back) * 100).rounded() / 100
+let returned = refund(purchases.filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) }, calendar.monthKey(for: thisMonth))
+        carry.money = ((carry.money + returned.back) * 100).rounded() / 100
+        for (name, amount) in returned.toPots { carry.held[name, default: 0] += amount }
         return carry
     }
 

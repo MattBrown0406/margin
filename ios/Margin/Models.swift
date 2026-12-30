@@ -218,7 +218,7 @@ extension Array where Element == Transaction {
 
 extension Array where Element == Transaction {
     /// For everything that adds up by category: a split purchase is one entry per category.
-    var ledgerEntries: [LedgerEntry] { flatMap(\.splitEntries) }
+    var ledgerEntries: [LedgerEntry] { flatMap(\.splitEntries).matchingRefunds() }
 }
 
 extension Array where Element == BudgetCategory {

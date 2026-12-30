@@ -207,16 +207,37 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         func after(_ category: String, _ refund: Double = 14_000, pay: LedgerEntry = pay, now: Date = now) -> Facts {
             Facts([pay, spend(14_000, category, d(2026, 10, 20)), spend(-refund, category, d(2026, 11, 10))], now: now)
         }
-        // (The part of it that was in October's plan stays there, like anything else a finished month's plan paid for.)
-        for category in ["Gone", "Food", "Mortgage", "Car fund"] { #expect(after(category).carry.money == 8000) }
+        // The part that was in October's plan comes back too: it wasn't spent after all. A fund's part goes back to the fund.
+        for (category, money) in [("Gone", 8000.0), ("Food", 10_000), ("Mortgage", 11_000), ("Car fund", 8000)] { #expect(after(category).carry.money == money) }
         #expect(after("Car fund").carry.held["Car fund"] == 1000)          // not $14,000 it never held
         // The same day it arrives, and only then; the everyday budget doesn't grow by it.
-        #expect(after("Food", now: d(2026, 11, 9)).carry.money == 2000 && after("Food", now: d(2026, 11, 10)).carry.money == 14_000)
+        #expect(after("Food", now: d(2026, 11, 9)).carry.money == 2000 && after("Food", now: d(2026, 11, 10)).carry.money == 16_000)
         #expect(after("Food", now: d(2026, 11, 10)).safe.flexibleLeft == 2000)
         // Never more than this money paid: $4,000 past the plan, the $1,000 the plan would have put in the two funds, and $2,000 of everyday
         // money. The rest came from somewhere else.
         #expect(after("Gone", pay: net(10_000, d(2026, 10, 5))).carry.money == 1000 && after("Gone", pay: net(10_000, d(2026, 10, 5)), now: d(2026, 11, 10)).carry.money == 7000)
         #expect(after("Gone", 3000, now: d(2026, 11, 10)).carry.money == 3000)
+    }
+
+    @Test func aRefundIsMatchedToItsPurchase() {
+        func entry(_ amount: Double, _ title: String, _ date: Date, _ category: String = "Food") -> LedgerEntry { var it = spend(amount, category, date); it.title = title; return it }
+        func undoes(_ refund: LedgerEntry, _ purchases: [LedgerEntry]) -> [LedgerEntry] { ([refund] + purchases).matchingRefunds(calendar: utc).filter { $0.amount < 0 } }
+        let coat = entry(200, "Macy’s", d(2026, 10, 9)), milk = entry(260, "Safeway", d(2026, 11, 3)), shoes = entry(80, "Macy’s", d(2026, 11, 4)), back = entry(-200, "MACY’S ", d(2026, 11, 8))
+        #expect(undoes(back, [milk, shoes, coat]).map(\.refundOf) == [coat.date])                    // same shop, same amount
+        #expect(undoes(entry(-50, "Macy’s", d(2026, 11, 8)), [milk, shoes, coat]).map(\.refundOf) == [shoes.date])      // part of the latest there
+        #expect(undoes(entry(-50, "", d(2026, 11, 8)), [coat, milk]).map(\.refundOf) == [milk.date])
+        #expect(undoes(back, [entry(200, "Macy’s", d(2026, 11, 9))]).map(\.refundOf) == [back.date])  // bought afterwards: not that one
+        #expect(undoes(back, [entry(200, "Macy’s", d(2026, 10, 9), "Fun")]).map(\.refundOf) == [back.date])              // another category
+        // Bigger than any one purchase: the latest ones together, and what's over stands alone.
+        let split = undoes(entry(-400, "Macy’s", d(2026, 11, 8)), [coat, milk, shoes])
+        #expect(split.map(\.amount) == [-80, -260, -60] && split.map(\.refundOf) == [shoes.date, milk.date, coat.date])
+        #expect(undoes(entry(-600, "", d(2026, 11, 8)), [coat, milk]).map(\.amount) == [-260, -200, -140])
+        // Rent paid twice in November: the refund is one of those, though December's has been paid since.
+        let rent = [d(2026, 11, 5), d(2026, 11, 20), d(2026, 12, 3)].map { entry(1000, "Rent", $0, "Mortgage") }
+        #expect(undoes(entry(-1000, "Rent", d(2026, 12, 10), "Mortgage"), rent).map(\.refundOf) == [d(2026, 11, 20)])
+        // One purchase can't be refunded twice.
+        let twice = [coat, back, entry(-200, "Macy’s", d(2026, 11, 12))].matchingRefunds(calendar: utc)
+        #expect(twice.map(\.refundOf) == [nil, coat.date, d(2026, 11, 12)] && twice.matchingRefunds(calendar: utc) == twice)
     }
 
     @Test func aRefundGivesBackWhatTheFundsLostToThePurchase() {

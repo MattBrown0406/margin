@@ -43,7 +43,8 @@ enum Affordability {
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
                           held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
-        let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) }
+        let month = calendar.startOfMonth(for: now), entries = entries.matchingRefunds(calendar: calendar)
+        let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) && !$0.undoesPurchase(before: month) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
         var flexible = 0.0, over: [String: Double] = [:], prepaid: [String: Double] = [:]

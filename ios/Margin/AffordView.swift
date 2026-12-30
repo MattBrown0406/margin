@@ -126,7 +126,7 @@ struct AffordView: View {
 
     private func context(verdict: AffordabilityVerdict, description: String, amount: Double) -> AskContext {
         let calendar = Calendar.current, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
-        let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) }
+        let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) && !$0.undoesPurchase(before: calendar.startOfMonth(for: now)) }
         let goal = goals.main(lineChanges.history(.goal))
         let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return AskContext(

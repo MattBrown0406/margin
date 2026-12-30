@@ -43,7 +43,8 @@ struct SafeToSpend: Equatable {
         let limit = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
         let tomorrow = calendar.endOfDay(for: now)
         // Reserve known future purchases, but a future refund cannot fund anything today.
-        let spending = entries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && calendar.isSameMonth($0.date, now)
+        let month = calendar.startOfMonth(for: now)
+        let spending = entries.matchingRefunds(calendar: calendar).filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && calendar.isSameMonth($0.date, now) && !$0.undoesPurchase(before: month)
             && ($0.amount > 0 || $0.date < tomorrow) }
         let today = spending.filter { calendar.isDate($0.date, inSameDayAs: now) }.total
         return make(limit: limit, spentBeforeToday: spending.total - today, spentToday: today, funding: funding, now: now, calendar: calendar)
@@ -98,7 +99,8 @@ struct WidgetSnapshot: Codable, Equatable {
         // From the entries, not limit − flexibleLeft: flexibleLeft stops at 0, which would understate an overspend.
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name))
         let tomorrow = calendar.endOfDay(for: now)
-        let spending = entries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && calendar.isSameMonth($0.date, now) }
+        let month = calendar.startOfMonth(for: now)
+        let spending = entries.matchingRefunds(calendar: calendar).filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && calendar.isSameMonth($0.date, now) && !$0.undoesPurchase(before: month) }
         spentBeforeToday = spending.filter { $0.amount > 0 || $0.date < tomorrow }.total - safe.spentToday
         scheduled = Dictionary(grouping: spending.filter { $0.date >= tomorrow }) { calendar.component(.day, from: $0.date) }
             .map { key, rows in ScheduledSpend(day: key, purchases: rows.filter { $0.amount > 0 }.total, refunds: rows.filter { $0.amount < 0 }.total) }

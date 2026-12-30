@@ -90,7 +90,11 @@ enum BillPayments {
     }
     private static func total(_ category: String, from: Date, to: Date, _ entries: [LedgerEntry], _ now: Date, _ calendar: Calendar) -> Double {
         let end = min(to, calendar.endOfDay(for: now))
-        return entries.filter { $0.isPersonalExpense && $0.category == category && $0.date >= from && $0.date < end }.total
+        // A refund undoes the payment it's for, whichever month that was in.
+        return entries.matchingRefunds(calendar: calendar).filter { entry in
+            let date = entry.amount < 0 ? entry.refundOf ?? entry.date : entry.date
+            return entry.isPersonalExpense && entry.category == category && date >= from && date < end && entry.date < calendar.endOfDay(for: now)
+        }.total
     }
 }
 
