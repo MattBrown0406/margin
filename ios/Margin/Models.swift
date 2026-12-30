@@ -26,6 +26,9 @@ import SwiftData
     var incomeKind: String?
     /// Links a job's Gross receipt, its personal transfers, and the business expenses spent on it.
     var jobID: UUID?
+    /// What part of the amount belongs to other categories (`PurchaseSplit`); nil when it's all in `category`.
+    /// (`splitCategory` and `splitAmount` above were never used and stay only because removing a synced field isn't safe.)
+    var splitsJSON: String?
 
     init(title: String, amount: Double, date: Date = .now, category: String, isIncome: Bool = false,
          isEssential: Bool = true, ledgerScope: String = "personal", incomeKind: String? = nil,
@@ -53,6 +56,17 @@ import SwiftData
     var fundTargetDate: Date?
     /// Records that existed before this field get `distantPast`, so they win de-duplication.
     var createdAt: Date = Date.distantPast
+    /// Place in the plan (`PlanOrder`); 0 on every line until the person first changes the order.
+    var sortOrder: Int = 0
+    /// Added by the person (or the debt planner) rather than by the starter budget.
+    var addedByHand: Bool = false
+    /// Can be trimmed in a lean month, in this order.
+    var canWait: Bool = false
+    var waitOrder: Int = 0
+    /// While trimmed for a lean stretch: the amount before, the amount it was trimmed to, and the last month of it ("2027-02").
+    var leanOriginalLimit: Double?
+    var leanTrimmedLimit: Double?
+    var leanUntilMonthKey: String = ""
 
     init(name: String, icon: String, monthlyLimit: Double, colorHex: String, isFlexible: Bool = true,
          groupName: String = "Everyday", dueDay: Int? = nil, isFund: Bool = false,
@@ -86,6 +100,7 @@ import SwiftData
     var targetDate: Date = Date.now
     var icon: String = "sparkles"
     var createdAt: Date = Date.distantPast
+    var addedByHand: Bool = false
 
     init(name: String, target: Double, saved: Double = 0, targetDate: Date, icon: String = "sparkles") {
         self.id = UUID(); self.name = name; self.target = target; self.saved = saved
@@ -98,10 +113,63 @@ import SwiftData
     var title: String = ""
     var amount: Double = 0
     var addedAt: Date = Date.now
+    /// The category it would be bought under, if one was chosen.
+    var category: String?
+    /// A `PausePolicy.Status`.
+    var status: String = "waiting"
+    var decidedAt: Date?
 
-    init(title: String, amount: Double) {
-        self.id = UUID(); self.title = title; self.amount = amount; self.addedAt = .now
+    init(title: String, amount: Double, category: String? = nil) {
+        self.id = UUID(); self.title = title; self.amount = amount; self.addedAt = .now; self.category = category
     }
+}
+
+/// A drive for work, for the standard mileage deduction. Never a transaction: no money moves.
+@Model final class MileageTrip {
+    var id: UUID = UUID()
+    var date: Date = Date.now
+    /// The whole distance, there and back when `isRoundTrip`.
+    var miles: Double = 0
+    var isRoundTrip: Bool = false
+    var purpose: String = ""
+    var destination: String = ""
+    /// A paid job's id or, until it pays, a booking's own id.
+    var jobID: UUID?
+    var createdAt: Date = Date.distantPast
+
+    init(date: Date, miles: Double, isRoundTrip: Bool, purpose: String, destination: String, jobID: UUID?) {
+        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.miles = miles; self.isRoundTrip = isRoundTrip
+        self.purpose = purpose; self.destination = destination; self.jobID = jobID; self.createdAt = .now
+    }
+}
+
+extension Array where Element == MileageTrip {
+    /// For the money logic, with trips logged for a booking moved to its job once it has paid.
+    func entries(bookings: [BookedJob]) -> [MileageEntry] {
+        MileageLog.resolve(map { MileageEntry(id: $0.id, date: $0.date, miles: $0.miles, purpose: $0.purpose, jobID: $0.jobID) },
+                           paidJobs: Dictionary(bookings.compactMap { b in b.paidJobID.map { (b.id, $0) } }, uniquingKeysWith: { a, _ in a }))
+    }
+}
+
+/// A budget line or goal that was renamed or deleted (see `LineChangeInfo`). One record per change, so changes made on two
+/// devices never overwrite each other.
+@Model final class LineChange {
+    var id: UUID = UUID()
+    /// `line` or `goal`.
+    var kind: String = "line"
+    var fromName: String = ""
+    var toName: String?
+    var removed: Bool = false
+    var changedAt: Date = Date.distantPast
+
+    init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
+        self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
+    }
+    var info: LineChangeInfo { LineChangeInfo(kind: LineChangeInfo.Kind(rawValue: kind) ?? .line, from: fromName, to: toName, removed: removed, at: changedAt) }
+}
+
+extension Array where Element == LineChange {
+    func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }
 }
 
 /// An intervention that's booked but hasn't paid yet. It feeds the cash-flow forecast until it is
@@ -144,7 +212,41 @@ extension Array where Element == Transaction {
     }
 }
 
+extension Array where Element == Transaction {
+    /// For everything that adds up by category: a split purchase is one entry per category.
+    var ledgerEntries: [LedgerEntry] { flatMap(\.splitEntries) }
+}
+
+extension Array where Element == BudgetCategory {
+    /// In the person's own order (alphabetical until they change it).
+    var inPlanOrder: [BudgetCategory] {
+        let byID = Dictionary(map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return PlanOrder.sorted(map(\.place)).compactMap { byID[$0.id] }
+    }
+}
+
+extension BudgetCategory {
+    var place: LinePlace { LinePlace(id: id, name: name, group: groupName, order: sortOrder) }
+}
+
+extension Array where Element == SavingsGoal {
+    var oldestFirst: [SavingsGoal] { sorted { ($0.createdAt, $0.name, $0.id.uuidString) < ($1.createdAt, $1.name, $1.id.uuidString) } }
+    /// The Peace Number, under whatever name it has now; otherwise the oldest goal.
+    func main(_ history: LineHistory) -> SavingsGoal? {
+        let name = history.current(StarterBudget.goalName, renamesOnly: true)
+        return first { goal in name.map { goal.name.caseInsensitiveCompare($0) == .orderedSame } ?? false }
+            ?? oldestFirst.first { $0.name.localizedCaseInsensitiveContains("peace") } ?? oldestFirst.first
+    }
+}
+
 extension Transaction {
+    /// The purchase by category, its own category first; one part when it isn't split.
+    var splitParts: [SplitPart] { PurchaseSplit.parts(amount: amount, category: category, stored: splitsJSON, scope: ledgerScope) }
+    var splitEntries: [LedgerEntry] { ledgerEntry.split(splitsJSON) }
+    var isSplit: Bool { !isIncome && splitsJSON != nil && splitParts.count > 1 }
+
+    /// The entry as a whole, its full amount in its own category: for balances, statements and jobs. Anything that adds
+    /// up by category uses `ledgerEntries` instead.
     var ledgerEntry: LedgerEntry {
         LedgerEntry(date: date, amount: amount, category: category, isIncome: isIncome, ledgerScope: ledgerScope, incomeKind: incomeKind, jobID: jobID, title: title)
     }
@@ -169,8 +271,13 @@ extension Transaction {
 /// with iCloud sync, sample entries would land in the real ledger on every device.
 enum StarterBudget {
     static let seededKey = "margin.seeded"
+    static let goalName = "Peace Number"
+    static let lineNames: Set<String> = ["Giving", "Peace Number", "Car repairs", "Mortgage", "Utilities", "Groceries", "Dining out", "Fuel", "Car insurance", "Personal", "Fun money", "Health", "Tax reserve"]
 
     static func insert(into context: ModelContext) {
+        // Changes without any lines mean the person's own budget is still syncing: leave out what they renamed or deleted.
+        let changes = (try? context.fetch(FetchDescriptor<LineChange>())) ?? []
+        let lines = changes.history(), goals = changes.history(.goal)
         let targetDate = Calendar.current.date(byAdding: .month, value: 8, to: .now)
         let seedCategories = [
             BudgetCategory(name: "Giving", icon: "heart", monthlyLimit: 300, colorHex: "72BFA0", isFlexible: false, groupName: "Giving"),
@@ -187,9 +294,12 @@ enum StarterBudget {
             BudgetCategory(name: "Health", icon: "cross.case.fill", monthlyLimit: 450, colorHex: "6D597A", isFlexible: false, groupName: "Personal & Life"),
             BudgetCategory(name: "Tax reserve", icon: "percent", monthlyLimit: 850, colorHex: "6D597A", isFlexible: false, groupName: "Taxes", dueDay: 25)
         ]
-        seedCategories.forEach(context.insert)
+        let wanted = seedCategories.filter { lines.change(of: $0.name) == nil }
+        (wanted.isEmpty ? seedCategories : wanted).forEach(context.insert)
         // Same target date as the Peace Number fund above: the goal and the fund are one pot of money.
-        context.insert(SavingsGoal(name: "Peace Number", target: 25000, saved: 0, targetDate: targetDate ?? .now, icon: "shield.fill"))
+        if goals.change(of: goalName) == nil {
+            context.insert(SavingsGoal(name: goalName, target: 25000, saved: 0, targetDate: targetDate ?? .now, icon: "shield.fill"))
+        }
         UserDefaults.standard.set(true, forKey: seededKey)
         try? context.save()
     }
@@ -236,6 +346,7 @@ enum StarterBudget {
     var remindBills: Bool = false
     var remindNet: Bool = false
     var remindTaxes: Bool = false
+    var remindWeekly: Bool = false
     /// Job payments dated before this aren't offered a tax set-aside on Today (they predate the feature, and their tax
     /// may already be in the reserve); the job card in Plan › Income still offers one.
     var taxSetAsideSince: Date?
@@ -275,6 +386,7 @@ enum StarterBudget {
         lastRolloverMonthKey = max(lastRolloverMonthKey, other.lastRolloverMonthKey)
         ignoredRecurringKeys = Array(Set(ignoredRecurringKeys + other.ignoredRecurringKeys)).sorted()
         remindBills = remindBills || other.remindBills; remindNet = remindNet || other.remindNet; remindTaxes = remindTaxes || other.remindTaxes
+        remindWeekly = remindWeekly || other.remindWeekly
         if let theirs = other.taxSetAsideSince { taxSetAsideSince = min(taxSetAsideSince ?? theirs, theirs) }
     }
 

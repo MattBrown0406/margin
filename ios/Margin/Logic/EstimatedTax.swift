@@ -192,18 +192,18 @@ enum EstimatedTax {
     }
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
-    static func setAsideRate(entries: [LedgerEntry], profile: TaxProfile, year: Int, now: Date, calendar: Calendar = .current) -> Double {
-        let report = ScheduleC.report(entries: entries.posted(through: now, calendar: calendar), year: year, calendar: calendar)
+    static func setAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, year: Int, now: Date, calendar: Calendar = .current) -> Double {
+        let report = ScheduleC.report(entries: entries.posted(through: now, calendar: calendar), trips: trips.driven(through: now, calendar: calendar), year: year, calendar: calendar)
         // For a past year, project as of its end.
         let asOf = calendar.component(.year, from: now) > year ? (calendar.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? now) : now
         return plan(report: report, profile: profile, paidFederal: 0, paidState: 0, reserve: 0, now: asOf, calendar: calendar).setAsideRate
     }
 
     /// The rate expected of jobs still to pay: this year's or, until this year's first job pays, last year's.
-    static func forecastSetAsideRate(entries: [LedgerEntry], profile: TaxProfile, now: Date, calendar: Calendar = .current) -> Double {
+    static func forecastSetAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, now: Date, calendar: Calendar = .current) -> Double {
         let year = calendar.component(.year, from: now)
         let paidThisYear = entries.posted(through: now, calendar: calendar).contains { $0.isGross && calendar.component(.year, from: $0.date) == year }
-        return setAsideRate(entries: entries, profile: profile, year: paidThisYear ? year : year - 1, now: now, calendar: calendar)
+        return setAsideRate(entries: entries, trips: trips, profile: profile, year: paidThisYear ? year : year - 1, now: now, calendar: calendar)
     }
 
     static func plan(report: ScheduleCReport, profile: TaxProfile, paidFederal: Double, paidState: Double, reserve: Double,

@@ -39,6 +39,15 @@ struct ReminderPlan: Equatable {
     var date: Date
     var title: String
     var body: String
+    /// The screen a tap opens (`ReminderPlan.Screen`), if it isn't just the app.
+    var screen: Screen? = nil
+
+    enum Screen: String { case pauses, checkIn }
+
+    /// With the app lock on, names and amounts stay off the lock screen.
+    var withoutDetails: ReminderPlan {
+        var plan = self; plan.title = "Stabilis reminder"; plan.body = "Open Stabilis to see it."; return plan
+    }
 }
 
 enum ReminderSchedule {
@@ -97,6 +106,19 @@ enum ReminderSchedule {
             }
         }
         return plans.sorted { $0.date < $1.date }
+    }
+
+    /// One reminder per paused purchase whose 24 hours aren't up yet, at the moment they are.
+    static func pauses(_ items: [(id: UUID, title: String, amount: Double, addedAt: Date)], now: Date) -> [ReminderPlan] {
+        items.filter { !PausePolicy.isReady($0.addedAt, now: now) }.sorted { $0.addedAt < $1.addedAt }.map { item in
+            ReminderPlan(id: "pause|\(item.id.uuidString)", date: PausePolicy.readyAt(item.addedAt), title: "Still want \(item.title)?",
+                         body: "The 24 hours are up on \(item.amount.money). Either answer is fine.", screen: .pauses)
+        }
+    }
+    static func weekly(now: Date, calendar: Calendar = .current) -> ReminderPlan? {
+        WeeklyCheckIn.nextReminder(now: now, calendar: calendar).map {
+            ReminderPlan(id: "weekly|\(calendar.dayKey(for: $0))", date: $0, title: "Your week, in a minute", body: "A quick look at last week’s spending, whenever you’re ready.", screen: .checkIn)
+        }
     }
 }
 
