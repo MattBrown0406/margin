@@ -97,7 +97,8 @@ struct TransactionEditView: View {
         guard tx.modelContext != nil, !tx.isDeleted else { dismiss(); return }
         guard let value else { return }
         let originalTitle = tx.title, oldDate = tx.date
-        tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines); tx.date = date
+        tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if date != oldDate { tx.date = Calendar.current.entryDate(for: date) }
         if tx.isIncome {
             tx.amount = value
             // A job's tax set-aside keeps its amount (that money really moved; Undo on the job card changes it) and

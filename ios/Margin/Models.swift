@@ -30,7 +30,7 @@ import SwiftData
     init(title: String, amount: Double, date: Date = .now, category: String, isIncome: Bool = false,
          isEssential: Bool = true, ledgerScope: String = "personal", incomeKind: String? = nil,
          jobID: UUID? = nil) {
-        self.id = UUID(); self.title = title; self.amount = amount; self.date = date
+        self.id = UUID(); self.title = title; self.amount = amount; self.date = Calendar.current.entryDate(for: date)
         self.category = category; self.isIncome = isIncome; self.isEssential = isEssential
         self.splitCategory = nil; self.splitAmount = nil
         self.externalID = nil; self.externalAccountID = nil; self.isPending = false
@@ -122,7 +122,7 @@ import SwiftData
 
     init(title: String, expectedGross: Double, expectedNet: Double, expectedDate: Date) {
         self.id = UUID(); self.title = title; self.expectedGross = expectedGross; self.expectedNet = expectedNet
-        self.expectedDate = expectedDate; self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
+        self.expectedDate = Calendar.current.entryDate(for: expectedDate); self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
     }
 
     var isOpen: Bool { status == "booked" }
@@ -391,7 +391,7 @@ enum TaxReserve {
     var reserveUsed: Double = 0
 
     init(date: Date, amount: Double, taxYear: Int, isState: Bool, reserveUsed: Double) {
-        self.id = UUID(); self.date = date; self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
+        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
     }
 }
 

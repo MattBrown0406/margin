@@ -34,6 +34,14 @@ extension Calendar {
     func monthsBetween(_ from: Date, _ to: Date) -> Int { dateComponents([.month], from: startOfMonth(for: from), to: startOfMonth(for: to)).month ?? 0 }
     /// The first moment of the next day: "today or earlier" for entries stored at a time of day (bank imports are noon).
     func endOfDay(for date: Date) -> Date { dateInterval(of: .day, for: date)?.end ?? date }
+    /// How a day the person picked is stored: around noon, so it's still that day (and month, and tax year) once the
+    /// phone is in a time zone up to about 11 hours away. A dinner logged at 10 PM would otherwise move to the next day
+    /// after a flight east. The time it was logged is squeezed into half an hour either side of noon, which keeps a day's order.
+    func entryDate(for date: Date) -> Date {
+        let start = startOfDay(for: date)
+        guard let noon = self.date(bySettingHour: 12, minute: 0, second: 0, of: start) else { return date }
+        return noon.addingTimeInterval(date.timeIntervalSince(noon) / 24)
+    }
     /// "2026-10": a month that reads the same in every time zone (a stored "midnight on the 1st" moves to the
     /// previous month for someone further west).
     func monthKey(for date: Date) -> String {

@@ -268,3 +268,22 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(NetCarry.leftover(flexibleLeft: 900, received: 0, carriedIn: 5000, assigned: 0, spent: 0, saved: 0, carriedOut: 0, rolled: 0) == 0)
     }
 }
+
+@Suite struct AuditTravelTests {
+    @Test func anEveningEntryKeepsItsDayInEveryTimeZone() {
+        let la = zone("America/Los_Angeles")
+        let dinner = la.entryDate(for: d(2026, 12, 31, 22, in: la))
+        for id in ["America/Los_Angeles", "America/New_York", "Europe/London", "Pacific/Honolulu"] {
+            #expect(zone(id).dayKey(for: dinner) == "2026-12-31")
+        }
+        #expect(la.entryDate(for: d(2026, 12, 31, 12, in: la)) == d(2026, 12, 31, 12, in: la))     // bank imports, already at noon
+        // Entries made the same day keep their order.
+        let times = [0, 9, 12, 23].map { la.entryDate(for: d(2026, 12, 31, $0, in: la)) }
+        #expect(times == times.sorted() && Set(times).count == 4)
+        // The clock change doesn't move the day either.
+        #expect(la.dayKey(for: la.entryDate(for: d(2027, 3, 14, 23, in: la))) == "2027-03-14")
+        // The year a job's Gross belongs to.
+        let job = LedgerEntry(date: dinner, amount: 9000, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: UUID())
+        #expect(ScheduleC.report(entries: [job], year: 2026, calendar: zone("America/New_York")).grossReceipts == 9000)
+    }
+}
