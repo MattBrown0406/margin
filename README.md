@@ -17,7 +17,7 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Sinking funds with balances, targets, and monthly-needed guidance
 - Bill due dates and an upcoming-bills view
 - Monthly reports with business retained cash, personal margin, and ledger/category filters
-- Real `.xlsx` export with Summary, Income & Jobs, Expenses, Budget, and Category Totals worksheets
+- Real `.xlsx` export with Summary, Income & Jobs, Expenses, Budget, Category Totals, Job Profit, Mileage, and Schedule C worksheets
 - Savings goals with progress tracking
 - Optional read-only Plaid account linking for Bank of America and other supported institutions
 - Connected balances, pending/posted handling, a review-before-import inbox, deduplication, and disconnect controls
@@ -32,7 +32,7 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - **Edit or reschedule a booking** (Plan › Forecast › Edit): change a booking's title, date, Gross and Net in place, keeping its payment link
 - **Lean-month plan** (Plan › Forecast › Lean-month plan): mark lines that can wait; see what to trim, and by how much, to cover the first month that received money doesn't, in your own order — a suggestion only, applied and reversed by hand
 - **Automatic bank sync**: checks connected banks when the app opens or returns to the foreground (throttled) and in the background, with a review badge on Today; nothing imports without a manual decision
-- **Weekly check-in** (Today › Money tools › Week in review): a kind summary of the week's personal spending using the "This was necessary" answers, with an optional Monday reminder
+- **Weekly check-in** (Today › Money tools › Week in review): a kind summary of the week's personal spending using the "This was necessary" answers, with an optional reminder on the first day of the week (Sunday in the US)
 - **Mileage log** (Reports › Mileage): log drives for work and get the IRS standard mileage deduction by trip date, feeding job profit, the Schedule C car-and-truck line, and estimated taxes; flags business expenses that may double-count the standard rate
 - **Split a purchase** across categories in Add or when editing an entry; every total that groups by category (safe-to-spend, reports, budget remaining, recurring, export, month close, widget, Siri) honors the split
 - **App lock** (Settings › App lock): optional Face ID/Touch ID/Optic ID with the device passcode as fallback, off by default; hides contents in the app switcher and locks again after a short grace period
@@ -60,7 +60,7 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - A fund's balance, once typed in this version, is taken as knowing about purchases recorded up to then; later ones come off it, and what the balance came down by is what the fund paid (Net paid the rest). A balance never typed is taken as never lowered for a purchase.
 - A tax payment bigger than the reserve takes the rest from Net.
 - A sinking fund can pay for what its balance says it holds, or what the plan has put in it, whichever is more, but never both added together, since a balance kept up by hand already includes the plan's amount.
-- A refund is matched to the purchase it undoes: same category, on or before its day, by title and amount where possible (`matchingRefunds` in `Ledger.swift`). One from an earlier month comes back as money to assign, or into the fund that paid, as far as this money paid for it. It never makes this month's everyday budget bigger or cancels out this month's own bill.
+- A refund is matched to the purchase it undoes: same category, on or before its day, by title and amount where possible, else the latest big enough (of two equal charges in one month, one of those: a double charge). See `matchingRefunds` in `Ledger.swift`. One from an earlier month comes back as money to assign, or into the fund that paid, as far as this money paid for it. It never makes this month's everyday budget bigger or cancels out this month's own bill.
 - Raising a fund's or goal's balance by hand asks whether the money came from Net recorded here. If so it's recorded like any other assignment, so it can't also be left to assign.
 - Carried money and funds together are capped at what the account and the funds could really hold, followed day by day. Two simulators replay made-up histories with known cash to check it. A known gap, measured over six seeds with far more refunds than normal life has: 15 histories in 30,000 came out high when fund balances were also typed (the worst by $2,500, the worst for any other seed $615), and 2 in 120,000 otherwise (by $173 at most). The other direction is more common: in a third simulation with a few refunds a year, about 6% of people with a typed fund saw it hold over $50 less than it did, until they typed the balance again. What they can't see is a balance raised by hand that nobody said came from Net: that is taken as money saved before.
 - Net saved beyond the plan (extra sent to a fund or goal) isn't available to the plan any more.

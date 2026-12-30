@@ -344,13 +344,13 @@ enum NetCarry {
                 unmoved[line.name, default: 0] -= gone; held[line.name, default: 0] -= gone; excess -= gone
             }
             let fewer = min(excess, unspent); unspent -= fewer; left = max(0, left - (excess - fewer))
-            // That came from earlier months' money, and spending over the plan is what took it.
-            paidOver = min(overTotal, paidOver + max(0, counting - left - unspent - held.values.reduce(0, +)))
+            // That was taken by spending over the plan: this month's, or an earlier month's that only shows now (Net had been assigned).
+            let trimmed = max(0, counting - left - unspent - held.values.reduce(0, +))
             for line in pots { let more = elsewhere(line, nextKey); held[line.name, default: 0] += more; inPots += more }
             var over = carry.over.merging(spokenFor.over, uniquingKeysWith: +)
             for (name, amount) in returned.undone { over[name, default: 0] -= amount }
             carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead, held: held, counted: counted, unmoved: unmoved,
-                          over: over.filter { $0.value > 0.005 }, paidOver: max(0, carry.paidOver - returned.back + returned.within) + paidOver,
+                          over: over.filter { $0.value > 0.005 }, paidOver: min(over.values.reduce(0) { $0 + max(0, $1) }, max(0, carry.paidOver - returned.back + returned.within) + paidOver + trimmed),
                           paidWithin: max(0, carry.paidWithin - returned.within) + min(before + late, spent.reduce(0) { potNames.contains($1.key) ? $0 : $0 + max(0, $1.value - (spokenFor.over[$1.key] ?? 0)) }))
             month = next
         }
