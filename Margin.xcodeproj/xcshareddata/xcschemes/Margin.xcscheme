@@ -40,6 +40,28 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "DFF6C86C9C6656628497103B"
+               BuildableName = "MarginTests.xctest"
+               BlueprintName = "MarginTests"
+               ReferencedContainer = "container:Margin.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "2D7E43C7D12BB39F4D6C45B9"
+               BuildableName = "MarginUITests.xctest"
+               BlueprintName = "MarginUITests"
+               ReferencedContainer = "container:Margin.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>
