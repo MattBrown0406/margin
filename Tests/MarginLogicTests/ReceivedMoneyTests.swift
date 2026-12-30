@@ -512,12 +512,12 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
     }
 
     @Test func theVerdictQuotesOnlyMoneyThatIsHere() {
-        // $900 of $2,000 flexible is here, 10 days left.
+        // $900 of $2,000 flexible is here, 10 days left. $3,000 is $1,000 past the budget, and $1,100 of it hasn't arrived.
         let now = d(2026, 12, 22), facts = Facts([net(4900, d(2026, 12, 2))], now: now)
         let small = facts.afford(500, now, now: now), big = facts.afford(3000, now, now: now)
         #expect(small.level == .tight && small.newDailyAllowance == 40)
         #expect(small.details.first?.contains(400.money) == true)
-        #expect(big.level == .notYet && big.details.first?.contains(2100.money) == true)
+        #expect(big.level == .notYet && big.details.first?.contains(1000.money) == true && big.details[1].contains(1100.money))
     }
 
     @Test func noBudgetIsNotCalledCovered() {

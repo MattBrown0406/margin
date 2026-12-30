@@ -108,9 +108,11 @@ struct PotWorld {
     mutating func typeBalance(_ name: String, _ date: Date, plan: [PlanLine], calendar: Calendar = rc) {
         let old: Double? = balances[name] ?? 0, now = cents(pot[name] ?? 0)
         if let old, now > old + 0.005 {
-            let left = PlanFacts(plan: plan, entries: entries, assigned: assigned, setAside: setAside, balances: balances, balancesAt: balancesAt, fundPaid: fundPaid,
-                                 moved: moved, taxPaid: taxPaid, rolled: rolled, now: date).leftToAssign
-            let amount = cents(min(now - old, left)), key = calendar.monthKey(for: date)
+            let facts = PlanFacts(plan: plan, entries: entries, assigned: assigned, setAside: setAside, balances: balances, balancesAt: balancesAt, fundPaid: fundPaid,
+                                 moved: moved, taxPaid: taxPaid, rolled: rolled, now: date)
+            let key = calendar.monthKey(for: date), mine = assigned.filter { $0.month == key && $0.target == name }.reduce(0) { $0 + $1.amount }
+            let unshown = FundBalance.unshown(old, held: facts.carry.held[name] ?? 0, given: mine, entries: entries.filter { $0.isPersonalExpense && $0.category == name }, now: date, calendar: calendar)
+            let amount = cents(max(0, min(now - old - unshown, facts.leftToAssign)))
             let given = assigned.filter { $0.month == key && $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == name }.reduce(0) { $0 + $1.amount }
             let planned = cents(min(amount, max(0, (plan.first { $0.name == name }?.monthlyLimit ?? 0) - given)))
             if planned > 0.005 { assigned.append(NetAssigned(month: key, target: name, kind: AllocationTarget.Kind.fund.rawValue, amount: planned, date: date)) }
@@ -340,7 +342,7 @@ struct PotLevers {
 
             func note(_ kind: String, _ gap: Double) {
                 if kind == "SAFE" { safe += 1 } else { total += 1 }
-                let isWorst = gap > worst
+                let isWorst = gap > (found.first { $0.kind == kind }?.gap ?? 0)
                 worst = max(worst, gap)
                 guard isWorst else { return }
                 found.removeAll { $0.kind == kind }

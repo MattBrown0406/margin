@@ -140,6 +140,16 @@ import Testing
         #expect(try all(NetAllocation.self).allSatisfy(\.byHand))        // undoing gives the Net back and leaves the balance as typed
     }
 
+    @Test func whatEarlierMonthsPutInAFundIsntTakenFromThisOne() throws {
+        // October's plan put $500 in the car fund; nobody assigned it, so its balance still says $0.
+        income(6000, "net", date(10, 2)); income(6000, "net", day(-10))
+        #expect(NetAssignment.unshown("car fund", in: context, now: now) == 500)
+        #expect(NetAssignment.unshown("Peace", in: context, now: now) == 0)
+        // Assigning November's raises the balance and the fund alike.
+        allocate(500, "Car fund", "fund", day(-1)); try all(BudgetCategory.self).first { $0.name == "Car fund" }!.fundBalance = 500
+        #expect(NetAssignment.unshown("Car fund", in: context, now: now) == 500)
+    }
+
     @Test func aTypedBalanceKnowsWhichPurchasesItReflects() throws {
         income(6000, "net", day(-10))
         let fund = try all(BudgetCategory.self).first { $0.name == "Car fund" }!

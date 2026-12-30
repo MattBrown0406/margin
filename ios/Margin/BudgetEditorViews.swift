@@ -136,11 +136,11 @@ struct LineEditView: View {
         nameProblem == nil && !chosenGroup.isEmpty && chosenGroup.count <= BudgetNames.maxLength && planningNumber(amount) != nil
             && (kind != .fund || (planningNumber(balance.isEmpty ? "0" : balance) != nil && planningNumber(target.isEmpty ? "0" : target) != nil))
     }
-    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
+    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?; @State private var unshown = 0.0
     /// The goal a new fund of this name would be one pot with.
     private var joining: SavingsGoal? { kind == .fund && line?.isFund != true ? goals.first { same($0.name, BudgetNames.clean(name)) } : nil }
-    /// How much more the fund holds than it did.
-    private var raise: Double { kind == .fund ? (planningNumber(balance) ?? 0) - (line?.isFund == true ? line?.fundBalance ?? 0 : joining?.saved ?? 0) : 0 }
+    /// How much more the fund holds than it did, beyond what earlier months' plan or a refund put there (`unshown`).
+    private var raise: Double { kind == .fund ? (planningNumber(balance) ?? 0) - (line?.isFund == true ? (line?.fundBalance ?? 0) + unshown : joining?.saved ?? 0) : 0 }
     /// Until the person says: more in a fund they already had was most likely just moved there; what a new one holds was there before.
     private var cameFromNet: Bool { movedFromNet ?? (line?.isFund == true) }
     /// Entries already saved under the name being typed (from a line deleted earlier).
@@ -213,6 +213,7 @@ struct LineEditView: View {
     private func load() {
         guard !loaded else { return }
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
+        if let line, line.isFund { unshown = NetAssignment.unshown(line.name, in: context) }
         guard let line else { group = groupNames.first ?? Self.newGroupTag; if groupNames.isEmpty { newGroup = "Everyday" }; return }
         name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
         hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
@@ -350,8 +351,8 @@ struct GoalEditView: View {
     private func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
     /// Blank or "0" means zero; anything else must be a valid amount.
     private func amountOrZero(_ text: String) -> Double? { text.trimmingCharacters(in: .whitespaces).isEmpty ? 0 : planningNumber(text) }
-    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
-    private var raise: Double { (amountOrZero(added) ?? 0) + (amountOrZero(saved) ?? 0) - (goal?.saved ?? joining?.fundBalance ?? 0) }
+    @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?; @State private var unshown = 0.0
+    private var raise: Double { (amountOrZero(added) ?? 0) + (amountOrZero(saved) ?? 0) - (goal?.saved ?? joining?.fundBalance ?? 0) - unshown }
     /// The fund a new goal of this name would share its balance with.
     private var joining: BudgetCategory? { goal == nil ? categories.first { $0.isFund && same($0.name, BudgetNames.clean(name)) } : nil }
     private var cameFromNet: Bool { movedFromNet ?? (goal != nil) }
@@ -405,6 +406,7 @@ struct GoalEditView: View {
         guard !loaded else { return }
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         guard let goal else { return }
+        unshown = NetAssignment.unshown(goal.name, in: context)
         name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target)
     }
     private func save() {

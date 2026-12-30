@@ -239,6 +239,43 @@ import Testing
         #expect(PlanFacts(plan: plan, entries: entries, assigned: given, taxPaid: [(date: rD(2026, 12, 5), amount: 600, fromReserve: 600)], now: rD(2026, 12, 10)).safe.flexibleHere <= 0.005)
     }
 
+    /// Jo has $100 of her food budget left, and $400 of December's plan is still waiting for pay. A $150 coat is $50 too much, not $150, and
+    /// she's told about the pay as well.
+    @Test func affordMeasuresAgainstTheBudgetLeftAndSaysWhatsWaiting() {
+        let plan = [PlanLine(name: "Rent", monthlyLimit: 1000, isFlexible: false, dueDay: 1), PlanLine(name: "Food", monthlyLimit: 600, isFlexible: true)]
+        let entries = [rN(1600, rD(2026, 11, 2)), rS(1000, "Rent", rD(2026, 11, 1)), rS(600, "Food", rD(2026, 11, 10)),
+                       rN(1200, rD(2026, 12, 2)), rS(1000, "Rent", rD(2026, 12, 1)), rS(500, "Food", rD(2026, 12, 10))]
+        let f = PlanFacts(plan: plan, entries: entries, now: rD(2026, 12, 20)), coat = f.afford(150, rD(2026, 12, 20))
+        #expect(f.safe.flexibleLeft == 100 && f.safe.flexibleHere == 0 && f.safe.awaitingPay == 400)
+        #expect(coat.level == .notYet)
+        #expect(coat.details == ["It’s \(50.0.money) more than your flexible budget has left.", "Also, \(400.0.money) of December’s plan is still waiting for pay."])
+    }
+
+    /// Rosa moves $120 a month into a boiler fund at her bank and never assigns it, so the app shows $0 while counting the plan's amount.
+    /// In December she adds $200 more and types what's there, $560: only this month's $320 came from this month's Net.
+    @Test func aTypedBalanceDoesntTakeEarlierMonthsFromThisOne() {
+        let plan = [PlanLine(name: "Rent", monthlyLimit: 900, isFlexible: false, dueDay: 5), PlanLine(name: "Food", monthlyLimit: 700, isFlexible: true),
+                    PlanLine(name: "Boiler fund", monthlyLimit: 120, isFlexible: false, isFund: true)]
+        var entries: [LedgerEntry] = []
+        for m in 10...12 { entries += [rN(1720, rD(2026, m, 2)), rS(900, "Rent", rD(2026, m, 5)), rS(m == 12 ? 300 : 700, "Food", rD(2026, m, 15))] }
+        let now = rD(2026, 12, 21), before = PlanFacts(plan: plan, entries: entries, now: now)
+        #expect(before.carry.held["Boiler fund"] == 240)
+        #expect(FundBalance.unshown(0, held: 240, given: 0, entries: [], now: now, calendar: rc) == 240)
+        let given = [NetAssigned(month: "2026-12", target: "Boiler fund", kind: "fund", amount: 120, date: now), NetAssigned(month: "2026-12", target: "Boiler fund", kind: "extra", amount: 200, date: now)]
+        let after = PlanFacts(plan: plan, entries: entries, assigned: given, balances: ["Boiler fund": 560], balancesAt: ["Boiler fund": rc.startOfDay(for: now)], now: now)
+        #expect(after.totalCash == before.totalCash && after.carry.held["Boiler fund"] == 240 && after.spokenFor.saved == 200)
+    }
+
+    /// Neither a refund the fund got back nor a purchase it paid for this month changes what was moved there.
+    @Test func whatAFundsShownBalanceLeavesOut() {
+        let now = rD(2026, 12, 11), lens = rS(900, "Gear fund", rD(2026, 11, 20)), back = rS(-900, "Gear fund", rD(2026, 12, 9))
+        // $100 was left after the lens, and its refund makes $1,000: typing that moved nothing.
+        #expect(FundBalance.unshown(100, held: 1000, given: 0, entries: [lens, back], now: now, calendar: rc) == 900)
+        // $500 on the 1st, $300 spent and typed as $200, $50 assigned and shown: nothing is missing.
+        #expect(FundBalance.unshown(250, held: 500, given: 50, entries: [rS(300, "Gear fund", rD(2026, 12, 3))], now: now, calendar: rc) == 0)
+        #expect(FundBalance.unshown(700, held: 500, given: 0, entries: [], now: now, calendar: rc) == 0)
+    }
+
     /// Money assigned to a fund, then spent on rent before a tax payment from the reserve later that month: the payment doesn't hide it.
     @Test func aTaxPaymentDoesntHideAssignedMoneyThatWasSpent() {
         let plan = [PlanLine(name: "Rent", monthlyLimit: 1000, isFlexible: false, dueDay: 2), PlanLine(name: "Groceries", monthlyLimit: 500, isFlexible: true),

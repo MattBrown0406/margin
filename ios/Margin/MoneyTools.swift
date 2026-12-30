@@ -213,6 +213,16 @@ enum NetAssignment {
         leftToAssign(entries: BudgetEditor.all(Transaction.self, context).ledgerEntries, categories: BudgetEditor.all(BudgetCategory.self, context), allocations: BudgetEditor.all(NetAllocation.self, context),
                      taxPayments: BudgetEditor.all(EstimatedTaxPayment.self, context), settings: FinanceSettings.pick(BudgetEditor.all(FinanceSettings.self, context)), now: now)
     }
+    /// `FundBalance.unshown` for the fund with this name; 0 when there's none.
+    @MainActor static func unshown(_ name: String, in context: ModelContext, now: Date = .now) -> Double {
+        let categories = BudgetEditor.all(BudgetCategory.self, context), key = Calendar.current.monthKey(for: now)
+        guard let fund = categories.first(where: { $0.isFund && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return 0 }
+        let entries = BudgetEditor.all(Transaction.self, context).ledgerEntries, allocations = BudgetEditor.all(NetAllocation.self, context)
+        let carry = carry(entries: entries, categories: categories, allocations: allocations, taxPayments: BudgetEditor.all(EstimatedTaxPayment.self, context),
+                          settings: FinanceSettings.pick(BudgetEditor.all(FinanceSettings.self, context)), now: now)
+        let given = allocations.filter { $0.monthKey == key && $0.target == fund.name && [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains($0.kind) }.reduce(0) { $0 + $1.amount }
+        return FundBalance.unshown(fund.fundBalance, held: carry.held[fund.name] ?? 0, given: given, entries: entries.filter { $0.isPersonalExpense && $0.category == fund.name }, now: now)
+    }
     static func leftToAssign(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil, now: Date = .now) -> Double {
         max(0, monthNet(entries, now: now) + (known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)).money
             - assignedThisMonth(allocations, now: now).reduce(0) { $0 + $1.amount })

@@ -134,16 +134,18 @@ enum Affordability {
                                             details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + notes,
                                             newDailyAllowance: daily, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
-            let shortfall = amount - here
+            let shortfall = amount - here, over = "It’s \((amount - safe.flexibleLeft).money) more than your flexible budget has left."
+            // What's left of the budget may not all be here yet.
+            let waiting = safe.isHeldBack ? ["Also, \(safe.reason("\(name(now))’s plan"))."] : []
             // Received beyond this month's plan, as far as the later months it already covers don't need it.
             let beyondPlan = target.map { headroom(at: $0, in: forecast) } ?? 0
             if beyondPlan >= shortfall - halfCent {
                 let next = CashFlowForecast.firstUncovered(forecast).map { ["It would otherwise go toward \(name($0.monthStart))’s plan."] } ?? []
                 return AffordabilityVerdict(level: .tight, headline: "Only if you use income beyond this month’s plan.",
-                                            details: ["It’s \(shortfall.money) more than your flexible money left.", "You’ve received \(beyondPlan.money) that this month’s plan doesn’t need."] + next,
+                                            details: [over, "You’ve received \(beyondPlan.money) that this month’s plan doesn’t need."] + next,
                                             newDailyAllowance: 0, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
-            return AffordabilityVerdict(level: .notYet, headline: "Not this month.", details: ["It’s \(shortfall.money) more than your flexible money left."] + ifBooked.note,
+            return AffordabilityVerdict(level: .notYet, headline: "Not this month.", details: [over] + waiting + ifBooked.note,
                                         newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
         }
 

@@ -449,6 +449,15 @@ enum NetCarry {
 
 /// What a fund's balance, typed by hand, says about the purchases and refunds since it was last typed.
 enum FundBalance {
+    /// How much more a fund holds already than its shown balance: what the plan put in it in earlier months, or a refund. A balance typed
+    /// higher by that isn't money moved there this month.
+    /// - Parameters: held: from `NetCarry`, at the start of the month. given: Net assigned to it this month. entries: its purchases and refunds.
+    static func unshown(_ balance: Double, held: Double, given: Double, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+        let month = calendar.startOfMonth(for: now), tomorrow = calendar.endOfDay(for: now)
+        let spent = entries.matchingRefunds(calendar: calendar).filter { $0.date >= month && $0.date < tomorrow && !$0.undoesPurchase(before: month) }.total
+        return max(0, ((held + given - spent - balance) * 100).rounded() / 100)
+    }
+
     /// - Parameters:
     ///   - old: the balance before; nil when the line wasn't a fund yet. entries: the fund's own purchases and refunds.
     ///   - paid: by month key, how much of its purchases the balance came down for so far. asOf: what it reflects: everything before then.
