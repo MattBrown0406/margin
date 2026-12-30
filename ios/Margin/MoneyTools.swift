@@ -57,7 +57,8 @@ struct MoneyFacts {
         plannedFromNetThisMonth = max(0, planned - taxFromGrossThisMonth - carry.paidAheadTotal)
         forecast = CashFlowForecast.months(entries: entries, booked: expected, plannedMonthly: planned, now: now, count: months,
                                            carriedIn: carry.money, paycheck: NetAssignment.paycheck(settings), paidAhead: carry.paidAheadTotal, taxLine: taxLine, setAsideByMonth: byMonth, setAsideRate: rate, spokenFor: spokenFor)
-        coverage = PlanCoverage.compute(months: forecast, lines: lines, taxLineName: taxLineName, paidAhead: carry.paidAhead, now: now)
+        // The same six months on every screen, however many this one asked for.
+        coverage = PlanCoverage.compute(months: Array(forecast.prefix(6)), lines: lines, taxLineName: taxLineName, paidAhead: carry.paidAhead, now: now)
         funding = NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
         tracksPay = funding != nil
         unspentLastMonth = NetAssignment.unspent(carry, allocations: allocations, now: now)
@@ -147,11 +148,11 @@ enum NetAssignment {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
         }
         return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine),
-                       assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount) },
+                       assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
                        balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
                        fundPaid: Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundPaid) }, uniquingKeysWith: { $0.merging($1, uniquingKeysWith: +) }),
-                       moved: allocations.filter { $0.kind == AllocationKinds.rollover }.map { NetAssigned(month: calendar.monthKey(for: $0.date), target: $0.target, kind: $0.kind, amount: $0.amount) },
+                       moved: allocations.filter { $0.kind == AllocationKinds.rollover }.map { NetAssigned(month: calendar.monthKey(for: $0.date), target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxPaid: paid(taxPayments, now: now), now: now)
     }
     static func paid(_ payments: [EstimatedTaxPayment], now: Date = .now) -> [(date: Date, amount: Double, fromReserve: Double)] {

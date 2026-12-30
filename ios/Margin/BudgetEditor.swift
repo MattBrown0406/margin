@@ -189,6 +189,7 @@ extension BudgetCategory {
         let today = Calendar.current.startOfDay(for: now), tomorrow = Calendar.current.endOfDay(for: now)
         let purchases = all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && $0.category == fund.name && $0.date < tomorrow }
         let new = purchases.filter { entry in fund.fundBalanceDate.map { entry.date >= $0 } ?? true }
+        var unexplained = 0.0
         if let old {
             // The fund paid for them as far as its balance came down. (A refund brings back what it paid.) Today's count again: the
             // balance may have been typed between two of them.
@@ -198,11 +199,13 @@ extension BudgetCategory {
                 let part = amount > 0 ? min(max(0, change), amount) : max(min(0, change), amount)
                 paid[month, default: 0] += part; change -= part
             }
+            // Lowered with no purchase recorded for it yet: most likely it's on its way (from the bank, or typed next).
+            if change > 0.005 { unexplained = change; paid[Calendar.current.monthKey(for: now), default: 0] += change }
             fund.fundPaid = paid.mapValues { ($0 * 100).rounded() / 100 }
         }
-        if let old, fund.fundBalance > old, new.total > 0.005 { return }
-        // One recorded today is reflected; one still to be recorded today isn't.
-        fund.fundBalanceDate = purchases.contains { $0.date >= today } ? tomorrow : today
+        if let old, fund.fundBalance > old, min(old, new.total) > 0.005 { return }      // an empty fund paid for none of them
+        // One recorded today is reflected, and so is one the balance came down for; any other still to be recorded today isn't.
+        fund.fundBalanceDate = unexplained > 0 || purchases.contains { $0.date >= today } ? tomorrow : today
     }
     /// Money put in a fund or goal by hand that came out of this month's Net: recorded the way Assign Net does, so it isn't also
     /// counted as here. First what the fund's plan still wants this month, then extra.

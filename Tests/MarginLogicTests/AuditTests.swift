@@ -239,7 +239,13 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         let both = [pay(d(2026, 11, 28)), pay(d(2026, 12, 29))]
         #expect(paid(both, d(2026, 12, 30), d(2026, 12, 30)) == 2650)
         #expect(paid(both, d(2027, 1, 1), d(2026, 12, 30)) == 2650)
-        #expect(paid([pay(d(2026, 12, 29))], d(2026, 12, 30), d(2026, 12, 30)) == 2650)       // the only one: December's, late, or January's
+        // The only one is January's: for December it would be 26 days late. It counts for one of them, never both, so December stays on the list.
+        let only = [pay(d(2026, 12, 29))], bills = [(name: "Mortgage", dueDay: 3, amount: 2650.0, paidThisMonth: false)]
+        #expect(paid(only, d(2026, 12, 30), d(2026, 12, 30)) == 0 && paid(only, d(2027, 1, 1), d(2026, 12, 30)) == 2650)
+        let listed = RecurringDetector.upcoming(recurring: [], bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: only, now: d(2026, 12, 30), calendar: utc), now: d(2026, 12, 30), until: d(2027, 1, 20), calendar: utc)
+        #expect(listed.count == 1 && listed.first?.isOverdue == true)
+        // Part of it in time, and the next one early.
+        #expect(paid([pay(d(2026, 12, 2), 1000), pay(d(2026, 12, 29))], d(2026, 12, 30), d(2026, 12, 30)) == 1000)
         // A small charge in the same category isn't next month's bill.
         let small = [pay(d(2026, 12, 3)), pay(d(2026, 12, 28), 60)]
         #expect(paid(small, d(2027, 1, 1), d(2026, 12, 30)) == 0)

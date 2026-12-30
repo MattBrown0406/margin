@@ -159,6 +159,17 @@ import Testing
         #expect(fund.fundPaid == ["2026-11": 2500]); #expect(try held(date(12, 5)) == 2600)
     }
 
+    @Test func aBalanceLoweredBeforeItsPurchaseArrives() throws {
+        // Brought down in the morning; the bank's record of the repair comes later the same day.
+        income(6000, "net", day(-10))
+        let fund = try all(BudgetCategory.self).first { $0.name == "Car fund" }!
+        fund.fundBalance = 900; BudgetEditor.balanceTyped(fund, was: 0, in: context, now: day(-5))
+        fund.fundBalance = 300; BudgetEditor.balanceTyped(fund, was: 900, in: context, now: now)
+        spend(600, "Car fund", now)
+        #expect(fund.fundPaid == ["2026-11": 600] && fund.fundBalanceDate == calendar.endOfDay(for: now))
+        #expect(try facts(date(12, 5)).carry.held["Car fund"] == 300)
+    }
+
     @Test func aTaxPaymentBiggerThanTheReserveTakesTheRestFromNet() throws {
         income(9000, "net", day(-10)); allocate(500, "Tax reserve", "tax", day(-9))
         let before = try facts(date(12, 3)).carry.money

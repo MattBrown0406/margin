@@ -97,6 +97,8 @@ struct NetAssigned: Equatable {
     var target: String
     var kind: String
     var amount: Double
+    /// When, if known.
+    var date: Date? = nil
 }
 
 /// Received Net that's still here at the start of a month, so it can fund that month. A dollar that was spent, assigned,
@@ -190,10 +192,17 @@ enum NetCarry {
         let potPurchases = Dictionary(grouping: entries.filter { $0.isPersonalExpense && $0.date < today && potNames.contains($0.category) }, by: \.category)
         func outOf(_ pot: PlanLine, _ which: (LedgerEntry) -> Bool) -> Double { (potPurchases[pot.name] ?? []).filter(which).total }
         func reflected(_ entry: LedgerEntry) -> Bool { balancesAt[entry.category].map { entry.date < $0 } ?? false }
+        /// What the fund paid during these months for purchases its balance reflects. (No more than was recorded: a balance also comes down
+        /// for other reasons.)
+        func paidBack(_ pot: PlanLine) -> Double {
+            (fundPaid[pot.name] ?? [:]).filter { $0.key >= firstKey }.reduce(0) { sum, paid in
+                sum + min(paid.value, outOf(pot) { $0.amount > 0 && reflected($0) && calendar.monthKey(for: $0.date) == paid.key })
+            }
+        }
         for pot in pots {
             let recent = given(assigned.filter { $0.month >= firstKey }, to: pot), other = moved.filter { $0.month >= firstKey && $0.target == pot.name }.reduce(0) { $0 + $1.amount }
             let fromGross = isTax(pot.name) ? setAside.filter { $0.key >= firstKey }.values.reduce(0, +) + paidBefore : 0
-            let spentBefore = isTax(pot.name) ? 0 : outOf(pot) { $0.date < month && !reflected($0) } - (fundPaid[pot.name] ?? [:]).filter { $0.key >= firstKey }.values.reduce(0, +)
+            let spentBefore = isTax(pot.name) ? 0 : outOf(pot) { $0.date < month && !reflected($0) } - paidBack(pot)
             let there = max(0, (balances[pot.name] ?? 0) - recent.planned - recent.extra - other - fromGross - spentBefore)
             carry.held[pot.name] = there + elsewhere(pot, firstKey); carry.counted[pot.name] = there
         }
@@ -327,9 +336,19 @@ enum NetCarry {
         for pot in pots where balancesAt[pot.name] != nil && !isTax(pot.name) {
             let key = calendar.monthKey(for: thisMonth), new = given(assignedByMonth[key] ?? [], to: pot), more = elsewhere(pot, key)
             let typed = (balances[pot.name] ?? 0) - new.planned - new.extra - more + outOf(pot) { $0.date >= thisMonth && reflected($0) }
-            let since = outOf(pot) { $0.date < thisMonth && !reflected($0) }, own = (carry.held[pot.name] ?? 0) - more - (carry.unmoved[pot.name] ?? 0)
-            // A refund since then went back to the fund only as far as it didn't go back to Net.
-            let holds = min(max(0, typed - since), max(own, typed - max(0, since), 0))
+            let own = (carry.held[pot.name] ?? 0) - more - (carry.unmoved[pot.name] ?? 0), at = balancesAt[pot.name] ?? thisMonth
+            // Followed from when it was typed: money put in since, and purchases as far as it could pay for them. A refund goes back to
+            // the fund as far as the fund had paid since; anything more may have gone back to Net.
+            let added = (assigned.filter { $0.kind == extra || $0.kind == toFund } + moved).filter { $0.target == pot.name && ($0.date ?? .distantPast) >= at && ($0.date ?? thisMonth) < thisMonth }
+            var most = max(0, typed - added.reduce(0) { $0 + $1.amount }), least = most, paidSince = 0.0
+            let changes = added.map { (date: calendar.startOfDay(for: $0.date ?? at), in: $0.amount, out: 0.0) }
+                + (potPurchases[pot.name] ?? []).filter { $0.date < thisMonth && !reflected($0) }.map { (date: $0.date, in: 0.0, out: $0.amount) }
+            for change in changes.sorted(by: { $0.date < $1.date }) {
+                if change.out < 0 { let back = min(-change.out, paidSince); most -= change.out; least += back; paidSince -= back; continue }
+                let paid = min(change.out, least); paidSince += paid
+                most = max(0, most + change.in - change.out); least = least + change.in - paid
+            }
+            let holds = min(most, max(own, least))
             // More than the months above explain came from the money here.
             var fromHere = max(0, holds - own); let fewer = min(fromHere, carry.unspent)
             carry.unspent -= fewer; fromHere -= fewer; carry.money = max(0, carry.money - fromHere)

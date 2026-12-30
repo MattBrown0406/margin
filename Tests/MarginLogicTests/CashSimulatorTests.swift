@@ -112,7 +112,8 @@ struct Levers {
                     let part = amount > 0 ? min(max(0, change), amount) : max(min(0, change), amount)
                     p.paid[fund, default: [:]][month, default: 0] += part; change -= part
                 }
-                if now > old, new.total > 0.005 { return }
+                if change > 0.005 { p.paid[fund, default: [:]][utc.monthKey(for: date), default: 0] += change }
+                if now > old, min(old, new.total) > 0.005 { return }
                 p.typedAt[fund] = utc.endOfDay(for: date)
             }
             func buy(_ amount: Double, _ category: String, _ date: Date) {
@@ -158,22 +159,22 @@ struct Levers {
                             if amount > 0 {
                                 p.checking -= amount; p.fundCash[f]! += amount
                                 if stale[f] != true { p.shown[f]! += amount }
-                                if habit[f] == 0 || (levers.recordsHandMoves && stale[f] != true) { p.assigned.append(NetAssigned(month: key, target: f, kind: "fund", amount: amount)) }
+                                if habit[f] == 0 || (levers.recordsHandMoves && stale[f] != true) { p.assigned.append(NetAssigned(month: key, target: f, kind: "fund", amount: amount, date: date)) }
                             }
                         }
-                        if levers.extraAssign, p.chance(12) { let e = min(p.checking, p.roll(0...1500)); p.checking -= e; p.assigned.append(NetAssigned(month: key, target: "Peace", kind: "extra", amount: e)) }
-                        if levers.taxReserve, p.chance(20), livedTax > 0 { let t = min(p.checking, p.roll(0...800)); p.checking -= t; p.reserve += t; p.assigned.append(NetAssigned(month: key, target: taxName, kind: "tax", amount: t)) }
-                        if levers.flexAssign, p.chance(12) { p.assigned.append(NetAssigned(month: key, target: NetAllocator.flexibleName, kind: "flexible", amount: p.roll(100...2500))) }
+                        if levers.extraAssign, p.chance(12) { let e = min(p.checking, p.roll(0...1500)); p.checking -= e; p.assigned.append(NetAssigned(month: key, target: "Peace", kind: "extra", amount: e, date: date)) }
+                        if levers.taxReserve, p.chance(20), livedTax > 0 { let t = min(p.checking, p.roll(0...800)); p.checking -= t; p.reserve += t; p.assigned.append(NetAssigned(month: key, target: taxName, kind: "tax", amount: t, date: date)) }
+                        if levers.flexAssign, p.chance(12) { p.assigned.append(NetAssigned(month: key, target: NetAllocator.flexibleName, kind: "flexible", amount: p.roll(100...2500), date: date)) }
                         if levers.handWindfall, p.chance(10) {
                             let f = p.pick(funds), more = min(p.checking, p.roll(500...6000))
                             p.checking -= more; p.fundCash[f]! += more; p.shown[f]! += more
-                            p.assigned.append(NetAssigned(month: key, target: f, kind: "extra", amount: more))
+                            p.assigned.append(NetAssigned(month: key, target: f, kind: "extra", amount: more, date: date))
                         }
                     }
                     if levers.rollovers, day == 2, back < months, !current, p.chance(10) {
                         let f = p.pick(funds), amount = min(p.checking, p.roll(50...900))
                         p.checking -= amount; p.fundCash[f]! += amount; p.shown[f]! += amount
-                        p.moved.append(NetAssigned(month: key, target: f, kind: "rollover", amount: amount))
+                        p.moved.append(NetAssigned(month: key, target: f, kind: "rollover", amount: amount, date: date))
                     }
                     if levers.taxReserve, p.chance(2) {
                         let paid = min(p.reserve, p.roll(100...3000)), amount = paid + Double(p.taxPaid.count) / 100 + 0.5

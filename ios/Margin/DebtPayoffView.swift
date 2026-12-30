@@ -255,7 +255,7 @@ private struct DebtEditView: View {
         if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
         return Double(moneyInput: trimmed)
     }
-    private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: ""); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
+    private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "").replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
     private var canSave: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && amountOrZero(balance) != nil && rate != nil && amountOrZero(minimum) != nil }
 
     /// iCloud can take this record away while the sheet is open; reading it then could crash.

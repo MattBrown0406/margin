@@ -68,15 +68,14 @@ enum BillPayments {
     }
 
     /// Posted so far, net of refunds, toward the bill due in `month`: paid early, or paid that month — except a payment
-    /// late in the month that's early for the next bill, once this one is covered.
+    /// late in the month that's early for the next bill. A payment counts for one bill only.
     static func paid(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
         let start = calendar.startOfMonth(for: month)
         guard let next = calendar.date(byAdding: .month, value: 1, to: start) else { return 0 }
         let all = early(category, dueDay: dueDay, planned: planned, in: month, entries: entries, now: now, calendar: calendar)
             + total(category, from: start, to: next, entries, now, calendar)
         let forNext = early(category, dueDay: dueDay, planned: planned, in: next, entries: entries, now: now, calendar: calendar)
-        let rest = all - forNext
-        return forNext > 0 && rest > 0.005 && rest >= planned / 2 ? rest : all
+        return forNext > 0 ? max(0, all - forNext) : all
     }
 
     /// Bills whose payment for next month has already been made, by name. Bills and reminders both go by this.

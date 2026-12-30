@@ -299,6 +299,26 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         #expect(Facts(pay + [spend(12_000, "Car fund", d(2026, 11, 20))], assigned: assigned, balances: ["Car fund": 2600], balancesAt: ["Car fund": day], fundPaid: ["Car fund": ["2026-11": 12_000]], now: d(2026, 12, 5)).carry.held["Car fund"] == 2600)
     }
 
+    @Test func aFundPaysOnlyWhileItHoldsSomething() {
+        // $700 in the car fund; a $1,200 repair empties it. A $250 expense on December 6 comes from the account, then $400 is put back on the 14th.
+        let pay = [net(9000, d(2026, 11, 2)), net(9000, d(2026, 12, 2))], entries = pay + [spend(1200, "Car fund", d(2026, 11, 20)), spend(250, "Car fund", d(2026, 12, 6))]
+        func held(_ day: Int) -> Double? {
+            let assigned = [NetAssigned(month: "2026-12", target: "Car fund", kind: "extra", amount: 400, date: d(2026, 12, day))]
+            return Facts(entries, assigned: assigned, balances: ["Car fund": 400], balancesAt: ["Car fund": d(2026, 11, 21, 0)], fundPaid: ["Car fund": ["2026-11": 700]], now: d(2027, 1, 5)).carry.held["Car fund"]
+        }
+        // On top of the $400: $300 of the plan's own monthly amounts, still in the account. Put back before the expense, the fund paid for it.
+        #expect(held(14) == 700 && held(4) == 450)
+    }
+
+    @Test func aBalanceLoweredWithNoPurchaseAddsNothing() {
+        // Lowered by $600 on November 14, whether or not a purchase for it ever turns up.
+        let pay = [net(9000, d(2026, 11, 2))], at = ["Car fund": d(2026, 11, 15, 0)], paid = ["Car fund": ["2026-11": 600.0]]
+        func carry(_ more: [LedgerEntry]) -> NetCarry.Carry { Facts(pay + more, balances: ["Car fund": 300], balancesAt: at, fundPaid: paid, now: d(2026, 12, 1)).carry }
+        #expect(carry([spend(600, "Car fund", d(2026, 11, 14))]).held["Car fund"] == 300)
+        // Without one, the balance is part of the $500 the plan puts in, not on top of it.
+        #expect(carry([]).held["Car fund"] == 500 && carry([]).money == carry([spend(600, "Car fund", d(2026, 11, 14))]).money)
+    }
+
     @Test func aFundPurchaseComesOffHoweverLongAgo() {
         // $1,779 saved; a $575 flight before any pay was recorded, with none recorded at all, or 13 months back.
         for (bought, pay) in [(d(2026, 10, 23), []), (d(2026, 10, 23), [net(3000, d(2026, 11, 1))]), (d(2025, 11, 23), (1...12).map { net(3000, utc.date(byAdding: .month, value: -$0, to: d(2026, 12, 1))!) })] {
