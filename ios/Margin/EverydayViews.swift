@@ -148,8 +148,8 @@ enum JobTaxSetAside {
     static func year(of job: Transaction) -> Int { Calendar.current.component(.year, from: job.date) }
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
-    static func rate(transactions: [Transaction], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
-        EstimatedTax.setAsideRate(entries: transactions.ledgerEntries, profile: settings?.taxProfile ?? TaxProfile(), year: year, now: now)
+    static func rate(transactions: [Transaction], trips: [MileageEntry], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
+        EstimatedTax.setAsideRate(entries: transactions.ledgerEntries, trips: trips, profile: settings?.taxProfile ?? TaxProfile(), year: year, now: now)
     }
     static func isDecision(_ allocation: NetAllocation) -> Bool { allocation.kind == AllocationKinds.grossTax || allocation.kind == AllocationKinds.grossTaxSkipped }
     /// Every decision recorded for a job (more than one only if two devices decided before syncing).
@@ -183,17 +183,19 @@ struct TaxSetAsideCard: View {
     @Environment(\.modelContext) private var context
     @Query private var allocations: [NetAllocation]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var trips: [MileageTrip]
+    @Query private var bookedJobs: [BookedJob]
     let transactions: [Transaction]
 
     var body: some View {
-        let settings = FinanceSettings.pick(settingsList)
+        let settings = FinanceSettings.pick(settingsList), trips = trips.entries(bookings: bookedJobs)
         let pending = JobTaxSetAside.pending(transactions: transactions, allocations: allocations, since: settings?.taxSetAsideSince)
         // The newest job whose tax year has something to estimate (a year with no profit yet has a 0% rate); "more"
         // counts only the others that would show an offer too.
         var rates: [Int: Double] = [:]
         let offerable = pending.compactMap { job -> (job: Transaction, rate: Double)? in
             let year = JobTaxSetAside.year(of: job)
-            let rate = rates[year] ?? JobTaxSetAside.rate(transactions: transactions, settings: settings, year: year)
+            let rate = rates[year] ?? JobTaxSetAside.rate(transactions: transactions, trips: trips, settings: settings, year: year)
             rates[year] = rate
             return rate > 0 ? (job, rate) : nil
         }
@@ -257,8 +259,9 @@ enum Reminders {
     @MainActor static func reschedule(context: ModelContext, now: Date = .now) async {
         let center = UNUserNotificationCenter.current()
         let ours = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
+        let paused = ((try? context.fetch(FetchDescriptor<PauseItem>())) ?? []).filter { $0.status == PausePolicy.Status.waiting.rawValue }.map { (id: $0.id, title: $0.title, amount: $0.amount, addedAt: $0.addedAt) }
         guard let settings = FinanceSettings.pick((try? context.fetch(FetchDescriptor<FinanceSettings>())) ?? []),
-              settings.remindBills || settings.remindNet || settings.remindTaxes else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
+              settings.remindBills || settings.remindNet || settings.remindTaxes || settings.remindWeekly || !paused.isEmpty else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
 
@@ -266,6 +269,7 @@ enum Reminders {
         let categories = (try? context.fetch(FetchDescriptor<BudgetCategory>())) ?? []
         let allocations = (try? context.fetch(FetchDescriptor<NetAllocation>())) ?? []
         let payments = (try? context.fetch(FetchDescriptor<EstimatedTaxPayment>())) ?? []
+        let trips = ((try? context.fetch(FetchDescriptor<MileageTrip>())) ?? []).entries(bookings: (try? context.fetch(FetchDescriptor<BookedJob>())) ?? [])
         let calendar = Calendar.current
         let entries = transactions.ledgerEntries
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
@@ -274,7 +278,7 @@ enum Reminders {
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }
-        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), year: year), profile: settings.taxProfile,
+        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile,
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                                      paidState: yearPayments.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: 0, now: now)
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
@@ -283,12 +287,16 @@ enum Reminders {
                                           leftToAssign: NetAssignment.leftToAssign(transactions: transactions, allocations: allocations, now: now), netArrived: netArrived,
                                           nextTaxDue: taxDue, includeBills: settings.remindBills, includeNet: settings.remindNet,
                                           includeTaxes: settings.remindTaxes, now: now)
+        // Parked purchases and the weekly check-in first: they're few, and asked for one by one.
+        var all = ReminderSchedule.pauses(paused, now: now) + (settings.remindWeekly ? [ReminderSchedule.weekly(now: now)].compactMap { $0 } : []) + plans
+        if AppLock.isEnabled { all = all.map(\.withoutDetails) }
         // Add (same id replaces) before removing what's no longer planned, so being suspended partway through never
         // leaves the person with no reminders.
-        let keep = Array(plans.prefix(50))   // iOS keeps at most 64 pending per app
+        let keep = Array(all.prefix(50))   // iOS keeps at most 64 pending per app
         for reminder in keep {
             let content = UNMutableNotificationContent(); content.title = reminder.title; content.body = reminder.body; content.sound = .default
-            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: reminder.date)
+            if let screen = reminder.screen { content.userInfo = [AppRouter.key: screen.rawValue] }
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.date)
             try? await center.add(UNNotificationRequest(identifier: prefix + reminder.id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
         }
         let planned = Set(keep.map { prefix + $0.id })
@@ -317,17 +325,18 @@ struct RemindersSection: View {
             Toggle("Bills coming due", isOn: binding(\.remindBills))
             Toggle("Net waiting to be assigned", isOn: binding(\.remindNet))
             Toggle("Quarterly tax deadlines", isOn: binding(\.remindTaxes))
+            Toggle("Weekly check-in", isOn: binding(\.remindWeekly))
             if denied {
                 Text("Notifications are off for Stabilis, so these reminders can’t arrive.").font(.caption).foregroundStyle(Color.marginCoral)
                 Button("Turn on in Settings") { if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) } }
             }
         } header: { Text("Reminders") } footer: {
-            Text("At 9 AM: two days before a bill is due, the morning after Net arrives if it’s still unassigned, and a week before an estimated-tax payment.")
+            Text("At 9 AM: two days before a bill is due, the morning after Net arrives if it’s still unassigned, a week before an estimated-tax payment, and on the first day of the week for a look back at the last one. Paused purchases remind you when their 24 hours are up.")
         }
         .task {
             // Reflect a change made in the Settings app since the last visit.
             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            denied = status == .denied && (settings.remindBills || settings.remindNet || settings.remindTaxes)
+            denied = status == .denied && (settings.remindBills || settings.remindNet || settings.remindTaxes || settings.remindWeekly)
         }
     }
 
