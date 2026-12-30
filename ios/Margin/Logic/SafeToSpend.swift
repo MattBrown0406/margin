@@ -37,6 +37,8 @@ struct SafeToSpend: Equatable {
 struct WidgetSnapshot: Codable, Equatable {
     static let appGroup = "group.com.mattbrown.margin"
     static let defaultsKey = "margin.widgetSnapshot"
+    /// Set in the App Group while the app lock keeps amounts out of the widget.
+    static let hiddenKey = "margin.hideAmounts"
 
     struct ScheduledSpend: Codable, Equatable {
         var day: Int

@@ -14,10 +14,10 @@ enum BankReview {
     static let retryInterval: TimeInterval = 15 * 60
 
     static func shouldSync(enabled: Bool, signedIn: Bool, lastKnownConnected: Bool?, lastSuccess: Date?, lastAttempt: Date?, now: Date) -> Bool {
-        // `false` means the service said there are no banks. Nil means nobody has asked yet, so ask.
-        guard enabled, signedIn, lastKnownConnected != false else { return false }
+        guard enabled, signedIn else { return false }
         // A date in the future (the clock was set back) doesn't hold syncing up.
         func recent(_ date: Date?, within: TimeInterval) -> Bool { date.map { (0..<within).contains(now.timeIntervalSince($0)) } ?? false }
-        return !recent(lastSuccess, within: interval) && !recent(lastAttempt, within: retryInterval)
+        // With no banks connected, only look once a day in case one was connected on another device.
+        return !recent(lastSuccess, within: lastKnownConnected == false ? 24 * 60 * 60 : interval) && !recent(lastAttempt, within: retryInterval)
     }
 }

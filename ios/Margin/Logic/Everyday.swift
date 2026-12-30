@@ -42,7 +42,7 @@ struct ReminderPlan: Equatable {
     /// The screen a tap opens (`ReminderPlan.Screen`), if it isn't just the app.
     var screen: Screen? = nil
 
-    enum Screen: String { case pauses, checkIn }
+    enum Screen: String, Identifiable { case pauses, checkIn; var id: String { rawValue } }
 
     /// With the app lock on, names and amounts stay off the lock screen.
     var withoutDetails: ReminderPlan {
