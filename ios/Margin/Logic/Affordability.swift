@@ -32,7 +32,8 @@ enum Affordability {
         var paidAhead: [String: Double] = [:]
         /// The spending over the plan in `now`, by line (the everyday lines as one), next month's bills left out.
         var over: [String: Double] = [:]
-        /// What everything but everyday spending has had this month: paid, or assigned if that's more. (A fund's own balance pays first.)
+        /// What everything but everyday spending has had of this month's money: paid, or assigned if that's more. (A fund's own balance pays
+        /// first.)
         var elsewhere = 0.0
         /// Money that has really gone past what the plan allowed for it, so this month's plan can't use it either.
         var overspent: Double { over.values.reduce(0, +) + paidAhead.values.reduce(0, +) }
@@ -84,7 +85,7 @@ enum Affordability {
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name)), pots = Set(lines.filter { $0.isFund || isTax($0.name) }.map(\.name))
         let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         let elsewhere = Set(given.keys).union(spent.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
-            sum + (pots.contains(name) ? (given[name] ?? 0) + (over[name] ?? 0) : max(0, spent[name] ?? 0, given[name] ?? 0))
+            sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? max(0, held[name] ?? 0) : 0), given[name] ?? 0)
         }
         let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
         return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere)

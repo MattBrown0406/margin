@@ -123,6 +123,8 @@ enum NetCarry {
         var counted: [String: Double] = [:]
         /// The part of `held` that's only the plan's amount, not known to have been moved: the first to go if more is spent than was here.
         var unmoved: [String: Double] = [:]
+        /// The part of `held` that was assigned in these months. Assigning moves no money, so it goes too if it was spent on something else.
+        var assigned: [String: Double] = [:]
         /// Spending over the plan in these months that hasn't been refunded, by line, and how much of all of it this money paid for.
         /// (Anything more was paid some other way.) That's what a refund can give back.
         var over: [String: Double] = [:]
@@ -288,7 +290,7 @@ enum NetCarry {
             func went(without over: [String: Double]) -> Double { used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promised[$1] ?? 0) } + saved }
             // A pot keeps what the plan put in it, if the month's money reached that far and wasn't spent on something else.
             let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal, nextKey = calendar.monthKey(for: next)
-            var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved
+            var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved, inPot = carry.assigned
             /// What goes in each pot from the plan (`known` may be in its balance already), and what's left for everything else, had `over` not
             /// been spent.
             func share(_ left: Double, without over: [String: Double]) -> (known: [String: Double], new: [String: Double], rest: Double) {
@@ -317,13 +319,17 @@ enum NetCarry {
                 let bought = mine.filter { $0.category == line.name }, refunds = balancesAt[line.name] == nil ? -bought.filter { $0.amount < 0 }.total : 0   // or in the typed balance
                 let after = max(0, (carry.held[line.name] ?? 0) + put.planned + new + put.extra - bought.total)
                 unmoved[line.name] = min(after, (unmoved[line.name] ?? 0) + refunds + new); held[line.name] = after
+                inPot[line.name] = min(after - (unmoved[line.name] ?? 0), (inPot[line.name] ?? 0) + put.planned + put.extra)
             }
             var unspent = max(0, min(stayed, everyday))
             // Follow the account through the month, then never count more than is there.
             var took: [String: Double] = [:]       // by purchases from pots that were empty
+            var movable = carry.assigned.values.reduce(0, +)       // in the pots, but only assigned there: still in the account really
             for (_, amount, pot) in (received.map { ($0.date, $0.amount, String?.none) } + all.map { ($0.date, -$0.amount, potNames.contains($0.category) ? $0.category : nil) }).sorted(by: { ($0.0, $1.1) < ($1.0, $0.1) }) {
                 let fromPot = pot != nil ? min(max(0, inPots), max(0, -amount)) : 0
                 inPots -= fromPot; if let pot, amount < 0 { took[pot, default: 0] += -amount - fromPot }
+                let short = max(0, -(account + amount + fromPot)), lent = pot == nil ? min(short, max(0, movable), max(0, inPots)) : 0
+                inPots -= lent; movable -= lent
                 account = max(0, account + amount + fromPot)
             }
             /// Money that left the account, or a pot if the account was empty.
@@ -343,13 +349,18 @@ enum NetCarry {
                 let gone = min(excess, unmoved[line.name] ?? 0)
                 unmoved[line.name, default: 0] -= gone; held[line.name, default: 0] -= gone; excess -= gone
             }
-            let fewer = min(excess, unspent); unspent -= fewer; left = max(0, left - (excess - fewer))
+            let fewer = min(excess, unspent); unspent -= fewer; excess -= fewer
+            let less = min(excess, left); left -= less; excess -= less
+            for line in pots where excess > 0 {
+                let gone = min(excess, max(0, inPot[line.name] ?? 0))
+                inPot[line.name, default: 0] -= gone; held[line.name, default: 0] -= gone; excess -= gone
+            }
             // That was taken by spending over the plan: this month's, or an earlier month's that only shows now (Net had been assigned).
             let trimmed = max(0, counting - left - unspent - held.values.reduce(0, +))
             for line in pots { let more = elsewhere(line, nextKey); held[line.name, default: 0] += more; inPots += more }
             var over = carry.over.merging(spokenFor.over, uniquingKeysWith: +)
             for (name, amount) in returned.undone { over[name, default: 0] -= amount }
-            carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead, held: held, counted: counted, unmoved: unmoved,
+            carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead, held: held, counted: counted, unmoved: unmoved, assigned: inPot,
                           over: over.filter { $0.value > 0.005 }, paidOver: min(over.values.reduce(0) { $0 + max(0, $1) }, max(0, carry.paidOver - returned.back + returned.within) + paidOver + trimmed),
                           paidWithin: max(0, carry.paidWithin - returned.within) + min(before + late, spent.reduce(0) { potNames.contains($1.key) ? $0 : $0 + max(0, $1.value - (spokenFor.over[$1.key] ?? 0)) }))
             month = next
@@ -370,10 +381,12 @@ enum NetCarry {
                 let paid = min(change.out, least); paidSince += paid
                 most = max(0, most + change.in - change.out); least = least + change.in - paid
             }
-            let holds = min(most, max(own, least))
+            var holds = min(most, max(own, least))
             // More than the months above explain came from the money here.
             var fromHere = max(0, holds - own); let fewer = min(fromHere, carry.unspent)
-            carry.unspent -= fewer; fromHere -= fewer; carry.money = max(0, carry.money - fromHere)
+            carry.unspent -= fewer; fromHere -= fewer; let less = min(fromHere, carry.money); carry.money -= less; fromHere -= less
+            // What was assigned since then was never moved, if there was nothing here to move.
+            holds -= min(fromHere, added.reduce(0) { $0 + $1.amount })
             carry.held[pot.name] = holds + more + (carry.unmoved[pot.name] ?? 0)
         }
         // Refunds so far this month of earlier purchases are here.
