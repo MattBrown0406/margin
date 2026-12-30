@@ -57,7 +57,7 @@ struct AffordView: View {
     private func spokenFor(_ facts: MoneyFacts) -> Affordability.SpokenFor {
         Affordability.spokenFor(entries: entries, lines: categories.map(\.planLine),
                                 assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
-                                taxLineName: FinanceSettings.pick(settingsList)?.taxLineName ?? "Tax reserve", taxFromGross: facts.planned - facts.plannedFromNetThisMonth, now: now)
+                                taxLineName: FinanceSettings.pick(settingsList)?.taxLineName ?? "Tax reserve", taxFromGross: Affordability.taxFromGross(planned: facts.planned, forecast: facts.forecast), now: now)
     }
     private var verdict: AffordabilityVerdict? {
         guard let value = Double(moneyInput: amount) else { return nil }

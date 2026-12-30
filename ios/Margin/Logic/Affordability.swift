@@ -25,7 +25,11 @@ enum Affordability {
         /// What's still gone from later months: next month's bill paid now is in next month's plan already.
         var later = 0.0
     }
-    /// - Parameter taxFromGross: how much of this month's tax line was funded by tax set aside from Gross, not Net.
+    /// How much of this month's tax line the forecast expects tax set aside from Gross to fund, recorded or still to come.
+    static func taxFromGross(planned: Double, forecast: [ForecastMonth]) -> Double { max(0, planned - (forecast.first?.planned ?? planned)) }
+
+    /// - Parameter taxFromGross: `taxFromGross(planned:forecast:)`. Net assigned to that part of the tax line is saved, though the
+    ///   forecast's plan doesn't need it.
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
                           now: Date, calendar: Calendar = .current) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)

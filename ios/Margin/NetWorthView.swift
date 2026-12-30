@@ -26,12 +26,17 @@ struct NetWorthView: View {
         let linked = Set(debts.compactMap(\.linkedAccountID))
         return connectedAccounts.filter { Self.debtTypes.contains($0.type) && !linked.contains($0.id) }
     }
-    private var missingBalances: Bool { (loaded && !balancesKnown) || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
+    /// Connected cards and loans that are probably a debt already listed. Not counted, or recorded, until the person says.
+    private var lookalikes: [String: String] {
+        BankLinks.lookalikes(debts: debts.filter { $0.linkedAccountID == nil }.map { ($0.name, $0.balance) }, accounts: connectedDebts.map { ($0.id, $0.name, $0.currentBalance) })
+    }
+    private var missingBalances: Bool { !lookalikes.isEmpty || balanceUnavailable }
+    private var balanceUnavailable: Bool { (loaded && !balancesKnown) || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
     private var assetsTotal: Double { assets.reduce(0) { $0 + $1.value } + connectedAssets.reduce(0) { $0 + ($1.currentBalance ?? 0) } }
-    private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + connectedDebts.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }
+    private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + { let same = lookalikes; return connectedDebts.filter { same[$0.id] == nil }.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }() }
 
     var body: some View {
-        let assetsTotal = assetsTotal, debtsTotal = debtsTotal
+        let assetsTotal = assetsTotal, debtsTotal = debtsTotal, same = lookalikes
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
@@ -68,6 +73,7 @@ struct NetWorthView: View {
                 ForEach(connectedDebts) { account in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack { Label(account.name, systemImage: "building.columns"); Spacer(); Text(account.balanceText).bold() }
+                        if let name = same[account.id] { Text("This looks like your \(name). It isn’t counted until you choose below.").font(.caption).foregroundStyle(Color.marginCoral) }
                         let unlinked = debts.filter { $0.linkedAccountID == nil }
                         if unlinked.isEmpty { Button("Add to my payoff plan") { track(account) }.font(.caption.bold()).disabled(account.currentBalance == nil) }
                         else {
@@ -84,7 +90,7 @@ struct NetWorthView: View {
             if bank.connections.flatMap(\.accounts).contains(where: { $0.currency != "USD" }) {
                 Section { Text("Totals use USD. Accounts in other currencies are shown under Bank accounts.").font(.caption) }
             }
-            if missingBalances { Section { Text(bank.isConfigured ? "A connected balance is unavailable. This month’s snapshot will update when it returns."
+            if balanceUnavailable { Section { Text(bank.isConfigured ? "A connected balance is unavailable. This month’s snapshot will update when it returns."
                                                   : "Your connected bank balances aren’t included. Sign in from Settings to load them; this month’s snapshot will update then.").font(.caption) } }
             if let error = bank.errorMessage { Section { Text(error).font(.caption).foregroundStyle(.secondary) } }
         }
@@ -98,7 +104,7 @@ struct NetWorthView: View {
             let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil
             let hasImports = ((try? context.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.externalAccountID != nil }))) ?? 0) > 0
             if reached { releaseGoneLinks(); followBankBalances() }
-            balancesKnown = reached || (!wasConfigured && !BankLinks.balancesExpected(lastKnownConnected: MarginService.lastKnownConnected, hasImports: hasImports,
+            balancesKnown = reached || ((!wasConfigured || (!bank.isConfigured && MarginService.lastKnownConnected == false)) && !BankLinks.balancesExpected(lastKnownConnected: MarginService.lastKnownConnected, hasImports: hasImports,
                                                                                       hasLinkedDebt: debts.contains { $0.linkedAccountID != nil }))
             loaded = true
             recordSnapshot(into: removeDuplicateSnapshots())

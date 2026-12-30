@@ -137,6 +137,20 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(over.now == 200 && over.later == 200)
     }
 
+    @Test func netAssignedToTaxesStaysSpokenForWhenABookedJobShouldCoverThem() {
+        // $8,000 of Net, all assigned (the $850 tax line too). A booked job's Gross is expected to cover that line as well.
+        let plan = [PlanLine(name: "Mortgage", monthlyLimit: 5300, isFlexible: false), PlanLine(name: "Groceries", monthlyLimit: 1850, isFlexible: true), PlanLine(name: "Tax reserve", monthlyLimit: 850, isFlexible: false)]
+        let net = LedgerEntry(date: d(2026, 11, 2), amount: 8000, category: "", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: UUID())
+        let entries = [net, entry("Groceries", 850, d(2026, 11, 5))], now = d(2026, 11, 10)
+        let job = BookedJobInfo(id: UUID(), title: "Bend", expectedDate: d(2026, 11, 24), expectedGross: 6000, expectedNet: 3600)
+        let forecast = CashFlowForecast.months(entries: entries, booked: [job], plannedMonthly: 8000, now: now, count: 1, taxLine: 850, setAsideRate: 0.28, calendar: utc)
+        #expect(forecast[0].planned == 7150)
+        let spokenFor = Affordability.spokenFor(entries: entries, lines: plan, assigned: [("Tax reserve", "tax", 850)], taxLineName: "Tax reserve", taxFromGross: Affordability.taxFromGross(planned: 8000, forecast: forecast), now: now, calendar: utc)
+        #expect(spokenFor.now == 850)
+        let safe = SafeToSpend.compute(entries: entries, lines: plan, now: now, calendar: utc)
+        #expect(Affordability.evaluate(amount: 1700, in: now, now: now, safe: safe, forecast: forecast, spokenFor: spokenFor, calendar: utc).level == .notYet)
+    }
+
     @Test func neverOffersMoneyThatIsSpokenFor() {
         let safe = SafeToSpend(safeToday: 0, dailyAllowance: 0, spentToday: 0, flexibleLeft: 300, flexibleLimit: 1850, daysLeft: 12)
         func month(_ m: Int, _ y: Int, received: Double, cumulative: Double) -> ForecastMonth {
@@ -196,6 +210,17 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
 }
 
 @Suite struct AuditBankLinkTests {
+    @Test func aReconnectedCardIsRecognisedAsTheDebtAlreadyEntered() {
+        typealias Row = (id: String, name: String, balance: Double?)
+        let chase = [(name: "Chase Visa", balance: 4000.0)]
+        #expect(BankLinks.lookalikes(debts: chase, accounts: [Row("b", "CHASE VISA", 3100)]) == ["b": "Chase Visa"])       // same name
+        #expect(BankLinks.lookalikes(debts: chase, accounts: [Row("b", "Credit card", 4012)]) == ["b": "Chase Visa"])       // same balance, give or take
+        #expect(BankLinks.lookalikes(debts: chase, accounts: [Row("b", "Credit card", 900), Row("c", "Loan", nil)]) == [:])
+        #expect(BankLinks.lookalikes(debts: chase, accounts: [Row("a", "Other", 4000), Row("b", "Chase Visa", 10)]) == ["b": "Chase Visa"])   // name first, one account per debt
+        #expect(BankLinks.lookalikes(debts: [(name: "Paid off", balance: 0)], accounts: [Row("a", "Other", 0)]) == [:])
+        #expect(BankLinks.lookalikes(debts: [], accounts: [Row("a", "Other", 5)]) == [:])
+    }
+
     @Test func connectedBalancesAreMissingWithoutASession() {
         #expect(!BankLinks.balancesExpected(lastKnownConnected: nil, hasImports: false, hasLinkedDebt: false))
         #expect(BankLinks.balancesExpected(lastKnownConnected: true, hasImports: false, hasLinkedDebt: false))
