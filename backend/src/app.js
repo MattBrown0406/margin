@@ -57,7 +57,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
   };
   const handle = async (req, res) => {
     try {
-      const { pathname } = new URL(req.url || '/', 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url || '/', 'http://localhost');
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
       if (req.method === 'GET' && pathname === '/health') return json(res, 200, { ok: true, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret) });
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
@@ -112,8 +112,14 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         return json(res, 201, { itemId: exchanged.item_id, institutionName, accounts });
       }
       if (req.method === 'GET' && pathname === '/v1/plaid/accounts') {
+        // ?refresh=1 asks Plaid for the latest balances first; a bank that can't be reached keeps its saved ones, marked stale.
+        const refresh = searchParams.get('refresh') === '1', stale = new Set();
+        if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
+          try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount) }); }
+          catch (error) { stale.add(itemId); if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); }
+        }));
         const user = await store.getUser(userId);
-        const connections = Object.entries(user.items).map(([itemId, item]) => ({ itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
+        const connections = Object.entries(user.items).map(([itemId, item]) => ({ ...(refresh ? { balancesStale: stale.has(itemId) } : {}), itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
         return json(res, 200, { connections });
       }
       if (req.method === 'POST' && pathname === '/v1/plaid/sync') {

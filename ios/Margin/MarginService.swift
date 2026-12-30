@@ -77,9 +77,10 @@ struct MarginAPI {
         return MarginAPI(baseURL: url, sessionToken: token)
     }
 
-    func request<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 30, as: T.Type) async throws -> T {
+    func request<T: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: [String: Any]? = nil, timeout: TimeInterval = 30, as: T.Type) async throws -> T {
         // Appending (not resolving) keeps a path prefix on the base URL, e.g. https://host/margin/v1/...
-        var request = URLRequest(url: baseURL.appending(path: path)); request.httpMethod = method
+        let url = baseURL.appending(path: path)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query)); request.httpMethod = method
         if let sessionToken { request.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = timeout

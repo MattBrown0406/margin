@@ -25,6 +25,8 @@ struct BankConnectionDTO: Codable, Identifiable {
     let linkedAt: String
     let lastSyncedAt: String?
     let requiresAttention: Bool
+    /// Set after asking for fresh balances: this bank couldn't be reached, so these are the last saved ones.
+    let balancesStale: Bool?
 }
 struct ImportedBankTransaction: Codable, Identifiable {
     let id: String
@@ -59,7 +61,8 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
     private var repairingItemID: String?
     private var loadedSession: String?
 
-    func load() async {
+    /// - Parameter refresh: ask the banks for their latest balances rather than the ones saved at the last sync.
+    func load(refresh: Bool = false) async {
         objectWillChange.send()   // sign-in state may have changed while this screen was hidden
         let currentAPI = api
         if loadedSession != currentAPI?.sessionToken {
@@ -68,7 +71,7 @@ private struct SyncResponse: Codable { let added: Int; let modified: Int; let re
         }
         guard let currentAPI else { return }
         await work {
-            let latest = try await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self)
+            let latest = try await currentAPI.request("/v1/plaid/accounts", query: refresh ? [URLQueryItem(name: "refresh", value: "1")] : [], as: ConnectionsResponse.self)
             guard currentAPI.sessionToken == self.api?.sessionToken else { return }
             self.received(latest.connections)
         }

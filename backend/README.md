@@ -24,7 +24,7 @@ All JSON. Errors are `{ "error": string, "code"?: string }`. `code` is only ever
 | `POST /v1/auth/apple` | none | `{ identityToken, nonce, authorizationCode? }` | `200 { sessionToken, expiresAt, userId }` |
 | `POST /v1/plaid/link-token` | bearer | `{ itemId? }` | `200 { linkToken, expiration }` |
 | `POST /v1/plaid/exchange` | bearer | `{ publicToken, institutionName? }` | `201 { itemId, institutionName, accounts }` |
-| `GET /v1/plaid/accounts` | bearer | | `200 { connections }` |
+| `GET /v1/plaid/accounts` | bearer | | `200 { connections }`; with `?refresh=1`, balances are fetched from Plaid first and each connection has `balancesStale` (true when its bank couldn't be reached and the balances are the saved ones) |
 | `POST /v1/plaid/sync` | bearer | `{ itemId }` | `200 { added, modified, removed, hasMore, accounts, transactions }` |
 | `DELETE /v1/plaid/connections/:itemId` | bearer | | `200 { disconnected: true }` |
 | `DELETE /v1/account` | bearer | | `200 { deleted: true }` |

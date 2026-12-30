@@ -118,8 +118,9 @@ struct EstimatedTaxPlan: Equatable {
     var dueNextState: Double
     func isPaid(through quarter: Int) -> Bool {
         let through = installments.filter { $0.quarter <= quarter }
-        return paidFederal >= (through.reduce(0) { $0 + $1.federal } * 100).rounded() / 100
-            && paidState >= (through.reduce(0) { $0 + $1.state } * 100).rounded() / 100
+        // Half a cent of tolerance: payments added up as Doubles can land a hair under.
+        return paidFederal + 0.005 >= (through.reduce(0) { $0 + $1.federal } * 100).rounded() / 100
+            && paidState + 0.005 >= (through.reduce(0) { $0 + $1.state } * 100).rounded() / 100
     }
 
     /// Share of each job's Gross to set aside to cover this year's federal and state tax.

@@ -65,6 +65,19 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(TaxYearTable.forYear(2030).year == 2027)     // the newest until it's updated
     }
 
+    @Test func payingExactlyWhatEachQuarterAskedShowsItPaid() {
+        // The amount the payment sheet fills in, rounded to cents, quarter by quarter.
+        for gross in stride(from: 40_000.0, through: 200_000, by: 1_237.31) {
+            let report = ScheduleCReport(year: 2026, grossReceipts: gross, lines: [])
+            func plan(_ paid: Double) -> EstimatedTaxPlan { EstimatedTax.plan(report: report, profile: TaxProfile(), paidFederal: paid, paidState: 0, reserve: 0, now: d(2027, 1, 10), calendar: utc) }
+            let due = plan(0).recommendedFederal, quarter = (due / 4 * 100).rounded() / 100
+            let last = (max(0, due - 3 * quarter) * 100).rounded() / 100
+            let paid = [quarter, quarter, quarter, last].reduce(0, +)
+            #expect(plan(paid).isPaid(through: 4))
+            #expect(!plan(paid - 0.02).isPaid(through: 4))
+        }
+    }
+
     @Test func theForecastRateSurvivesNewYear() {
         // Tax set aside from every job in 2026; on Jan 2 nothing has paid yet in 2027.
         let entries = [LedgerEntry(date: d(2026, 6, 10), amount: 120_000, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: UUID()),

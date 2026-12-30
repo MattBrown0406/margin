@@ -100,3 +100,16 @@ test('an ended session says when there are no banks left to sign in for', async 
     assert.equal((await f.call('GET', '/v1/plaid/accounts')).body.code, 'NO_CONNECTIONS');
   } finally { await f.close(); }
 });
+
+test('asking for fresh balances asks the bank, and says when one could not be reached', async () => {
+  let balance = 5000, failing;
+  const f = await fixture({ accounts: async token => { if (token === failing) throw plaidError('ITEM_LOGIN_REQUIRED'); return { accounts: [{ account_id: `a-${token}`, name: 'Checking', type: 'depository', balances: { current: balance } }] }; } });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0); await f.store.saveItem('matt', item('i2'), 0);
+    const load = async query => (await f.call('GET', `/v1/plaid/accounts${query}`)).body.connections.map(c => [c.accounts[0]?.currentBalance, c.balancesStale, c.requiresAttention]);
+    assert.deepEqual(await load('?refresh=1'), [[5000, false, false], [5000, false, false]]);
+    balance = 2000; failing = 'token-i2';
+    assert.deepEqual(await load(''), [[5000, undefined, false], [5000, undefined, false]]);
+    assert.deepEqual(await load('?refresh=1'), [[2000, false, false], [5000, true, true]]);
+  } finally { await f.close(); }
+});

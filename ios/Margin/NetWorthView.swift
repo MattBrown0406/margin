@@ -31,7 +31,7 @@ struct NetWorthView: View {
         BankLinks.lookalikes(debts: debts.filter { $0.linkedAccountID == nil }.map { ($0.name, $0.balance) }, accounts: connectedDebts.map { ($0.id, $0.name, $0.currentBalance) })
     }
     private var missingBalances: Bool { !lookalikes.isEmpty || balanceUnavailable }
-    private var balanceUnavailable: Bool { (loaded && !balancesKnown) || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
+    private var balanceUnavailable: Bool { (loaded && !balancesKnown) || bank.connections.contains { $0.balancesStale == true } || (connectedAssets + connectedDebts).contains { $0.currentBalance == nil } }
     private var assetsTotal: Double { assets.reduce(0) { $0 + $1.value } + connectedAssets.reduce(0) { $0 + ($1.currentBalance ?? 0) } }
     private var debtsTotal: Double { debts.reduce(0) { $0 + max(0, $1.balance) } + { let same = lookalikes; return connectedDebts.filter { same[$0.id] == nil }.reduce(0) { $0 + max(0, $1.currentBalance ?? 0) } }() }
 
@@ -90,7 +90,7 @@ struct NetWorthView: View {
             if bank.connections.flatMap(\.accounts).contains(where: { $0.currency != "USD" }) {
                 Section { Text("Totals use USD. Accounts in other currencies are shown under Bank accounts.").font(.caption) }
             }
-            if balanceUnavailable { Section { Text(bank.isConfigured ? "A connected balance is unavailable. This month’s snapshot will update when it returns."
+            if balanceUnavailable { Section { Text(bank.isConfigured ? "A connected bank’s latest balance is unavailable. This month’s snapshot will update when it returns; if the bank needs you to log in again, reconnect it under Bank accounts."
                                                   : "Your connected bank balances aren’t included. Sign in from Settings to load them; this month’s snapshot will update then.").font(.caption) } }
             if let error = bank.errorMessage { Section { Text(error).font(.caption).foregroundStyle(.secondary) } }
         }
@@ -98,7 +98,7 @@ struct NetWorthView: View {
         .task {
             balancesKnown = false; loaded = false
             let wasConfigured = bank.isConfigured
-            await bank.load()
+            await bank.load(refresh: true)
             // Without a working bank connection, connected balances are unknown: show what's known but don't record it
             // (unless nothing here depends on the bank).
             let reached = bank.isConfigured && bank.hasLoaded && bank.errorMessage == nil

@@ -303,7 +303,7 @@ private struct DebtPaymentView: View {
             Text(debt.linkedAccountID != nil ? plan : plan + " Recording a payment lowers the balance; if interest was charged, edit the balance to match your statement.")
         }
         if debt.linkedAccountID != nil {
-            Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates when the bank posts it.", systemImage: "building.columns").font(.caption) }
+            Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates the next time you open Net worth after the bank posts it.", systemImage: "building.columns").font(.caption) }
         }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle(debt.name)
