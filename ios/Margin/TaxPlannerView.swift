@@ -155,7 +155,10 @@ private struct RecordTaxPaymentView: View {
             DatePicker("Date", selection: $date, displayedComponents: .date)
             Picker("For tax year", selection: $taxYear) { ForEach([year - 1, year, year + 1], id: \.self) { Text(String($0)).tag($0) } }
             Toggle("Paid from the tax reserve", isOn: $fromReserve)
-        } footer: { Text("A January payment is usually the last installment for the year before.") }
+        } footer: { VStack(alignment: .leading, spacing: 4) {
+            Text("A January payment is usually the last installment for the year before.")
+            Text(fromReserve && reserve > 0.005 ? "The reserve holds \(reserve.moneyExact). Anything past that is taken from your Net." : "This leaves your Net alone. If it was paid from your personal account, also add it as an expense under your tax line.")
+        } }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle("Tax payment")
      .onAppear { taxYear = year; let due = isState ? suggestedState : suggestedFederal; if due > 0 { amount = String(format: "%.2f", due) } }

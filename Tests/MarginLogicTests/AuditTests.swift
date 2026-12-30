@@ -98,6 +98,33 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
 }
 
 @Suite struct AuditDateTests {
+    private func charges(_ list: [(Double, Date)], category: String = "Fun", now: Date) -> RecurringCharge? {
+        RecurringDetector.detect(entries: list.map { LedgerEntry(date: $0.1, amount: $0.0, category: category, isIncome: false, ledgerScope: "personal", title: "Gym") }, now: now, calendar: utc).first
+    }
+    @Test func aChargeOnThe31stComesBackToIt() {
+        let gym = charges([(40, d(2026, 10, 31)), (40, d(2026, 11, 30)), (40, d(2026, 12, 31)), (40, d(2027, 1, 31)), (40, d(2027, 2, 28))], now: d(2027, 3, 2))
+        #expect(gym?.nextDate == d(2027, 3, 31, 0))
+        let due = RecurringDetector.upcoming(recurring: [gym].compactMap { $0 }, bills: [], now: d(2027, 3, 2), until: d(2027, 6, 1), calendar: utc).map { utc.component(.day, from: $0.date) }
+        #expect(due == [31, 30, 31])
+        #expect(charges([(40, d(2026, 10, 14)), (40, d(2026, 11, 14)), (40, d(2026, 12, 12))], now: d(2026, 12, 20))?.nextDate == d(2027, 1, 12, 0))
+    }
+    @Test func onlyASteadyPriceGoesUp() {
+        #expect(charges([(90, d(2026, 1, 15)), (92, d(2026, 4, 15)), (110, d(2026, 7, 15))], now: d(2026, 7, 20))?.priceIncrease == nil)       // metered
+        #expect(charges([(80, d(2024, 7, 15)), (95, d(2025, 7, 15))], now: d(2025, 7, 20)) == nil || charges([(80, d(2025, 7, 15)), (95, d(2026, 7, 15))], now: d(2026, 7, 20))?.priceIncrease == 15)
+        let months = [d(2026, 9, 5), d(2026, 10, 5), d(2026, 11, 5), d(2026, 12, 5)]
+        #expect(charges([(15.5, months[0]), (15.5, months[1]), (15.5, months[2]), (18, months[3])], now: d(2026, 12, 8))?.priceIncrease == 2.5)
+        // Charged twice in a day: neither a new price nor a new cycle.
+        let twice = charges([(16, months[0]), (16, months[1]), (16, months[2]), (16, months[3]), (16, months[3])], now: d(2026, 12, 8))
+        #expect(twice?.lastAmount == 16 && twice?.priceIncrease == nil && twice?.count == 4)
+    }
+    @Test func scheduleCAddsUpInWholeCents() {
+        let entries = [LedgerEntry(date: d(2026, 5, 1), amount: 1000, category: "", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: UUID())]
+            + (0..<3).map { LedgerEntry(date: d(2026, 5, 2 + $0), amount: 10.05, category: "Meals", isIncome: false, ledgerScope: "business") }
+        let report = ScheduleC.report(entries: entries, year: 2026, calendar: utc)
+        for amount in report.lines.map(\.amount) + [report.netProfit] { #expect(abs((amount * 100).rounded() - amount * 100) < 1e-6) }
+        #expect(PurchaseSplit.parts(amount: -5, category: "A", stored: #"{"scope":"personal","parts":[{"category":"B","cents":-9223372036854775808}]}"#, scope: "personal").count == 1)
+    }
+
     @Test func aChargeOnThe31stDoesNotDriftAfterAShortMonth() {
         let charge = RecurringCharge(key: "gym", name: "Gym", ledgerScope: "personal", category: "Fun money", cadence: .monthly, lastDate: d(2026, 12, 31), lastAmount: 40,
                                      typicalAmount: 40, nextDate: d(2027, 1, 31, 0), count: 4, previousAmount: nil, isFixedAmount: true, mayHaveStopped: false)

@@ -17,11 +17,11 @@ private let planned = 6000.0
 /// The numbers the app works out together (`MoneyFacts`), from the same pure pieces.
 private struct Facts {
     var carry: NetCarry.Carry, forecast: [ForecastMonth], safe: SafeToSpend, coverage: PlanCoverage
-    init(_ entries: [LedgerEntry], booked: [BookedJobInfo] = [], assigned: [NetAssigned] = [], setAside: [String: Double] = [:], rate: Double = 0, balances: [String: Double] = [:], moved: [NetAssigned] = [], taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = [], now: Date, count: Int = 6) {
+    init(_ entries: [LedgerEntry], booked: [BookedJobInfo] = [], assigned: [NetAssigned] = [], setAside: [String: Double] = [:], rate: Double = 0, balances: [String: Double] = [:], balancesAt: [String: Date] = [:], fundPaid: [String: [String: Double]] = [:], moved: [NetAssigned] = [], taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = [], now: Date, count: Int = 6) {
         let key = utc.monthKey(for: now), end = utc.endOfDay(for: now), start = utc.startOfMonth(for: now)
-        carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: assigned, taxLineName: "Tax reserve", setAside: setAside, balances: balances, moved: moved, taxPaid: taxPaid, now: now, calendar: utc)
+        carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: assigned, taxLineName: "Tax reserve", setAside: setAside, balances: balances, balancesAt: balancesAt, fundPaid: fundPaid, moved: moved, taxPaid: taxPaid, now: now, calendar: utc)
         let mine = assigned.filter { $0.month == key }, cover = min(500, setAside[key] ?? 0)
-        let spokenFor = Affordability.spokenFor(entries: entries, lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: utc)
+        let spokenFor = Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(taxPaid, entries: entries, lines: plan, taxLineName: "Tax reserve"), lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: utc)
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count, carriedIn: carry.money, paidAhead: carry.paidAheadTotal,
                                            taxLine: 500, setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: utc)
         let received = entries.filter { $0.isNet && $0.date >= start && $0.date < end }.total
@@ -275,6 +275,49 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         let assigned = [NetAssigned(month: "2026-11", target: "Car fund", kind: "fund", amount: 500), NetAssigned(month: "2026-11", target: "Car fund", kind: "extra", amount: 9500)]
         let carry = Facts(entries, assigned: assigned, balances: ["Car fund": 10_000], now: d(2026, 12, 1)).carry
         #expect(carry.money == 4500 && carry.held["Car fund"] == 10_000 && carry.held["Tax reserve"] == 500)
+    }
+
+    @Test func aTypedBalanceIsWhatTheFundHolds() {
+        // $9,000 a month against a $6,000 plan, $500 of it to the car fund, which had $5,000. A $1,800 repair on November 20 leaves $4,200.
+        let pay = [net(9000, d(2026, 10, 2)), net(9000, d(2026, 11, 2))], repair = spend(1800, "Car fund", d(2026, 11, 20))
+        let assigned = ["2026-10", "2026-11"].map { NetAssigned(month: $0, target: "Car fund", kind: "fund", amount: 500) }
+        func after(_ balance: Double, typed: Date?, paid: [String: Double] = ["2026-11": 1800], _ more: [LedgerEntry] = [], now: Date = d(2026, 12, 5)) -> NetCarry.Carry {
+            Facts(pay + [repair] + more, assigned: assigned, balances: ["Car fund": balance], balancesAt: typed.map { ["Car fund": $0] } ?? [:], fundPaid: typed == nil ? [:] : ["Car fund": paid], now: now).carry
+        }
+        let day = d(2026, 11, 21, 0)
+        #expect(after(4200, typed: day).held["Car fund"] == 4200)            // not 4,200 less the repair again
+        #expect(after(6000, typed: nil).held["Car fund"] == 4200)            // never typed since: still to come off
+        #expect(after(4200, typed: day).money == after(6000, typed: nil).money && after(4200, typed: day).money == 6000)
+        // Later purchases come off a typed balance, this month's not until they're weighed against the plan; refunds go back on.
+        #expect(after(4200, typed: day, [spend(700, "Car fund", d(2026, 11, 25))]).held["Car fund"] == 3500)
+        #expect(after(4200, typed: day, [spend(700, "Car fund", d(2026, 12, 3))]).held["Car fund"] == 4200)
+        #expect(after(3500, typed: d(2026, 12, 4, 0), paid: ["2026-11": 1800, "2026-12": 700], [spend(700, "Car fund", d(2026, 12, 3))]).held["Car fund"] == 4200)
+        #expect(after(4200, typed: day, [spend(-300, "Car fund", d(2026, 11, 28))]).held["Car fund"] == 4500)
+        // The fund had only the $1,000 put in since October: Net paid the other $800.
+        #expect(after(0, typed: day, paid: ["2026-11": 1000]).money == 5200 && after(0, typed: day, paid: ["2026-11": 1000]).held["Car fund"] == 0)
+        // A $12,000 roof from a $14,600 fund.
+        #expect(Facts(pay + [spend(12_000, "Car fund", d(2026, 11, 20))], assigned: assigned, balances: ["Car fund": 2600], balancesAt: ["Car fund": day], fundPaid: ["Car fund": ["2026-11": 12_000]], now: d(2026, 12, 5)).carry.held["Car fund"] == 2600)
+    }
+
+    @Test func aFundPurchaseComesOffHoweverLongAgo() {
+        // $1,779 saved; a $575 flight before any pay was recorded, with none recorded at all, or 13 months back.
+        for (bought, pay) in [(d(2026, 10, 23), []), (d(2026, 10, 23), [net(3000, d(2026, 11, 1))]), (d(2025, 11, 23), (1...12).map { net(3000, utc.date(byAdding: .month, value: -$0, to: d(2026, 12, 1))!) })] {
+            func held(_ typed: Date?) -> Double? { Facts(pay + [spend(575, "Car fund", bought)], balances: ["Car fund": 1779], balancesAt: typed.map { ["Car fund": $0] } ?? [:], now: d(2026, 12, 14)).carry.held["Car fund"] }
+            #expect(held(nil) == 1204 && held(d(2026, 12, 1, 0)) == 1779 && held(d(2025, 1, 1)) == 1204)
+        }
+    }
+
+    @Test func taxPaidBeyondTheReserveIsGone() {
+        // $9,000 in, a $6,000 plan and $500 assigned to taxes. A $2,000 payment takes the $500 and $1,500 more.
+        let pay = [net(9000, d(2026, 11, 1))], assigned = [NetAssigned(month: "2026-11", target: "Tax reserve", kind: "tax", amount: 500)]
+        func facts(_ reserve: Double, _ more: [LedgerEntry] = [], now: Date = d(2026, 12, 3)) -> Facts {
+            Facts(pay + more, assigned: assigned, balances: ["Tax reserve": 500], taxPaid: [(date: d(2026, 11, 20), amount: 2000, fromReserve: reserve)], now: now)
+        }
+        #expect(facts(500).carry.money == 1500 && facts(500).carry.held["Tax reserve"] == 0)
+        #expect(facts(500).forecast[0].stillNeeded == 4500)
+        #expect(facts(500, now: d(2026, 11, 25)).forecast[1].covered == 1500)                                      // the same within the month
+        #expect(facts(500, [spend(2000, "Tax reserve", d(2026, 11, 21))]).carry.money == 1500)                     // imported too: once
+        #expect(facts(0).carry.money == 3000)                                                                     // not from the reserve: perhaps the business paid
     }
 
     @Test func aFundPaysOutOnlyWhatWasPutIn() {

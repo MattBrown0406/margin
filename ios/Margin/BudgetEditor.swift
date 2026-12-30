@@ -15,7 +15,13 @@ enum LineKind: String, CaseIterable, Identifiable {
     }
 }
 
-extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .everyday : .fixed } }
+extension BudgetCategory {
+    var kind: LineKind { isFund ? .fund : isFlexible ? .everyday : .fixed }
+    var fundPaid: [String: Double] {
+        get { fundPaidJSON.flatMap { try? JSONDecoder().decode([String: Double].self, from: Data($0.utf8)) } ?? [:] }
+        set { fundPaidJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
+    }
+}
 
 /// Changes to the budget's own lines and goals. Entries, rules, assignments and settings refer to a line by its name, so a
 /// rename or deletion is carried through all of them here, in one save. Saved month closes are finished workbooks and
@@ -103,7 +109,13 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
         let goalKeepsIt = line.isFund && goals.contains { same($0.name, name) }
         let movesBalance = line.isFund && !goalKeepsIt && destination?.isFund == true
         if let destination {
-            if movesBalance { addToFundOrGoal(destination.name, amount: line.fundBalance, categories: lines, goals: goals) }
+            if movesBalance {
+                destination.fundPaid = destination.fundPaid.merging(line.fundPaid, uniquingKeysWith: +)
+                // Its purchases come along, and are taken off (or not) by when the destination's balance was typed.
+                func isReflected(_ entry: LedgerEntry, in fund: BudgetCategory) -> Bool { fund.fundBalanceDate.map { entry.date < $0 } ?? false }
+                let purchases = all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && $0.category == name && isReflected($0, in: line) != isReflected($0, in: destination) }
+                addToFundOrGoal(destination.name, amount: max(0, line.fundBalance + purchases.reduce(0) { $0 + (isReflected($1, in: line) ? $1.amount : -$1.amount) }), categories: lines, goals: goals)
+            }
             moveEntries(from: name, to: destination.name, in: context)
         } else {
             for item in all(PauseItem.self, context) where item.category == name { item.category = nil }
@@ -169,17 +181,42 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
         context.delete(goal)
     }
 
+    /// Notes that a fund's balance was typed, so purchases it already reflects aren't taken off again (`NetCarry`). A lower balance, or a
+    /// new fund's, is what's in it now. A higher one may only add to the old figure, so purchases still to be taken off stay that way.
+    /// - Parameter old: the balance before; nil for a line that wasn't a fund.
+    static func balanceTyped(_ fund: BudgetCategory, was old: Double?, in context: ModelContext, now: Date = .now) {
+        if let old, abs(fund.fundBalance - old) < 0.005 { return }
+        let today = Calendar.current.startOfDay(for: now), tomorrow = Calendar.current.endOfDay(for: now)
+        let purchases = all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && $0.category == fund.name && $0.date < tomorrow }
+        let new = purchases.filter { entry in fund.fundBalanceDate.map { entry.date >= $0 } ?? true }
+        if let old {
+            // The fund paid for them as far as its balance came down. (A refund brings back what it paid.) Today's count again: the
+            // balance may have been typed between two of them.
+            var paid = fund.fundPaid, change = old - fund.fundBalance
+            let recent = purchases.filter { entry in (entry.date >= today || fund.fundBalanceDate.map { entry.date >= $0 } ?? true) && entry.amount * change > 0 }
+            for (month, amount) in Dictionary(recent.map { (Calendar.current.monthKey(for: $0.date), $0.amount) }, uniquingKeysWith: +).sorted(by: { $0.key > $1.key }) {
+                let part = amount > 0 ? min(max(0, change), amount) : max(min(0, change), amount)
+                paid[month, default: 0] += part; change -= part
+            }
+            fund.fundPaid = paid.mapValues { ($0 * 100).rounded() / 100 }
+        }
+        if let old, fund.fundBalance > old, new.total > 0.005 { return }
+        // One recorded today is reflected; one still to be recorded today isn't.
+        fund.fundBalanceDate = purchases.contains { $0.date >= today } ? tomorrow : today
+    }
     /// Money put in a fund or goal by hand that came out of this month's Net: recorded the way Assign Net does, so it isn't also
     /// counted as here. First what the fund's plan still wants this month, then extra.
-    static func recordMoved(_ amount: Double, to name: String, in context: ModelContext, now: Date = .now) {
-        let cents = (min(amount, NetAssignment.leftToAssign(in: context, now: now)) * 100).rounded() / 100
-        guard cents > 0.005 else { return }
+    /// - Parameter left: what was left to assign before the balance changed.
+    static func recordMoved(_ amount: Double, to name: String, left: Double, in context: ModelContext, now: Date = .now) {
+        let amount = (min(amount, left) * 100).rounded() / 100
+        guard amount > 0.005 else { return }
         let month = Calendar.current.startOfMonth(for: now), key = Calendar.current.monthKey(for: now), batch = UUID()
         let fund = all(BudgetCategory.self, context).first { $0.isFund && same($0.name, name) }, target = fund?.name ?? name
         let given = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == target }.reduce(0) { $0 + $1.amount }
-        let planned = (min(cents, max(0, (fund?.monthlyLimit ?? 0) - given)) * 100).rounded() / 100, extra = ((cents - planned) * 100).rounded() / 100
+        let planned = (min(amount, max(0, (fund?.monthlyLimit ?? 0) - given)) * 100).rounded() / 100, extra = ((amount - planned) * 100).rounded() / 100
         for (kind, value) in [(AllocationTarget.Kind.fund, planned), (.extra, extra)] where value > 0.005 {
-            context.insert(NetAllocation(batchID: batch, date: now, monthStart: month, target: target, kind: kind.rawValue, amount: value))
+            let allocation = NetAllocation(batchID: batch, date: now, monthStart: month, target: target, kind: kind.rawValue, amount: value)
+            allocation.byHand = true; context.insert(allocation)
         }
     }
 

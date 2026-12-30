@@ -136,8 +136,10 @@ struct LineEditView: View {
             && (kind != .fund || (planningNumber(balance.isEmpty ? "0" : balance) != nil && planningNumber(target.isEmpty ? "0" : target) != nil))
     }
     @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
+    /// The goal a new fund of this name would be one pot with.
+    private var joining: SavingsGoal? { kind == .fund && line?.isFund != true ? goals.first { same($0.name, BudgetNames.clean(name)) } : nil }
     /// How much more the fund holds than it did.
-    private var raise: Double { kind == .fund ? (planningNumber(balance) ?? 0) - (line?.isFund == true ? line?.fundBalance ?? 0 : 0) : 0 }
+    private var raise: Double { kind == .fund ? (planningNumber(balance) ?? 0) - (line?.isFund == true ? line?.fundBalance ?? 0 : joining?.saved ?? 0) : 0 }
     /// Until the person says: more in a fund they already had was most likely just moved there; what a new one holds was there before.
     private var cameFromNet: Bool { movedFromNet ?? (line?.isFund == true) }
     /// Entries already saved under the name being typed (from a line deleted earlier).
@@ -176,7 +178,8 @@ struct LineEditView: View {
                 if hasTargetDate { DatePicker("Target date", selection: $targetDate, displayedComponents: .date) }
             }
         } footer: {
-            Text(isTaxLine ? "Taxes keeps your tax reserve in this line, so its type can’t change." : kind.detail + (kind == .fund && pairedGoal != nil ? " It shares its balance and target with your goal of the same name." : ""))
+            Text(isTaxLine ? "Taxes keeps your tax reserve in this line, so its type can’t change." : kind.detail + (kind == .fund && (pairedGoal ?? joining) != nil ? " It shares its balance and target with your goal of the same name." : "")
+                 + (joining.map { $0.saved > 0.005 ? " That goal holds \($0.saved.moneyExact); leave the balance empty to keep it." : "" } ?? ""))
         }
         Section("Group") {
             Picker("Group", selection: $group) {
@@ -220,7 +223,7 @@ struct LineEditView: View {
         guard canSave, let planned = planningNumber(amount) else { return }
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
-        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0
+        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
         if let line {
             BudgetEditor.rename(line, to: new, in: context)
             if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
@@ -247,7 +250,8 @@ struct LineEditView: View {
             }
         }
         if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
-        if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, in: context) }
+        if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
+        if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]
         if line == nil || saved.groupName != chosenGroup {
             saved.groupName = chosenGroup
@@ -346,7 +350,9 @@ struct GoalEditView: View {
     /// Blank or "0" means zero; anything else must be a valid amount.
     private func amountOrZero(_ text: String) -> Double? { text.trimmingCharacters(in: .whitespaces).isEmpty ? 0 : planningNumber(text) }
     @State private var leftToAssign = 0.0; @State private var movedFromNet: Bool?
-    private var raise: Double { (amountOrZero(added) ?? 0) + (amountOrZero(saved) ?? 0) - (goal?.saved ?? 0) }
+    private var raise: Double { (amountOrZero(added) ?? 0) + (amountOrZero(saved) ?? 0) - (goal?.saved ?? joining?.fundBalance ?? 0) }
+    /// The fund a new goal of this name would share its balance with.
+    private var joining: BudgetCategory? { goal == nil ? categories.first { $0.isFund && same($0.name, BudgetNames.clean(name)) } : nil }
     private var cameFromNet: Bool { movedFromNet ?? (goal != nil) }
     private var fund: BudgetCategory? { goal.flatMap { goal in categories.first { $0.isFund && same($0.name, goal.name) } } }
     private var nameProblem: String? {
@@ -402,7 +408,7 @@ struct GoalEditView: View {
     }
     private func save() {
         guard canSave, let add = amountOrZero(added), let current = amountOrZero(saved), let goalTarget = Double(moneyInput: target) else { return }
-        let moved = cameFromNet && raise > 0.005 ? raise : 0
+        let moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0
         let new = BudgetNames.clean(name), total = ((current + add) * 100).rounded() / 100, item: SavingsGoal
         if let goal {
             guard goal.modelContext != nil, !goal.isDeleted else { dismiss(); return }
@@ -414,10 +420,11 @@ struct GoalEditView: View {
         item.saved = total; item.target = goalTarget; item.targetDate = date; item.icon = icon
         // Keep the same-named sinking fund (the Peace Number) in step: they are one pot of money.
         for fund in categories where fund.isFund && same(fund.name, new) {
-            if goal == nil, total == 0 { item.saved = fund.fundBalance } else { fund.fundBalance = item.saved }
+            let held = fund.fundBalance
+            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held, in: context) }
             fund.fundTarget = item.target
         }
-        if moved > 0 { BudgetEditor.recordMoved(moved, to: new, in: context) }
+        if moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
         do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
     }
 }

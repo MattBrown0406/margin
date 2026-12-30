@@ -129,14 +129,42 @@ import Testing
         income(9000, "net", day(-5))
         let fund = try all(BudgetCategory.self).first { $0.name == "Car fund" }!
         #expect(NetAssignment.leftToAssign(in: context, now: now) == 9000)
-        fund.fundBalance = 2000; BudgetEditor.recordMoved(2000, to: "car fund", in: context, now: now)
+        fund.fundBalance = 2000; BudgetEditor.recordMoved(2000, to: "car fund", left: 9000, in: context, now: now)
         #expect(try all(NetAllocation.self).map { "\($0.target) \($0.kind) \($0.amount)" }.sorted() == ["Car fund extra 1500.0", "Car fund fund 500.0"])
         #expect(try facts().leftToAssign == 7000 && toAssign() == 7000)
         // Never more than there is to assign, and a goal takes it all as extra.
-        BudgetEditor.recordMoved(50_000, to: "Peace", in: context, now: now)
+        BudgetEditor.recordMoved(50_000, to: "Peace", left: 7000, in: context, now: now)
         #expect(try toAssign() == 0 && all(NetAllocation.self).contains { $0.target == "Peace" && $0.kind == "extra" && $0.amount == 7000 })
-        BudgetEditor.recordMoved(10, to: "Peace", in: context, now: now)
+        BudgetEditor.recordMoved(10, to: "Peace", left: 0, in: context, now: now)
         #expect(try all(NetAllocation.self).count == 3)
+        #expect(try all(NetAllocation.self).allSatisfy(\.byHand))        // undoing gives the Net back and leaves the balance as typed
+    }
+
+    @Test func aTypedBalanceKnowsWhichPurchasesItReflects() throws {
+        income(6000, "net", day(-10))
+        let fund = try all(BudgetCategory.self).first { $0.name == "Car fund" }!
+        func type(_ balance: Double, _ now: Date? = nil) throws { let old = fund.fundBalance; fund.fundBalance = balance; BudgetEditor.balanceTyped(fund, was: old, in: context, now: now ?? self.now) }
+        func held(_ now: Date? = nil) throws -> Double { try facts(now).carry.held["Car fund"] ?? 0 }
+        try type(5000)
+        #expect(fund.fundBalanceDate == calendar.startOfDay(for: now) && fund.fundPaid.isEmpty)
+        // A $1,800 repair the same day, then the balance brought down to match: taken off once. The month's plan weighs it.
+        spend(1800, "Car fund", now); try type(3200)
+        #expect(fund.fundPaid == ["2026-11": 1800] && fund.fundBalanceDate == calendar.endOfDay(for: now))
+        #expect(try held() == 5000 && facts(date(12, 5)).carry.held["Car fund"] == 3200)
+        // Another later, before the balance is typed again; raising it meanwhile doesn't say that one is reflected.
+        spend(700, "Car fund", day(3)); try type(3300, day(4))
+        #expect(fund.fundBalanceDate == calendar.endOfDay(for: now) && fund.fundPaid == ["2026-11": 1800])
+        #expect(try held(date(12, 5)) == 2600)
+        try type(2600, day(5))
+        #expect(fund.fundPaid == ["2026-11": 2500]); #expect(try held(date(12, 5)) == 2600)
+    }
+
+    @Test func aTaxPaymentBiggerThanTheReserveTakesTheRestFromNet() throws {
+        income(9000, "net", day(-10)); allocate(500, "Tax reserve", "tax", day(-9))
+        let before = try facts(date(12, 3)).carry.money
+        context.insert(EstimatedTaxPayment(date: day(-1), amount: 2000, taxYear: 2026, isState: false, reserveUsed: 500))
+        #expect(try facts(date(12, 3)).carry.money == before - 1500)
+        #expect(try facts().forecast[1].covered == before - 1500)
     }
 
     @Test func withNoPayRecordedThePlanStandsAlone() throws {

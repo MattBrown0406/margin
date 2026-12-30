@@ -52,6 +52,10 @@ import SwiftData
     var dueDay: Int?
     var isFund: Bool = false
     var fundBalance: Double = 0
+    /// The balance was last typed knowing about purchases before this moment. Nil if it never was (or by an older version).
+    var fundBalanceDate: Date?
+    /// How much of its recorded purchases the fund itself paid, by month ("2026-11"): what the balance was lowered by for them.
+    var fundPaidJSON: String?
     var fundTarget: Double = 0
     var fundTargetDate: Date?
     /// Records that existed before this field get `distantPast`, so they win de-duplication.
@@ -477,6 +481,8 @@ enum StarterBudget {
     /// An `AllocationTarget.Kind` raw value, or `rollover` for last month's leftover moved to a fund.
     var kind: String = ""
     var amount: Double = 0
+    /// Recorded because the person raised the balance themselves: the money was in it already, so undoing leaves the balance alone.
+    var byHand: Bool = false
 
     init(batchID: UUID, date: Date, monthStart: Date, target: String, kind: String, amount: Double) {
         self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.current.monthKey(for: monthStart)

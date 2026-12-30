@@ -21,6 +21,9 @@ private struct Person {
     var reserve = 0.0
     /// What the app stores as each fund's balance ("In it now" in the line editor).
     var shown: [String: Double] = [:]
+    /// When each balance was last typed (`fundBalanceDate`).
+    var typedAt: [String: Date] = [:]
+    var paid: [String: [String: Double]] = [:]
     var reserveAdjustment = 0.0
     var entries: [LedgerEntry] = []
     var assigned: [NetAssigned] = []
@@ -50,6 +53,8 @@ struct Levers {
     var stablePlan = true
     /// The plan's monthly amount put in a fund by typing its balance is recorded, as the editor does when told it came from Net.
     var recordsHandMoves = false
+    /// Balances are typed to what the fund really holds, and the app knows when.
+    var knowsWhenTyped = false
     var rollovers = true
     var taxReserve = true
     var fundLines = true
@@ -90,12 +95,26 @@ struct Levers {
             p.reserve = p.reserveAdjustment
 
             var habit: [String: Int] = [:], lowers: [String: Bool] = [:], stale: [String: Bool] = [:]
-            for f in funds { habit[f] = Int(p.roll(0...2)); lowers[f] = p.chance(60); stale[f] = p.chance(20) }
+            for f in funds { habit[f] = Int(p.roll(0...2)); lowers[f] = p.chance(60); stale[f] = p.chance(20) && !levers.knowsWhenTyped }
 
             let months = levers.manyMonths ? Int(p.roll(1...15)) : Int(p.roll(1...3))
             let endMonth = p.chance(30) ? d(2027, 1, 1, 0) : d(2026, 12, 1, 0)
             let now = utc.date(byAdding: .day, value: Int(p.roll(0...20)), to: endMonth)!.addingTimeInterval(12 * 3600)
 
+            /// `BudgetEditor.balanceTyped`.
+            func type(_ fund: String, _ date: Date) {
+                guard levers.knowsWhenTyped, funds.contains(fund), let old = p.shown[fund], let now = p.fundCash[fund], abs(old - now) > 0.004 else { return }
+                p.shown[fund] = now
+                let new = p.entries.filter { entry in entry.category == fund && (p.typedAt[fund].map { entry.date >= $0 } ?? true) }
+                var change = old - now
+                let recent = p.entries.filter { entry in entry.category == fund && entry.amount * change > 0 && (entry.date >= utc.startOfDay(for: date) || p.typedAt[fund].map { entry.date >= $0 } ?? true) }
+                for (month, amount) in Dictionary(recent.map { (utc.monthKey(for: $0.date), $0.amount) }, uniquingKeysWith: +).sorted(by: { $0.key > $1.key }) {
+                    let part = amount > 0 ? min(max(0, change), amount) : max(min(0, change), amount)
+                    p.paid[fund, default: [:]][month, default: 0] += part; change -= part
+                }
+                if now > old, new.total > 0.005 { return }
+                p.typedAt[fund] = utc.endOfDay(for: date)
+            }
             func buy(_ amount: Double, _ category: String, _ date: Date) {
                 var fromFund = 0.0, fromReserve = 0.0
                 if funds.contains(category) { fromFund = min(p.fundCash[category] ?? 0, amount) }
@@ -104,8 +123,9 @@ struct Levers {
                 p.fundCash[category] = (p.fundCash[category] ?? 0) - fromFund
                 p.reserve -= fromReserve
                 p.checking -= amount - fromFund - fromReserve
-                if lowers[category] == true { p.shown[category] = max(0, (p.shown[category] ?? 0) - fromFund) }
+                if !levers.knowsWhenTyped, lowers[category] == true { p.shown[category] = max(0, (p.shown[category] ?? 0) - fromFund) }
                 p.entries.append(spend(amount, category, date))
+                if lowers[category] == true { type(category, date) }
                 p.open.append((amount, category, fromFund, fromReserve, date))
             }
 
@@ -173,20 +193,21 @@ struct Levers {
                             p.fundCash[category] = (p.fundCash[category] ?? 0) + fund
                             if category == taxName { p.reserve += res }
                             p.checking += amount - fund - res
-                            if lowers[category] == true { p.shown[category] = (p.shown[category] ?? 0) + fund }
+                            if !levers.knowsWhenTyped, lowers[category] == true { p.shown[category] = (p.shown[category] ?? 0) + fund }
                         } else {
                             p.checking += amount
                         }
                         p.entries.append(spend(-amount, category, date))
+                        if lowers[category] == true { type(category, date) }
                     }
-                    if levers.correctsByHand, p.chance(2) { let f = p.pick(funds); p.shown[f] = p.fundCash[f] }
+                    if levers.correctsByHand, p.chance(2) { let f = p.pick(funds); if levers.knowsWhenTyped { type(f, date) } else { p.shown[f] = p.fundCash[f] } }
                 }
             }
 
             var balances = p.shown
             balances[taxName] = p.reserveAdjustment + p.setAside.values.reduce(0, +) + p.assigned.filter { $0.kind == "tax" }.reduce(0) { $0 + $1.amount }
             let c = NetCarry.carry(nets: p.entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: p.entries, lines: lines,
-                                   assigned: p.assigned, taxLineName: taxName, setAside: p.setAside, balances: balances,
+                                   assigned: p.assigned, taxLineName: taxName, setAside: p.setAside, balances: balances, balancesAt: p.typedAt, fundPaid: p.paid,
                                    moved: p.moved, taxPaid: p.taxPaid, now: now, calendar: utc)
             let counted = c.money + c.unspent + c.held.values.reduce(0, +)
             let real = p.realCash
@@ -217,6 +238,12 @@ struct Levers {
     /// The plan's amounts edited today, applied backwards over the window.
     @Test func planEditedToday() {
         let f = run(rounds: 1500, seed: 0xC0FFEE, levers: Levers(refunds: false, stablePlan: false, recordsHandMoves: true), label: "plan-edited")
+        #expect(f.isEmpty, "\(f)")
+    }
+
+    /// Balances typed after most purchases and refunds. (Over 6,000 of these, one with dozens of refunds came out $342 high.)
+    @Test func typedBalances() {
+        let f = run(rounds: 1500, seed: 0x5AFE, levers: Levers(correctsByHand: true, recordsHandMoves: true, knowsWhenTyped: true), label: "typed")
         #expect(f.isEmpty, "\(f)")
     }
 

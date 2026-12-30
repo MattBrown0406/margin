@@ -30,7 +30,7 @@ enum PurchaseSplit {
         let total = cents(amount), whole = [SplitPart(category: category, cents: total)]
         guard let saved = stored(text), saved.scope == scope, total != 0 else { return whole }
         let sign = total < 0 ? -1 : 1
-        guard saved.parts.allSatisfy({ $0.cents * sign > 0 && !$0.category.isEmpty }) else { return whole }
+        guard saved.parts.allSatisfy({ ($0.cents > 0) == (sign > 0) && $0.cents != 0 && $0.cents != .min && !$0.category.isEmpty }) else { return whole }
         var left = total * sign
         for part in saved.parts {
             let (rest, overflow) = left.subtractingReportingOverflow(part.cents * sign)

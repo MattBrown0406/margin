@@ -60,7 +60,7 @@ struct LogExpenseIntent: AppIntent {
         guard let spoken = spoken?.trimmingCharacters(in: .whitespaces), !spoken.isEmpty else {
             let names = categories.sorted { $0.name < $1.name }
             let usual = history.current("Personal")
-            return (names.first { $0.name == usual }?.name ?? names.first(where: \.isFlexible)?.name ?? names.first?.name ?? "Personal", "personal")
+            return (names.first { $0.name == usual }?.name ?? names.first(where: \.isFlexible)?.name ?? names.first { !$0.isFund }?.name ?? "Personal", "personal")
         }
         if let match = categories.first(where: { $0.name.caseInsensitiveCompare(spoken) == .orderedSame }) { return (match.name, "personal") }
         if let business = businessCategoryNames.first(where: { $0.caseInsensitiveCompare(spoken) == .orderedSame }) { return (business, "business") }

@@ -52,7 +52,7 @@ struct MoneyFacts {
         let expected = BookedJob.expectedIncome(bookedJobs, entries: entries)
         carry = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)
         leftToAssign = NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
-        let spokenFor = Affordability.spokenFor(entries: entries, lines: lines, assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
+        let spokenFor = Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(NetAssignment.paid(taxPayments, now: now), entries: entries, lines: lines, taxLineName: taxLineName), lines: lines, assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
                                                 taxLineName: taxLineName, taxFromGross: taxFromGrossThisMonth, held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now)
         plannedFromNetThisMonth = max(0, planned - taxFromGrossThisMonth - carry.paidAheadTotal)
         forecast = CashFlowForecast.months(entries: entries, booked: expected, plannedMonthly: planned, now: now, count: months,
@@ -149,8 +149,13 @@ enum NetAssignment {
         return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
+                       balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
+                       fundPaid: Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundPaid) }, uniquingKeysWith: { $0.merging($1, uniquingKeysWith: +) }),
                        moved: allocations.filter { $0.kind == AllocationKinds.rollover }.map { NetAssigned(month: calendar.monthKey(for: $0.date), target: $0.target, kind: $0.kind, amount: $0.amount) },
-                       taxPaid: taxPayments.map { ($0.date, $0.amount, $0.reserveUsed) }, now: now)
+                       taxPaid: paid(taxPayments, now: now), now: now)
+    }
+    static func paid(_ payments: [EstimatedTaxPayment], now: Date = .now) -> [(date: Date, amount: Double, fromReserve: Double)] {
+        EstimatedTaxPayment.posted(payments, through: now).map { ($0.date, $0.amount, $0.reserveUsed) }
     }
     /// Last month's unspent flexible money, less what has since been moved to a fund.
     static func unspent(_ carry: NetCarry.Carry, allocations: [NetAllocation], now: Date = .now) -> Double {
@@ -225,9 +230,9 @@ struct RolloverCard: View {
         let rolled = allocations.filter { $0.monthKey == previousKey && $0.kind == "rollover" }.reduce(0) { $0 + $1.amount }
         // What last month passed on can be assigned this month instead, so it isn't leftover to roll.
         let settings = FinanceSettings.pick(settingsList), entries = transactions.ledgerEntries
-        let carried = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings).money
+        let carry = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings)
         let carriedBefore = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: previousMonth).money
-        return NetCarry.leftover(flexibleLeft: flexibleLeft, received: net, carriedIn: carriedBefore, spent: personalSpend, saved: setAside, carriedOut: carried, rolled: rolled)
+        return min(NetAssignment.unspent(carry, allocations: allocations), NetCarry.leftover(flexibleLeft: flexibleLeft, received: net, carriedIn: carriedBefore, spent: personalSpend, saved: setAside, carriedOut: carry.money, rolled: rolled))
     }
     private var funds: [String] { categories.filter(\.isFund).map(\.name).sorted() }
 
@@ -267,7 +272,7 @@ struct MovedFromNetToggle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("This came from Net recorded here", isOn: $isOn).accessibilityIdentifier("movedFromNet")
-            Text(isOn ? "Takes \(min(raise, left).moneyExact) off what’s left to assign. You can undo it in Assign Net." : "Use this if the money was already saved. What’s left to assign stays the same.").font(.caption).foregroundStyle(.secondary)
+            Text(isOn ? "Takes \(min(raise, left).moneyExact) off what’s left to assign. Undo that part in Assign Net." : "Off means the money was already saved, so what’s left to assign stays the same.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -395,7 +400,7 @@ struct AssignNetView: View {
     private func undo(_ batch: [NetAllocation]) {
         for allocation in batch {
             switch AllocationTarget.Kind(rawValue: allocation.kind) {
-            case .fund, .extra: addToFundOrGoal(allocation.target, amount: -allocation.amount, categories: categories, goals: goals)
+            case .fund where !allocation.byHand, .extra where !allocation.byHand: addToFundOrGoal(allocation.target, amount: -allocation.amount, categories: categories, goals: goals)
             default: break
             }
             context.delete(allocation)

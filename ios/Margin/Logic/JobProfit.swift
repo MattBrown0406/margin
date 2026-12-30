@@ -92,7 +92,7 @@ enum ScheduleC {
         for expense in inYear where expense.isBusinessExpense {
             let mapped = lineForCategory[expense.category] ?? otherLine
             var row = spent[mapped.line] ?? (mapped.label, 0, 0)
-            if mapped.line == "24b" { row.meals += expense.amount; row.amount += expense.amount * mealsDeductibleShare } else { row.amount += expense.amount }
+            if mapped.line == "24b" { row.meals += expense.amount; row.amount += (expense.amount * mealsDeductibleShare * 100).rounded() / 100 } else { row.amount += expense.amount }
             spent[mapped.line] = row
         }
         let order = ["8", "9", "11", "15", "17", "24a", "24b", "27b"]

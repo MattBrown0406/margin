@@ -10,7 +10,7 @@ const json = (res, status, body) => { const data = JSON.stringify(body); res.wri
 const cleanText = (value, max = 100) => typeof value === 'string' ? value.trim().slice(0, max).toWellFormed() : '';
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 async function body(req) { let size = 0, chunks = []; for await (const chunk of req) { size += chunk.length; if (size > 32768) throw httpError(413, 'Request body too large'); chunks.push(chunk); } if (!chunks.length) return {}; try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {}; } catch { throw httpError(400, 'Invalid JSON'); } }
-const mapAccount = a => ({ id: a.account_id, name: cleanText(a.name), officialName: cleanText(a.official_name), type: a.type, subtype: a.subtype, mask: cleanText(a.mask, 8), currentBalance: a.balances?.current ?? null, availableBalance: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || 'USD' });
+const mapAccount = a => ({ id: a.account_id, name: cleanText(a.name), officialName: cleanText(a.official_name), type: a.type ?? 'other', subtype: a.subtype, mask: cleanText(a.mask, 8), currentBalance: a.balances?.current ?? null, availableBalance: a.balances?.available ?? null, currency: a.balances?.iso_currency_code || a.balances?.unofficial_currency_code || 'USD' });
 const mapTransaction = t => ({ id: t.transaction_id, accountId: t.account_id, name: cleanText(t.merchant_name || t.name), amount: t.amount, currency: t.iso_currency_code || t.unofficial_currency_code || undefined, date: t.authorized_date || t.date, pending: Boolean(t.pending), category: t.personal_finance_category?.primary || 'GENERAL_MERCHANDISE' });
 // Plaid no longer knows this Item, so there is nothing left to revoke remotely.
 const ALREADY_REMOVED = new Set(['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN']);
@@ -115,7 +115,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         // ?refresh=1 asks Plaid for the latest balances first; a bank that can't be reached keeps its saved ones, marked stale.
         const refresh = searchParams.get('refresh') === '1', stale = new Set();
         if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
-          try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount) }); }
+          try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount), requiresAttention: false }); }
           catch (error) { stale.add(itemId); if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); }
         }));
         const user = await store.getUser(userId);

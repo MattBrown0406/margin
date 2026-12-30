@@ -111,5 +111,7 @@ test('asking for fresh balances asks the bank, and says when one could not be re
     balance = 2000; failing = 'token-i2';
     assert.deepEqual(await load(''), [[5000, undefined, false], [5000, undefined, false]]);
     assert.deepEqual(await load('?refresh=1'), [[2000, false, false], [5000, true, true]]);
+    failing = undefined;     // signed in again: the bank answering is proof enough, or the app would never sync it by itself again
+    assert.deepEqual(await load('?refresh=1'), [[2000, false, false], [2000, false, false]]);
   } finally { await f.close(); }
 });

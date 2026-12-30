@@ -54,13 +54,15 @@ Margin answers one useful daily question: **What can I safely spend today and st
 ### How received money is counted
 
 - Net counts from the day it reaches the personal account. A future-dated entry counts from its date.
-- Each month's Net pays for that month's plan first; what's beyond the plan carries into the next. Net from the last five days of a month is for the next one.
-- Money already spent, assigned, moved to a fund or set aside for tax doesn't carry, so no dollar counts in two months (`NetCarry` in `ios/Margin/Logic/NetAllocation.swift`).
+- Each month's Net pays for that month's plan first; what's beyond the plan carries into the next. Net from the last five days of a month can help cover that month while it lasts; from the 1st, whatever of it wasn't spent or promised is for the new one.
+- Money already spent, assigned, moved to a fund or set aside for tax doesn't carry, so a dollar that has gone never counts again (`NetCarry` in `ios/Margin/Logic/NetAllocation.swift`).
 - A purchase from a sinking fund, or a tax payment, comes out of what was saved for it. Anything past that came out of Net, so it counts as gone.
+- A fund's balance, once typed in this version, is taken as knowing about purchases recorded up to then; later ones come off it, and what the balance came down by is what the fund paid (Net paid the rest). A balance never typed is taken as never lowered for a purchase.
+- A tax payment bigger than the reserve takes the rest from Net.
 - A sinking fund can pay for what its balance says it holds, or what the plan has put in it, whichever is more, but never both added together, since a balance kept up by hand already includes the plan's amount.
 - A refund of an earlier month's purchase gives back what that purchase took beyond its month's plan. It doesn't make this month's everyday budget bigger.
 - Raising a fund's or goal's balance by hand asks whether the money came from Net recorded here. If so it's recorded like any other assignment, so it can't also be left to assign.
-- Carried money and funds together are capped at what the account and the funds could really hold, followed day by day. Two simulators replay made-up histories with known cash to check it. The one thing they can't see is a hand-typed balance nobody said came from Net: that is taken as money saved before.
+- Carried money and funds together are capped at what the account and the funds could really hold, followed day by day. Two simulators replay made-up histories with known cash to check it. One history in 6,000, with dozens of refunds from funds whose balances were also typed, still came out $342 high. What they can't see is a balance raised by hand that nobody said came from Net: that is taken as money saved before.
 - Net saved beyond the plan (extra sent to a fund or goal) isn't available to the plan any more.
 - Safe to Spend is held to what received money covers after the rest of the plan. What last month's plan left unspent, a paycheck from the income buffer, and Net assigned to everyday spending all count as here. With no Net ever recorded, it goes by the plan alone.
 - The tax planner still projects the year's profit from its pace so far, since that is an estimate of what will be owed, not money to spend.
@@ -108,13 +110,13 @@ The app now uses capabilities that need a paid Apple Developer team. In Xcode, s
 | iCloud › CloudKit | `iCloud.com.mattbrown.margin` | Backup and sync |
 | App Groups (app and widget) | `group.com.mattbrown.margin` | Sharing today's numbers with the widget |
 | Sign in with Apple | — | Signing in to the bank service and Ask Stabilis |
-| Background Modes › Remote notifications | — | CloudKit sync pushes |
+| Push Notifications (`aps-environment`) and Background Modes › Remote notifications | — | CloudKit sync pushes |
 
 Before a TestFlight or App Store build, open the CloudKit Console and **deploy the schema from Development to Production**; otherwise production sync fails silently. New record types (FinanceSettings, Debt, Asset, NetWorthSnapshot, NetAllocation, EstimatedTaxPayment, MerchantRule, ClosedMonth, `MileageTrip`, `LineChange`) and new fields need this deploy too. Run the app once in Development after any model change so the schema is up to date.
 
-The ten-features update (this PR) is additive only — no existing field was renamed, removed, retyped, or made unique, so upgrading never loses or changes existing data. New record types: `MileageTrip` (date, miles, isRoundTrip, purpose, destination, jobID, createdAt) and `LineChange` (id, kind, fromName, toName, removed, changedAt — one per rename/deletion of a budget line or goal). New fields: `Transaction.splitsJSON` (optional); `BudgetCategory.sortOrder`, `.addedByHand`, `.canWait`, `.waitOrder`, `.leanOriginalLimit`, `.leanTrimmedLimit`, `.leanUntilMonthKey` (all defaulted); `SavingsGoal.addedByHand` (defaulted); `FinanceSettings.remindWeekly` (defaulted); `PauseItem.category`, `.status`, `.decidedAt` (the model itself predates this PR; these three fields are new and optional/defaulted). Deploy these to Production the same way as any other schema change.
+The ten-features update (this PR) is additive only — no existing field was renamed, removed, retyped, or made unique, so upgrading never loses or changes existing data. New record types: `MileageTrip` (date, miles, isRoundTrip, purpose, destination, jobID, createdAt) and `LineChange` (id, kind, fromName, toName, removed, changedAt — one per rename/deletion of a budget line or goal). New fields: `Transaction.splitsJSON` (optional); `BudgetCategory.sortOrder`, `.addedByHand`, `.canWait`, `.waitOrder`, `.leanOriginalLimit`, `.leanTrimmedLimit`, `.leanUntilMonthKey` (all defaulted); `SavingsGoal.addedByHand` (defaulted); `FinanceSettings.remindWeekly` (defaulted); `BudgetCategory.fundBalanceDate` and `.fundPaidJSON` (optional); `NetAllocation.byHand` (defaulted); `PauseItem.category`, `.status`, `.decidedAt` (the model itself predates this PR; these three fields are new and optional/defaulted). Deploy these to Production the same way as any other schema change.
 
-If you change the bundle prefix, update `ios/Margin/Margin.entitlements`, `ios/MarginWidget/MarginWidget.entitlements`, and `WidgetSnapshot.appGroup`. Without iCloud the app quietly keeps data on the device; sync can also be turned off in Settings.
+If you change the bundle prefix, update `project.yml` (then run `xcodegen generate`), `ios/Margin/Margin.entitlements`, `ios/MarginWidget/MarginWidget.entitlements`, `WidgetSnapshot.appGroup`, and `APPLE_BUNDLE_ID` in `render.yaml` (otherwise the bank service refuses every sign-in). Without iCloud the app quietly keeps data on the device; sync can also be turned off in Settings.
 
 New installs start with the starter budget only (no sample transactions), because with iCloud sync sample entries would reach every device.
 
@@ -133,7 +135,7 @@ cd backend && npm test
 
 ## Deploying the bank service (Render)
 
-`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). Everything else is preset, except what OAuth banks (Bank of America among them) need in Plaid Production: a redirect address registered with Plaid and set as `PLAID_REDIRECT_URI`, plus an associated domain in the app. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
+`render.yaml` sets up the service: Render > **New** > **Blueprint** > this repository. When asked, enter `PLAID_CLIENT_ID`, `PLAID_SECRET` (the sandbox secret to start), and `TOKEN_ENCRYPTION_KEY` (`openssl rand -hex 32`; keep a copy). `ANTHROPIC_API_KEY` turns on Ask Stabilis; without it, it answers that it isn’t set up. `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` let deleting an account revoke its Apple sign-in, which App Review requires: set them before real people sign in, since earlier sign-ins can’t be revoked later. The rest is preset, except what OAuth banks (Bank of America among them) need in Plaid Production: a redirect address registered with Plaid and set as `PLAID_REDIRECT_URI`, plus an associated domain in the app. Once it's live, put its `https://….onrender.com` address in the app's `MARGIN_API_BASE_URL` build setting. Switch `PLAID_ENV` to `production` (with the production secret) once Plaid approves Production.
 
 ## Secure bank service
 
