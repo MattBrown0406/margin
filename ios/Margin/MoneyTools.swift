@@ -16,7 +16,7 @@ struct MoneyFacts {
     /// The earliest booked job still expected to pay after `now`.
     let nextIncome: Date?
 
-    init(transactions: [Transaction], categories: [BudgetCategory], bookedJobs: [BookedJob], allocations: [NetAllocation], settings: FinanceSettings?,
+    init(transactions: [Transaction], categories: [BudgetCategory], bookedJobs: [BookedJob], allocations: [NetAllocation], trips: [MileageTrip], settings: FinanceSettings?,
          now: Date = .now, months: Int = 6) {
         let calendar = Calendar.current
         entries = transactions.ledgerEntries
@@ -30,7 +30,7 @@ struct MoneyFacts {
         // Bookings are expected to have tax set aside too only for someone who has done so in the last year.
         let yearAgo = calendar.date(byAdding: .year, value: -1, to: now) ?? now
         let setsAside = setAsides.contains { $0.date >= yearAgo }
-        let rate = setsAside ? EstimatedTax.forecastSetAsideRate(entries: entries, profile: settings?.taxProfile ?? TaxProfile(), now: now) : 0
+        let rate = setsAside ? EstimatedTax.forecastSetAsideRate(entries: entries, trips: trips.entries(bookings: bookedJobs), profile: settings?.taxProfile ?? TaxProfile(), now: now) : 0
         // A typical month's set-aside: the rate applied to the last year's average monthly Gross.
         let yearGrosses = entries.filter { $0.isGross && $0.date >= yearAgo && $0.date < calendar.endOfDay(for: now) }
         // Averaged over the months the ledger actually covers (bank history may only reach back a few months), at most
@@ -59,7 +59,7 @@ struct MoneyField: View {
 
 // MARK: - Today entry points
 
-/// The four planning tools, reachable from Today.
+/// The planning tools, reachable from Today.
 struct MoneyToolsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -69,6 +69,8 @@ struct MoneyToolsCard: View {
                 tool("Taxes", "percent") { TaxPlannerView() }
                 tool("Debt payoff", "creditcard.fill") { DebtPayoffView() }
                 tool("Net worth", "chart.line.uptrend.xyaxis") { NetWorthView() }
+                tool("Mileage", "car.fill") { MileageView() }
+                tool("Week in review", "calendar") { CheckInView() }
             }
         }.marginCard()
     }
@@ -198,6 +200,7 @@ struct AssignNetView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query(sort: \NetAllocation.date, order: .reverse) private var allocations: [NetAllocation]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var trips: [MileageTrip]
     /// Amounts the person typed over the suggestion, by line id.
     @State private var overrides: [String: String] = [:]
 
@@ -220,7 +223,7 @@ struct AssignNetView: View {
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)
         for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, planned: category.monthlyLimit, in: .now, entries: entries, now: .now) } }
         let targets = NetAllocator.targets(lines: categories.map(\.planLine), taxLineName: settings?.taxLineName ?? "Tax reserve", assigned: assigned, spent: spent)
-        let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
+        let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: settings)
         let surplus = settings.map(\.surplusTarget).flatMap { surplusOptions.contains($0) ? $0 : nil }
         return NetAllocator.suggest(amount: left, targets: targets, now: .now, nextIncome: facts.nextIncome, surplusTarget: surplus)
     }
@@ -329,10 +332,11 @@ struct SteadyPaycheckView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var trips: [MileageTrip]
 
     var body: some View {
         Form {
-            if let settings = FinanceSettings.pick(settingsList) { SteadyPaycheckForm(settings: settings, facts: MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)) }
+            if let settings = FinanceSettings.pick(settingsList) { SteadyPaycheckForm(settings: settings, facts: MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: settings)) }
         }
         .numberPadDone().navigationTitle("Steady paycheck")
         .task { _ = FinanceSettings.current(in: context) }

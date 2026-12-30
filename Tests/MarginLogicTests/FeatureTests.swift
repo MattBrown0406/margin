@@ -256,7 +256,8 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
             BankReview.shouldSync(enabled: enabled, signedIn: signedIn, lastKnownConnected: connected, lastSuccess: ok.map { now.addingTimeInterval(-$0) }, lastAttempt: tried.map { now.addingTimeInterval(-$0) }, now: now)
         }
         #expect(ask())
-        #expect(!ask(false)); #expect(!ask(true, false)); #expect(!ask(true, true, false))
+        #expect(!ask(false)); #expect(!ask(true, false))
+        #expect(!ask(true, true, false, ok: 23 * 3600)); #expect(ask(true, true, false, ok: 25 * 3600))
         #expect(ask(true, true, nil))
         #expect(!ask(ok: 3600, tried: 3600)); #expect(ask(ok: 4 * 3600, tried: 4 * 3600))
         #expect(!ask(ok: 4 * 3600, tried: 60)); #expect(ask(ok: 4 * 3600, tried: 1000))      // a failed try waits 15 minutes
@@ -303,26 +304,28 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
 }
 
 @Suite struct MileageTests {
-    /// irs.gov/tax-professionals/standard-mileage-rates and IR-2026-155 (Dec 28, 2026), read December 30, 2026.
+    /// irs.gov/tax-professionals/standard-mileage-rates, read December 30, 2026. No 2027 rate is published yet.
     @Test func ratesMatchTheIRSByTripDate() {
         func rate(_ y: Int, _ m: Int, _ day: Int) -> Double { MileageRate.on(d(y, m, day), calendar: utc).rate.perMile }
         #expect(rate(2026, 1, 1) == 0.725); #expect(rate(2026, 6, 30) == 0.725)
         #expect(rate(2026, 7, 1) == 0.76); #expect(rate(2026, 12, 31) == 0.76)
-        #expect(rate(2027, 1, 1) == 0.765); #expect(rate(2027, 12, 31) == 0.765)
         #expect(rate(2025, 5, 5) == 0.70); #expect(rate(2024, 5, 5) == 0.67); #expect(rate(2023, 5, 5) == 0.655)
         #expect(MileageRate.on(d(2026, 3, 1), calendar: utc).rate.label == "72.5¢"); #expect(MileageRate.on(d(2026, 8, 1), calendar: utc).rate.label == "76¢")
     }
     @Test func aYearWithoutAnOfficialRateSaysSo() {
+        // 2027 has no published rate yet either: it must fall back to the newest known rate (76¢), not invent one.
+        let next = MileageRate.on(d(2027, 2, 1), calendar: utc)
         let later = MileageRate.on(d(2028, 2, 1), calendar: utc), earlier = MileageRate.on(d(2020, 2, 1), calendar: utc)
-        #expect(!later.isPublished && later.rate.tenthsOfCent == 765)
+        #expect(!next.isPublished && next.rate.tenthsOfCent == 760)
+        #expect(!later.isPublished && later.rate.tenthsOfCent == 760)
         #expect(!earlier.isPublished && earlier.rate.from == "2023-01-01")
-        #expect(MileageLog.summary([MileageEntry(date: d(2028, 2, 1), miles: 10)], calendar: utc).usesFallback)
-        #expect(ScheduleC.report(entries: [], trips: [MileageEntry(date: d(2028, 2, 1), miles: 10)], year: 2028, calendar: utc).lines[0].note?.contains("confirm") == true)
+        #expect(MileageLog.summary([MileageEntry(date: d(2027, 2, 1), miles: 10)], calendar: utc).usesFallback)
+        #expect(ScheduleC.report(entries: [], trips: [MileageEntry(date: d(2027, 2, 1), miles: 10)], year: 2027, calendar: utc).lines[0].note?.contains("confirm") == true)
     }
     @Test func theRatePeriodsHaveNoGapsOrOverlaps() {
         let sorted = MileageRate.published.sorted { $0.from < $1.from }
         var day = d(2023, 1, 1)
-        while day < d(2028, 1, 1) {
+        while day < d(2027, 1, 1) {
             let key = utc.dayKey(for: day)
             #expect(sorted.filter { $0.from <= key && key <= $0.through }.count == 1)
             day = utc.date(byAdding: .day, value: 1, to: day)!
@@ -331,7 +334,7 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
     @Test func deductionsAreExactToTheCent() {
         #expect(MileageEntry(date: d(2026, 3, 1), miles: 100).deduction(calendar: utc) == 72.5)
         #expect(MileageEntry(date: d(2026, 3, 1), miles: 33.3).deduction(calendar: utc) == 24.14)     // 24.1425
-        #expect(MileageEntry(date: d(2027, 3, 1), miles: 1).deduction(calendar: utc) == 0.77)         // 0.765
+        #expect(MileageEntry(date: d(2027, 3, 1), miles: 1).deduction(calendar: utc) == 0.76)         // fallback to the newest known (76¢) rate
         #expect(MileageEntry(date: d(2027, 3, 1), miles: -5).deduction(calendar: utc) == 0)
         #expect(MileageLog.total(oneWay: 21.35, roundTrip: true) == 42.7)
         #expect(MileageLog.total(oneWay: 21.35, roundTrip: false) == 21.35)

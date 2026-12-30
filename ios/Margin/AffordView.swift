@@ -43,6 +43,7 @@ struct AffordView: View {
     @Query private var allocations: [NetAllocation]
     @Query private var settingsList: [FinanceSettings]
     @Query private var lineChanges: [LineChange]
+    @Query private var trips: [MileageTrip]
     /// Ask Stabilis sends budget details to an outside AI provider, so the first use asks permission.
     @AppStorage("askAssistantConsent") private var askConsent = false
     @State private var confirmingAsk = false
@@ -52,7 +53,7 @@ struct AffordView: View {
     private var entries: [LedgerEntry] { transactions.ledgerEntries }
     private var safe: SafeToSpend { .compute(entries: entries, lines: categories.map(\.planLine), now: now) }
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now)
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList), now: now)
     }
     private var forecast: [ForecastMonth] { facts.forecast }
     private func spokenFor(_ facts: MoneyFacts) -> Affordability.SpokenFor {

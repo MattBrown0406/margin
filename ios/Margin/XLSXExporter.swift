@@ -7,8 +7,8 @@ struct MarginXLSXDocument: FileDocument {
     static var readableContentTypes: [UTType] { [contentType] }
     private var data: Data
 
-    init(transactions: [Transaction], categories: [BudgetCategory]) {
-        data = XLSXExporter.makeWorkbook(transactions: transactions, categories: categories)
+    init(transactions: [Transaction], categories: [BudgetCategory], trips: [MileageTrip], bookings: [BookedJob]) {
+        data = XLSXExporter.makeWorkbook(transactions: transactions, categories: categories, trips: trips, bookings: bookings)
     }
 
     init(data: Data) { self.data = data }
@@ -25,6 +25,8 @@ struct MarginXLSXDocument: FileDocument {
 private enum WorkbookCell {
     case text(String)
     case number(Double)
+    /// A plain number, not money (miles).
+    case quantity(Double)
 }
 
 private struct WorkbookSheet {
@@ -38,7 +40,7 @@ enum XLSXExporter {
         let personal: CloseBalance
         let business: CloseBalance
     }
-    static func makeWorkbook(transactions: [Transaction], categories: [BudgetCategory], reportMonth: Date = .now,
+    static func makeWorkbook(transactions: [Transaction], categories: [BudgetCategory], trips: [MileageTrip], bookings: [BookedJob], reportMonth: Date = .now,
                              close: Reconciliation? = nil) -> Data {
         let calendar = Calendar.current
         let periodEnd = calendar.dateInterval(of: .month, for: reportMonth)?.end ?? reportMonth
@@ -99,12 +101,24 @@ enum XLSXExporter {
         ]
 
         let entries = reportTransactions.ledgerEntries, year = calendar.component(.year, from: reportMonth)
-        var jobRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross"), .text("Job expenses"), .text("Profit"), .text("Margin"), .text("Net transferred")]]
-        for job in JobProfit.summaries(entries: entries, year: year, calendar: calendar).reversed() {
-            jobRows.append([.text(date(job.date)), .text(job.title), .number(job.gross), .number(job.expenses), .number(job.profit),
+        let driven = trips.entries(bookings: bookings).filter { $0.date < cutoff && calendar.component(.year, from: $0.date) == year }
+        let tripByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let jobTitles = Dictionary(transactions.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap { tx in tx.jobID.map { ($0, tx.title) } } + bookings.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        var mileageRows: [[WorkbookCell]] = [[.text("Date"), .text("Purpose"), .text("Where to"), .text("Job"), .text("Miles"), .text("IRS rate per mile"), .text("Deduction (not cash)")]]
+        for trip in driven.sorted(by: { ($0.date, $0.id.uuidString) < ($1.date, $1.id.uuidString) }) {
+            let rate = MileageRate.on(trip.date, calendar: calendar)
+            mileageRows.append([.text(date(trip.date)), .text(trip.purpose), .text(tripByID[trip.id]?.destination ?? ""), .text(trip.jobID.flatMap { jobTitles[$0] } ?? ""), .quantity(trip.miles),
+                                .text(rate.rate.label + (rate.isPublished ? "" : " (latest known; confirm)")), .number(trip.deduction(calendar: calendar))])
+        }
+        let mileage = MileageLog.summary(driven, calendar: calendar)
+        mileageRows.append([.text("Total"), .text(""), .text(""), .text(""), .quantity(mileage.miles), .text(""), .number(mileage.deduction)])
+
+        var jobRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross"), .text("Job expenses"), .text("Mileage deduction"), .text("Profit"), .text("Margin"), .text("Net transferred")]]
+        for job in JobProfit.summaries(entries: entries, trips: driven, year: year, calendar: calendar).reversed() {
+            jobRows.append([.text(date(job.date)), .text(job.title), .number(job.gross), .number(job.expenses), .number(job.mileage), .number(job.profit),
                             job.margin.map { .text($0.wholePercent) } ?? .text(""), .number(job.transferred)])
         }
-        let scheduleC = ScheduleC.report(entries: entries, year: year, calendar: calendar)
+        let scheduleC = ScheduleC.report(entries: entries, trips: driven, year: year, calendar: calendar)
         var scheduleRows: [[WorkbookCell]] = [[.text("Line"), .text("Schedule C item (\(year), year to date)"), .text("Amount"), .text("Note")],
                                               [.text("1"), .text("Gross receipts"), .number(scheduleC.grossReceipts), .text("")]]
         scheduleRows += scheduleC.lines.map { [.text($0.line), .text($0.label), .number($0.amount), .text($0.note ?? "")] }
@@ -119,6 +133,7 @@ enum XLSXExporter {
             WorkbookSheet(name: "Budget", rows: budgetRows),
             WorkbookSheet(name: "Category Totals", rows: categoryRows),
             WorkbookSheet(name: "Job Profit", rows: jobRows),
+            WorkbookSheet(name: "Mileage", rows: mileageRows),
             WorkbookSheet(name: "Schedule C", rows: scheduleRows)
         ]
         if let close {
@@ -161,7 +176,7 @@ enum XLSXExporter {
                 let style = rowIndex == 0 ? 1 : (isNumber(cell) ? 2 : 0)
                 switch cell {
                 case .text(let value): return "<c r=\"\(reference)\" t=\"inlineStr\" s=\"\(style)\"><is><t xml:space=\"preserve\">\(escape(value))</t></is></c>"
-                case .number(let value): return "<c r=\"\(reference)\" s=\"\(style)\"><v>\(value)</v></c>"
+                case .number(let value), .quantity(let value): return "<c r=\"\(reference)\" s=\"\(style)\"><v>\(value)</v></c>"
                 }
             }.joined()
             return "<row r=\"\(rowIndex + 1)\">\(cells)</row>"

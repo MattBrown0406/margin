@@ -6,6 +6,7 @@ struct RecurringChargesSection: View {
     @Environment(\.modelContext) private var context
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var trips: [MileageTrip]
     let transactions: [Transaction]; let categories: [BudgetCategory]; let bookedJobs: [BookedJob]
 
     private var settings: FinanceSettings? { FinanceSettings.pick(settingsList) }
@@ -14,7 +15,7 @@ struct RecurringChargesSection: View {
     }
 
     var body: some View {
-        let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
+        let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: settings)
         let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
         let entries = transactions.ledgerEntries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
