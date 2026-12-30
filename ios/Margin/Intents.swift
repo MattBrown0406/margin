@@ -81,7 +81,7 @@ struct SafeToSpendIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         if AppLock.hidesAmounts { return .result(dialog: "Stabilis is locked. Open the app to see what’s safe to spend, or allow Siri in its settings under App lock.") }
         let safe = try WidgetBridge.publish(from: MarginStore.shared.mainContext)
-        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleHere.money) flexible left for the next \(safe.daysLeft) days.\(safe.isHeldBack ? " That’s what your pay covers so far. \(safe.awaitingPay.money) of this month’s plan is still waiting for pay." : "")")
+        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleHere.money) flexible left for the next \(safe.daysLeft) days.\(safe.isHeldBack ? " That’s what’s here so far: \(safe.reason("this month’s plan"))." : "")")
     }
 }
 

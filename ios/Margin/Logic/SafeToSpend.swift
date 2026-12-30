@@ -6,17 +6,21 @@ struct FlexibleFunding: Codable, Equatable {
     var limit: Double
     /// Pay the month's plan is still waiting for.
     var awaitingPay: Double
+    /// What the plan lacks because this month's money went past it: a bill higher than its line, next month's bill paid now, or extra
+    /// saved. Nil in snapshots saved before this field.
+    var beyondPlan: Double? = nil
 
     /// - Parameters:
     ///   - planned: what the plan needs from Net this month. inHand: Net received for it, less what was saved beyond it.
     ///   - overspent: what has gone past the plan (a bill higher than its line, say): the rest of the plan can't use it.
     ///   - unspent: what last month's plan left unspent, which can pay for this month's first days.
-    ///   - assigned: Net already assigned to everyday spending, which is there whatever else is waiting, unless overspending took it.
-    ///   - unassigned: Net here that isn't assigned to anything, which overspending takes first.
-    static func of(flexible: Double, planned: Double, inHand: Double, overspent: Double = 0, unspent: Double, assigned: Double, unassigned: Double = 0) -> FlexibleFunding {
+    ///   - assigned: Net already assigned to everyday spending, which is there whatever else is waiting, as far as it's still here.
+    ///   - saved: what was saved beyond the plan (already out of `inHand`).
+    ///   - elsewhere: what this month's other lines have really had: paid, or assigned if that's more (`SpokenFor`).
+    static func of(flexible: Double, planned: Double, inHand: Double, overspent: Double = 0, saved: Double = 0, unspent: Double, assigned: Double, elsewhere: Double = 0) -> FlexibleFunding {
         let awaiting = min(max(0, planned), max(0, planned - inHand + max(0, overspent) - max(0, unspent))), waiting = awaiting > 0.005 ? awaiting : 0
-        let kept = assigned - max(0, overspent - max(0, unassigned))
-        return FlexibleFunding(limit: min(flexible, max(0, flexible - waiting, kept)), awaitingPay: waiting)
+        let beyond = min(waiting, max(0, overspent) + max(0, saved)), kept = min(assigned, max(0, inHand + saved + max(0, unspent) - elsewhere))
+        return FlexibleFunding(limit: min(flexible, max(0, flexible - waiting, kept)), awaitingPay: waiting - beyond, beyondPlan: beyond > 0.005 ? beyond : nil)
     }
 }
 
@@ -32,13 +36,21 @@ struct SafeToSpend: Equatable {
     var daysLeft: Int
     /// Left of the part received money pays for (`FlexibleFunding`); unlimited when no pay has been recorded to go by.
     var fundedLeft: Double = .infinity
-    /// Pay the month's plan is still waiting for.
+    /// Pay the month's plan is still waiting for, and what it lacks because money went past it (`FlexibleFunding`).
     var awaitingPay: Double = 0
+    var beyondPlan: Double = 0
 
     /// Flexible money that's really here.
     var flexibleHere: Double { min(flexibleLeft, fundedLeft) }
     /// Waiting for pay is holding today's amount down.
     var isHeldBack: Bool { flexibleHere < flexibleLeft - 0.005 }
+    var planLacks: Double { awaitingPay + beyondPlan }
+    /// Why the plan isn't covered: "$400 of December’s plan is still waiting for pay".
+    func reason(_ plan: String) -> String {
+        let pay = awaitingPay > 0.005 ? "\(awaitingPay.money) of \(plan) is still waiting for pay" : nil
+        let past = beyondPlan > 0.005 ? "\(beyondPlan.money) has gone past \(pay == nil ? plan : "it")" : nil
+        return [pay, past].compactMap { $0 }.joined(separator: " and ")
+    }
 
     /// - Parameter funding: nil for someone who has never recorded Net, who has only the plan to go by.
     static func compute(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, now: Date, calendar: Calendar = .current) -> SafeToSpend {
@@ -64,7 +76,7 @@ struct SafeToSpend: Equatable {
         let funded = funding.map { max(0, $0.limit - spent) } ?? .infinity
         // Never more than what's actually left (a refund today can push allowance − spentToday above it), or here.
         return SafeToSpend(safeToday: min(flexibleLeft, funded, max(0, allowance - spentToday)), dailyAllowance: allowance, spentToday: spentToday,
-                           flexibleLeft: flexibleLeft, flexibleLimit: limit, daysLeft: daysLeft, fundedLeft: funded, awaitingPay: funding?.awaitingPay ?? 0)
+                           flexibleLeft: flexibleLeft, flexibleLimit: limit, daysLeft: daysLeft, fundedLeft: funded, awaitingPay: funding?.awaitingPay ?? 0, beyondPlan: funding?.beyondPlan ?? 0)
     }
 }
 

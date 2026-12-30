@@ -18,7 +18,7 @@ import Testing
         #expect(f.spokenFor.now > 499)
         #expect(f.safe.flexibleHere < 0.05)
         #expect(f.safe.safeToday < 0.05)
-        #expect(f.safe.awaitingPay > 499)
+        #expect(f.safe.beyondPlan > 499 && f.safe.awaitingPay == 0)
         // Plan coverage says the whole month is covered, and the forecast's own cumulative says 0 to spare.
         #expect(abs((f.forecast.first?.stillNeeded ?? 0) - 500) < 0.05)
     }

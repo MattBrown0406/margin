@@ -32,6 +32,8 @@ enum Affordability {
         var paidAhead: [String: Double] = [:]
         /// The spending over the plan in `now`, by line (the everyday lines as one), next month's bills left out.
         var over: [String: Double] = [:]
+        /// What everything but everyday spending has had this month: paid, or assigned if that's more. (A fund's own balance pays first.)
+        var elsewhere = 0.0
         /// Money that has really gone past what the plan allowed for it, so this month's plan can't use it either.
         var overspent: Double { over.values.reduce(0, +) + paidAhead.values.reduce(0, +) }
     }
@@ -79,8 +81,13 @@ enum Affordability {
             let isEveryday = line.key == NetAllocator.flexibleName
             return sum + max(0, line.value - max(isEveryday ? everyday : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0)), isEveryday ? flexible : spent[line.key] ?? 0))
         }
+        let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name)), pots = Set(lines.filter { $0.isFund || isTax($0.name) }.map(\.name))
+        let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
+        let elsewhere = Set(given.keys).union(spent.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
+            sum + (pots.contains(name) ? (given[name] ?? 0) + (over[name] ?? 0) : max(0, spent[name] ?? 0, given[name] ?? 0))
+        }
         let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent })
+        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere)
     }
 
     /// Net assigned past what the plan needs: extra sent to a fund or goal, or a fund given more than its line.
@@ -107,18 +114,18 @@ enum Affordability {
 
         if monthsAway <= 0 {
             // Sums of cents carry tiny floating-point error, so under half a cent is nothing.
-            let missing = safe.awaitingPay, here = safe.flexibleHere
+            let missing = safe.planLacks, here = safe.flexibleHere
             if amount <= safe.flexibleLeft + halfCent {
                 guard amount <= here + halfCent else {
-                    return AffordabilityVerdict(level: .notYet, headline: "Not yet. The pay for it hasn’t arrived.",
-                                                details: ["It fits your flexible budget, but \(missing.money) of \(name(now))’s plan is still waiting for pay.",
+                    return AffordabilityVerdict(level: .notYet, headline: safe.awaitingPay > halfCent ? "Not yet. The pay for it hasn’t arrived." : "Not this month. That money has gone elsewhere.",
+                                                details: ["It fits your flexible budget, but \(safe.reason("\(name(now))’s plan")).",
                                                           here > halfCent ? "Received money covers \(here.money) of flexible spending so far." : "Received money goes to the rest of the plan first."] + ifBooked.note,
                                                 newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
                 }
                 let left = max(0, here - amount), daily = left / Double(max(1, safe.daysLeft))
                 let comfortable = amount <= here * 0.5 && missing == 0 && tracksPay
                 let notes = !tracksPay ? ["No Net transfers are recorded, so this goes by your plan alone."]
-                    : missing > 0 ? ["\(missing.money) of \(name(now))’s plan is still waiting for pay. This stays within what has arrived."] : []
+                    : missing > 0 ? ["\(safe.reason("\(name(now))’s plan")). This stays within what’s here."] : []
                 return AffordabilityVerdict(level: comfortable ? .comfortable : .tight,
                                             headline: !tracksPay ? "It fits your plan." : comfortable ? "Yes, it fits in this month’s flexible money." : "Yes, but it makes the rest of the month tight.",
                                             details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + notes,

@@ -36,6 +36,8 @@ struct ForecastMonth: Equatable, Identifiable {
     var paycheck: Double = 0
     /// Net received for this month that was saved beyond the plan, so it isn't here for it any more (current month only).
     var saved: Double = 0
+    /// Net that went past the plan (a bill higher than its line, next month's bill paid now), so it isn't here either (current month only).
+    var overspent: Double = 0
     /// The part of this month's plan that received money doesn't reach.
     var stillNeeded: Double = 0
     /// `cumulative` as it would be if everything booked paid on time. A what-if: no verdict or warning uses it.
@@ -110,7 +112,7 @@ enum CashFlowForecast {
             func need(_ setAside: Double) -> Double { max(0, plannedMonthly - min(max(0, taxLine), setAside) - ahead) }
             var month = ForecastMonth(monthStart: start, receivedNet: received, expectedNet: scheduled + jobs.reduce(0) { $0 + $1.expectedNet },
                                       planned: need(recorded), jobs: jobs, overdueJobs: overdue, cumulative: 0,
-                                      carriedIn: offset == 0 ? max(0, carriedIn) : 0, paycheck: offset == 0 ? max(0, paycheck) : 0, saved: offset == 0 ? max(0, spokenFor.saved) : 0)
+                                      carriedIn: offset == 0 ? max(0, carriedIn) : 0, paycheck: offset == 0 ? max(0, paycheck) : 0, saved: offset == 0 ? max(0, spokenFor.saved) : 0, overspent: offset == 0 ? max(0, spokenFor.overspent) : 0)
             month.stillNeeded = min(month.planned, max(0, month.planned - (month.inHand - (offset == 0 ? gone : 0)) - max(0, running)))
             let gapIfPaid = month.inHand + month.expectedNet - need(recorded + expectedSetAside)
             // Next month's bill paid now has left this month's surplus, but next month won't need it (`later`).

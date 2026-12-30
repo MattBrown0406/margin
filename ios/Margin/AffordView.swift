@@ -16,6 +16,8 @@ struct AskContext: Encodable {
     let flexibleLeftThisMonth: Double
     let flexibleLeftInPlan: Double
     let planStillWaitingForPay: Double
+    /// Money that went past the plan, spent or saved, so it isn't there for the rest of it.
+    let wentPastPlan: Double
     let daysLeftInMonth: Int
     let monthlyPlan: Double
     /// Tells the assistant that only `bookedNotReceived` is money still to come; older app versions mixed it into their totals.
@@ -131,7 +133,7 @@ struct AffordView: View {
         let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
-            flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
+            flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, wentPastPlan: safe.beyondPlan, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
             flexibleCategories: categories.filter(\.isFlexible).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
             bills: categories.compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
             forecast: facts.forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), stillHereFromEarlier: $0.carriedIn, receivedNet: $0.receivedNet, planned: $0.planned, stillNeeded: $0.stillNeeded, receivedLeftAfterPlan: max(0, $0.cumulative), bookedNotReceived: $0.expectedNet) },

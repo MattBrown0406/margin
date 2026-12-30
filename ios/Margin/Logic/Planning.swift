@@ -74,7 +74,8 @@ struct SpendingChange {
         let held = rollover ? nil : past.funding
         step(rollover ? "New budget month" : "One fewer day to fund", past.flexibleLimit, carried, 0, held)
         step("Flexible budget edits", current.flexibleLimit, carried, 0, held)
-        step("Pay received, or still to come", current.flexibleLimit, carried, 0, current.funding)
+        let before = past.funding?.beyondPlan ?? 0, after = current.funding?.beyondPlan ?? 0
+        step(abs(after - before) > 0.005 ? "Money that went past the plan" : "Pay received, or still to come", current.flexibleLimit, carried, 0, current.funding)
         step("Earlier, scheduled or reclassified spending", current.flexibleLimit, current.spentBeforeToday, 0, current.funding)
         let names = Set(lines.filter(\.isFlexible).map(\.name))
         let purchases = entries.filter { $0.isPersonalExpense && names.contains($0.category) && $0.amount > 0 && calendar.isDate($0.date, inSameDayAs: now) }.total

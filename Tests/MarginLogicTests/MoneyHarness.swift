@@ -56,9 +56,9 @@ struct PlanFacts {
         let unspent = max(0, carry.unspent - rolled.filter { $0.month == prevKey }.reduce(0) { $0 + $1.amount })
         if nets.contains(where: { $0.date < end }) {
             funding = FlexibleFunding.of(flexible: flexible, planned: planned - fromGross - carry.paidAheadTotal,
-                                         inHand: max(received + carry.money, paycheck) - saved, overspent: spokenFor.overspent, unspent: unspent,
+                                         inHand: max(received + carry.money, paycheck) - saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: unspent,
                                          assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount },
-                                         unassigned: max(received + carry.money, paycheck) - mine.reduce(0) { $0 + $1.amount })
+                                         elsewhere: spokenFor.elsewhere)
         } else { funding = nil }
         safe = SafeToSpend.compute(entries: entries, lines: plan, funding: funding, now: now, calendar: rc)
         leftToAssign = max(0, received + carry.money - mine.reduce(0) { $0 + $1.amount })

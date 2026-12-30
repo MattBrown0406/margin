@@ -199,9 +199,9 @@ enum NetAssignment {
         let here = max(monthNet(entries, now: now) + carry.money, paycheck(settings))
         return FlexibleFunding.of(flexible: categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit },
                                   planned: categories.reduce(0) { $0 + $1.monthlyLimit } - setAside - carry.paidAheadTotal,
-                                  inHand: here - spokenFor.saved, overspent: spokenFor.overspent, unspent: unspent(carry, allocations: allocations, now: now),
+                                  inHand: here - spokenFor.saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: unspent(carry, allocations: allocations, now: now),
                                   assigned: mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }.reduce(0) { $0 + $1.amount },
-                                  unassigned: here - mine.reduce(0) { $0 + $1.amount })
+                                  elsewhere: spokenFor.elsewhere)
     }
     /// The same from the store, for forms that need it once.
     @MainActor static func leftToAssign(in context: ModelContext, now: Date = .now) -> Double {

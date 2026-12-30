@@ -25,8 +25,8 @@ private struct Facts {
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count, carriedIn: carry.money, paidAhead: carry.paidAheadTotal,
                                            taxLine: 500, setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: utc)
         let received = entries.filter { $0.isNet && $0.date >= start && $0.date < end }.total
-        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money - spokenFor.saved, overspent: spokenFor.overspent, unspent: carry.unspent,
-                                         assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount }, unassigned: received + carry.money - mine.reduce(0) { $0 + $1.amount })
+        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money - spokenFor.saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: carry.unspent,
+                                         assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount }, elsewhere: spokenFor.elsewhere)
         safe = SafeToSpend.compute(entries: entries, lines: plan, funding: funding, now: now, calendar: utc)
         coverage = PlanCoverage.compute(months: forecast, lines: plan, taxLineName: "Tax reserve", paidAhead: carry.paidAhead, now: now, calendar: utc)
     }
@@ -399,15 +399,27 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         let now = d(2026, 12, 22), pay = net(6000, d(2026, 12, 2)), bill = spend(4200, "Mortgage", d(2026, 12, 3))
         let facts = Facts([pay, bill], now: now)
         #expect(facts.forecast[0].stillNeeded == 1200 && facts.forecast[0].cumulative == -1200 && facts.coverage.needed == 1200)
-        #expect(facts.safe.flexibleHere == 800 && facts.safe.awaitingPay == 1200)
+        #expect(facts.safe.flexibleHere == 800 && facts.safe.awaitingPay == 0 && facts.safe.beyondPlan == 1200)
         #expect(facts.afford(900, now, now: now).level == .notYet && facts.afford(300, now, now: now).level != .notYet)
         // From a surplus it takes nothing from the plan.
         #expect(Facts([pay, net(1200, d(2026, 12, 4)), bill], now: now).safe.flexibleHere == 2000)
-        // Assigning Net to everyday spending first doesn't keep it from a bill that's been paid. Net not assigned to anything pays before it.
+        // Net assigned to everyday spending comes before the funds still to fill, but it can't be more than the $1,800 that's in the account.
         func assigned(_ amounts: (Double, Double), _ more: [LedgerEntry] = []) -> Double {
             Facts([pay, bill] + more, assigned: [NetAssigned(month: "2026-12", target: "Mortgage", kind: "bill", amount: amounts.0), NetAssigned(month: "2026-12", target: NetAllocator.flexibleName, kind: "flexible", amount: amounts.1)], now: now).safe.flexibleHere
         }
-        #expect(assigned((3000, 2000)) == 1800 && assigned((4000, 2000)) == 800 && assigned((3000, 2000), [net(1200, d(2026, 12, 4))]) == 2000)
+        #expect(assigned((3000, 2000)) == 1800 && assigned((0, 2000)) == 1800 && assigned((4000, 2000)) == 1800 && assigned((3000, 2000), [net(1200, d(2026, 12, 4))]) == 2000)
+        // It says why: every dollar of pay is in, and $1,200 of it went to the bill. Pay still to come is told apart from that.
+        #expect(facts.safe.reason("December’s plan") == "\(1200.money) has gone past December’s plan")
+        #expect(facts.coverage.detail(now: now, calendar: utc) == "The rest of December needs \(1200.money) more. \(1200.money) has gone past its plan.")
+        let late = d(2026, 12, 30), end = Facts([pay, bill], now: late).coverage
+        #expect(end.headline(now: late, calendar: utc) == "\(1200.money) has gone past December’s plan." && end.detail(now: late, calendar: utc) == "\(1200.money) more to cover the month.")
+        let no = facts.afford(900, now, now: now); #expect(!(no.headline + no.details.joined()).contains("arrived") && !no.details.joined().contains("waiting for pay"))
+        let part = Facts([net(5000, d(2026, 12, 2)), bill], now: now)
+        #expect(part.safe.awaitingPay == 1000 && part.safe.beyondPlan == 1200 && part.safe.reason("December’s plan") == "\(1000.money) of December’s plan is still waiting for pay and \(1200.money) has gone past it")
+        #expect(part.afford(900, now, now: now).headline == "Not yet. The pay for it hasn’t arrived.")
+        // Extra moved to savings isn't pay that's still to come either.
+        let saver = Facts([pay], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now).safe
+        #expect(saver.awaitingPay == 0 && saver.beyondPlan == 2000)
         // January's mortgage paid in December has left the account too, and January needs that much less.
         let ahead = Facts([pay, spend(3000, "Mortgage", d(2026, 12, 3)), spend(3000, "Mortgage", d(2026, 12, 30))], now: d(2026, 12, 30))
         #expect(ahead.safe.flexibleHere == 0 && ahead.forecast[0].stillNeeded == 3000 && ahead.forecast[1].cumulative == -6000)
@@ -418,7 +430,7 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         // $6,000 in for a $6,000 plan, then $2,000 of it sent to savings by hand.
         let now = d(2026, 12, 22), facts = Facts([net(6000, d(2026, 12, 2))], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now)
         #expect(facts.forecast[0].stillNeeded == 2000 && facts.forecast[0].cumulative == -2000)
-        #expect(facts.safe.flexibleHere == 0 && facts.safe.awaitingPay == 2000)
+        #expect(facts.safe.flexibleHere == 0 && facts.safe.beyondPlan == 2000 && facts.safe.awaitingPay == 0)
         // From a surplus it takes nothing from the plan.
         let extra = Facts([net(8000, d(2026, 12, 2))], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now)
         #expect(extra.forecast[0].stillNeeded == 0 && extra.forecast[0].cumulative == 0 && extra.safe.flexibleHere == 2000)

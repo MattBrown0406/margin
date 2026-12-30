@@ -235,10 +235,10 @@ struct TodayView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text("SAFE TO SPEND TODAY").font(.caption.bold()).foregroundStyle(.white.opacity(0.65)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white) }
                     Text(safe.safeToday.money).font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                    Text(safe.isHeldBack ? "what your pay covers so far" : safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
+                    Text(safe.isHeldBack ? (safe.awaitingPay > 0.005 ? "what your pay covers so far" : "what’s here after the rest of your plan") : safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
                     Divider().overlay(.white.opacity(0.2))
                     HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleHere.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible, but \(safe.awaitingPay.money) of this month’s plan is still waiting for pay, and bills come first.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
+                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible, but \(safe.reason("this month’s plan")). Bills come first.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
                 }.padding(22).background(Color.marginInk, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.buttonStyle(.plain).accessibilityIdentifier("safeToSpendDetails").accessibilityHint("Shows changes since yesterday")
                 Button { showAfford = true } label: {
@@ -332,13 +332,13 @@ struct PlanView: View {
                 }.marginCard()
             }
             // Computed once: MoneyFacts walks every transaction.
-            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, saved = facts.forecast.first?.saved ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
+            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, saved = facts.forecast.first?.saved ?? 0, past = facts.forecast.first?.overspent ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
             HStack(spacing: 10) {
                 PlanSummary(label: "NET INCOME", value: netIn, dark: true)
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
-                PlanSummary(label: "LEFT", value: netIn - saved - plannedFromNet, dark: false)
+                PlanSummary(label: "LEFT", value: netIn - saved - past - plannedFromNet, dark: false)
             }
-            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, netIn > NetAssignment.monthNet(facts.entries) + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
+            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, past > 0.005 ? "Left is after \(past.money) that went past the plan: spending over a line, or next month’s bills." : nil, netIn > NetAssignment.monthNet(facts.entries) + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
                          facts.taxFromGrossThisMonth > 0.005 ? "Planned is after \(facts.taxFromGrossThisMonth.money) of tax set aside from job payments." : nil,
                          facts.carry.paidAheadTotal > 0.005 ? "Planned leaves out \(facts.carry.paidAheadTotal.money) of this month’s bills you paid last month." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }

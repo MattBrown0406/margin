@@ -10,6 +10,8 @@ struct PlanCoverage: Equatable {
     /// The part of `nextMonth`'s plan that is covered, and the whole of it.
     var covered = 0.0
     var planned = 0.0
+    /// The part of `needed` that's because this month's money went past the plan, spent or saved, rather than pay still to come.
+    var beyondPlan = 0.0
 
     /// - Parameter lines: the plan, for when in a month its money is needed: a line with a due day on that day, flexible lines
     ///   evenly, and anything else by the last day.
@@ -19,7 +21,7 @@ struct PlanCoverage: Equatable {
         guard let short = CashFlowForecast.firstUncovered(months) else { return PlanCoverage(through: lastDay(of: last.monthStart)) }
         let isFirst = short.monthStart == months.first?.monthStart
         var result = PlanCoverage(through: isFirst ? nil : calendar.date(byAdding: .day, value: -1, to: short.monthStart), nextMonth: short.monthStart,
-                                  needed: short.stillNeeded, covered: short.covered, planned: short.planned)
+                                  needed: short.stillNeeded, covered: short.covered, planned: short.planned, beyondPlan: min(short.stillNeeded, short.saved + short.overspent))
         let days = calendar.range(of: .day, in: .month, for: short.monthStart)?.count ?? 30, ahead = isFirst ? paidAhead : [:]
         var due = [Double](repeating: 0, count: days + 1)
         let whole = lines.reduce(0) { $0 + max(0, $1.monthlyLimit) }
@@ -44,6 +46,7 @@ struct PlanCoverage: Equatable {
     func headline(now: Date, calendar: Calendar = .current) -> String {
         guard let through else {
             guard let nextMonth else { return "Add a budget to see how far your pay goes." }
+            if beyondPlan > 0.005 { return "\(beyondPlan.money) has gone past \(name(nextMonth, now, calendar))’s plan." }
             return "You’ve received \(covered.money) of the \(planned.money) \(name(nextMonth, now, calendar)) needs."
         }
         let endsMonth = !calendar.isSameMonth(through, calendar.date(byAdding: .day, value: 1, to: through) ?? through)
@@ -53,6 +56,6 @@ struct PlanCoverage: Equatable {
     func detail(now: Date, calendar: Calendar = .current) -> String? {
         guard let nextMonth, needed > 0.005 else { return nil }
         if through == nil { return "\(needed.money) more to cover the month." }
-        return "\(covered > 0.005 ? "The rest of " : "")\(name(nextMonth, now, calendar)) needs \(needed.money)\(covered > 0.005 ? " more" : "")."
+        return "\(covered > 0.005 ? "The rest of " : "")\(name(nextMonth, now, calendar)) needs \(needed.money)\(covered > 0.005 ? " more" : "")." + (beyondPlan > 0.005 ? " \(beyondPlan.money) has gone past its plan." : "")
     }
 }
