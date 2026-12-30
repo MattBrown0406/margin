@@ -12,6 +12,7 @@ struct TransactionEditView: View {
     @Query private var categories: [BudgetCategory]
     @Query private var rules: [MerchantRule]
     @Query private var allocations: [NetAllocation]
+    @Query private var settingsList: [FinanceSettings]
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
     @State private var title = ""; @State private var amount = ""; @State private var isRefund = false; @State private var date = Date()
     @State private var scope = "personal"; @State private var category = ""; @State private var essential = true; @State private var jobID: UUID?
@@ -32,15 +33,15 @@ struct TransactionEditView: View {
         return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && ($0.date >= cutoff || $0.jobID == tx.jobID) }
     }
     private var value: Double? { Double(moneyInput: amount) }
-    /// For an edited Net transfer: how far this month's assignable Net (this month's Net plus late Net carried in from
-    /// last month, as Assign Net counts it) would fall below what's already assigned — counting the edit, including
+    /// For an edited Net transfer: how far this month's assignable Net (this month's Net plus what's still here from
+    /// earlier months, as Assign Net counts it) would fall below what's already assigned — counting the edit, including
     /// moving the transfer out of this month.
     private var netOverAssigned: Double? {
         guard tx.incomeKind == "net", tx.ledgerScope == "personal", let value else { return nil }
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
         let nets = NetAssignment.personalNets(transactions.filter { $0.id != tx.id }) + [(date: date, amount: value)]
         let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carriedIn(nets: nets, allocations: allocations)
+            + NetAssignment.carry(transactions: transactions, nets: nets, categories: categories, allocations: allocations, settings: FinanceSettings.pick(settingsList)).money
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
@@ -284,7 +285,7 @@ enum Reminders {
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
         let netArrived = transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" && $0.date < calendar.endOfDay(for: now) }.map(\.date).max()
         let plans = ReminderSchedule.plan(bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now),
-                                          leftToAssign: NetAssignment.leftToAssign(transactions: transactions, allocations: allocations, now: now), netArrived: netArrived,
+                                          leftToAssign: NetAssignment.leftToAssign(transactions: transactions, categories: categories, allocations: allocations, settings: settings, now: now), netArrived: netArrived,
                                           nextTaxDue: taxDue, includeBills: settings.remindBills, includeNet: settings.remindNet,
                                           includeTaxes: settings.remindTaxes, now: now)
         // Parked purchases and the weekly check-in first: they're few, and asked for one by one.

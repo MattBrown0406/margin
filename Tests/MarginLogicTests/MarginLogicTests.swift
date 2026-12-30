@@ -80,12 +80,12 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
                                               now: day(2026, 9, 10), count: 2, calendar: calendar)
         #expect(forecast.map(\.inHand) == [100, 0])
         #expect(forecast.map(\.expectedNet) == [900, 250])
-        #expect(forecast.map(\.gap) == [0, -750])
+        #expect(forecast.map(\.gap) == [-900, -1000])      // scheduled isn't received
     }
 
     let now = day(2026, 10, 4)
 
-    @Test func combinesReceivedAndBookedNetAndCarriesOverdueJobsIntoThisMonth() {
+    @Test func countsOnlyReceivedNetAndListsBookedAndOverdueJobsBesideIt() {
         let booked = [BookedJobInfo(id: UUID(), title: "Overdue", expectedDate: day(2026, 9, 20), expectedGross: 5000, expectedNet: 3000),
                       BookedJobInfo(id: UUID(), title: "Nov job", expectedDate: day(2026, 11, 10), expectedGross: 8000, expectedNet: 5000)]
         let months = CashFlowForecast.months(entries: [net(2000, day(2026, 10, 2)), net(9999, day(2026, 9, 2))], booked: booked, plannedMonthly: 4000, now: now, count: 3, calendar: calendar)
@@ -93,11 +93,12 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
         #expect(months[0].receivedNet == 2000)
         #expect(months[0].expectedNet == 3000)
         #expect(months[0].overdueJobs.map(\.title) == ["Overdue"])
-        #expect(months[0].gap == 1000)
-        #expect(months[1].gap == 1000)          // 5000 - 4000
-        #expect(months[2].gap == -4000)
-        #expect(months[2].cumulative == -2000)
-        #expect(CashFlowForecast.firstShortfall(months)?.monthStart == day(2026, 12, 1, 0))
+        #expect(months.map(\.gap) == [-2000, -4000, -4000])
+        #expect(months.map(\.stillNeeded) == [2000, 4000, 4000])
+        #expect(months[2].cumulative == -10_000)
+        #expect(months.map(\.cumulativeIfPaid) == [1000, 2000, -2000])      // the what-if beside it
+        #expect(CashFlowForecast.firstUncovered(months)?.monthStart == day(2026, 10, 1, 0))
+        #expect(CashFlowForecast.booked(months) == 8000)
     }
 
     @Test func lateNetCarriedInFundsTheCurrentMonthOnly() {
@@ -111,14 +112,15 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
 
     @Test func taxSetAsideFromGrossFundsTheTaxLineWithoutNet() {
         // Plan $8,000 including an $850 tax line. October: $2,551 set aside from a job's Gross (covers the line).
-        // November: a booked $9,000 job at a 28% set-aside rate covers it too; December has nothing booked.
+        // November: a booked $9,000 job would cover it too at a 28% set-aside rate, but its Gross hasn't arrived.
         let nov = BookedJobInfo(id: UUID(), title: "Nov", expectedDate: day(2026, 11, 10), expectedGross: 9000, expectedNet: 7150)
         var paid = BookedJobInfo(id: UUID(), title: "Paid, Net pending", expectedDate: day(2026, 10, 3), expectedGross: 9000, expectedNet: 1000)
         paid.grossReceived = true
         let months = CashFlowForecast.months(entries: [net(7150, day(2026, 10, 2))], booked: [nov, paid], plannedMonthly: 8000, now: now, count: 3,
                                              taxLine: 850, setAsideByMonth: ["2026-10": 2551], setAsideRate: 0.28, calendar: calendar)
         #expect(months[0].planned == 7150)       // capped at the tax line
-        #expect(months[1].planned == 7150)       // expected set-aside 2,520 ≥ 850
+        #expect(months[1].planned == 8000)
+        #expect(months[1].cumulativeIfPaid - months[0].cumulativeIfPaid == 0)       // if it pays: 7,150 against 7,150
         #expect(months[2].planned == 8000)
         // A paid job's set-aside is already decided, so it adds nothing: a small line shows the cap isn't hiding it.
         let small = CashFlowForecast.months(entries: [], booked: [paid], plannedMonthly: 8000, now: now, count: 1, taxLine: 5000, setAsideRate: 0.28, calendar: calendar)
@@ -136,9 +138,10 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
     @Test func surplusCarriesIntoLaterMonthsBeforeWarningShort() {
         // October brings in $9,000 against a $4,000 plan; nothing booked for November.
         let months = CashFlowForecast.months(entries: [net(9000, day(2026, 10, 2))], booked: [], plannedMonthly: 4000, now: now, count: 3, calendar: calendar)
-        #expect(months[1].isShort)                       // November on its own is short…
-        #expect(months[1].cumulative == 1000)            // …but October's surplus covers it.
-        #expect(CashFlowForecast.firstShortfall(months)?.monthStart == day(2026, 12, 1, 0))
+        #expect(months[1].gap == -4000)                  // nothing has arrived for November itself…
+        #expect(months[1].isCovered && months[1].cumulative == 1000)     // …but October's surplus covers it.
+        #expect(CashFlowForecast.firstUncovered(months)?.monthStart == day(2026, 12, 1, 0))
+        #expect(months[2].stillNeeded == 3000)
     }
 
     @Test func recordedPaymentsMatchBookingsOnceAndRespectDismissals() {
@@ -215,7 +218,7 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
         let grossOnly = [gross(7500, day(2026, 10, 3), job: job, title: "Bend")]
         let open = CashFlowForecast.months(entries: grossOnly, booked: CashFlowForecast.expectedNet(open: [bend], paid: [], entries: grossOnly, calendar: calendar),
                                            plannedMonthly: 4500, now: now, count: 1, calendar: calendar)
-        #expect(open[0].gap == 0)                               // Gross in, Net still expected
+        #expect(open[0].gap == -4500 && open[0].expectedNet == 4500)      // Gross in, Net listed but not counted yet
         // The same once confirmed paid ("That's it"), until the linked transfer is recorded.
         #expect(CashFlowForecast.expectedNet(open: [], paid: [(bend, job)], entries: grossOnly, calendar: calendar).count == 1)
         let transferred = grossOnly + [net(4500, day(2026, 10, 4), job: job)]
@@ -307,7 +310,10 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
 
 @Suite struct AffordabilityTests {
     let now = day(2026, 10, 22)   // 10 days left in October
-    var safe: SafeToSpend { .make(limit: 900, spentBeforeToday: 400, spentToday: 0, now: now, calendar: calendar) }
+    var safe: SafeToSpend { safe() }
+    func safe(received: Double = 4000) -> SafeToSpend {
+        .make(limit: 900, spentBeforeToday: 400, spentToday: 0, funding: .of(flexible: 900, planned: 4000, inHand: received, unspent: 0, assigned: 0), now: now, calendar: calendar)
+    }
 
     func forecast(received: Double = 4000, booked: [BookedJobInfo] = []) -> [ForecastMonth] {
         CashFlowForecast.months(entries: [net(received, day(2026, 10, 2))], booked: booked, plannedMonthly: 4000, now: now, count: 4, calendar: calendar)
@@ -320,16 +326,23 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
     }
 
     @Test func neverComfortableWhileThisMonthsPlanIsUnfunded() {
-        let v = Affordability.evaluate(amount: 100, in: now, now: now, safe: safe, forecast: forecast(received: 0), calendar: calendar)
-        #expect(v.level == .tight)
-        #expect(v.details.contains { $0.contains("short of funded") })
+        let none = Affordability.evaluate(amount: 100, in: now, now: now, safe: safe(received: 0), forecast: forecast(received: 0), calendar: calendar)
+        #expect(none.level == .notYet)
+        #expect(none.details.contains { $0.contains("waiting for pay") })
+        // $200 of the plan is unfunded, so $300 of the $500 left is really here.
+        let some = { (amount: Double) in Affordability.evaluate(amount: amount, in: now, now: now, safe: safe(received: 3800), forecast: forecast(received: 3800), calendar: calendar) }
+        #expect(some(100).level == .tight)
+        #expect(some(300).level == .tight)
+        #expect(some(301).level == .notYet)
     }
 
-    @Test func bookedButUnreceivedNetIsNeverComfortable() {
+    @Test func bookedButUnreceivedNetNeverMakesItAYes() {
         let booked = [BookedJobInfo(id: UUID(), title: "Late Oct", expectedDate: day(2026, 10, 28), expectedGross: 12000, expectedNet: 9000)]
-        let v = Affordability.evaluate(amount: 100, in: now, now: now, safe: safe, forecast: forecast(received: 0, booked: booked), calendar: calendar)
-        #expect(v.level == .tight)
-        #expect(v.details.contains { $0.contains("assumes") })
+        let v = Affordability.evaluate(amount: 100, in: now, now: now, safe: safe(received: 0), forecast: forecast(received: 0, booked: booked), calendar: calendar)
+        #expect(v.level == .notYet)
+        #expect(v.newDailyAllowance == nil && v.fitsInMonth == nil)
+        #expect(v.details.last?.contains("Booked, not received yet") == true)      // said, but separately
+        #expect(v.fitsIfBookedPays.map { calendar.isSameMonth($0, now) } == true)
     }
 
     @Test func notThisMonthNeverPointsBackAtThisMonth() {
@@ -350,19 +363,25 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
         #expect(v.level == .notYet)
     }
 
-    @Test func futurePurchaseUsesBookedSurplusOrSuggestsASetAside() {
-        // November has to be covered too, or December's job only fills November's hole.
+    @Test func futurePurchaseNeedsReceivedMoneyOrSuggestsASetAside() {
+        // $13,200 received covers October to December with $1,200 over.
         let booked = [BookedJobInfo(id: UUID(), title: "Nov", expectedDate: day(2026, 11, 5), expectedGross: 6000, expectedNet: 4000),
                       BookedJobInfo(id: UUID(), title: "Dec", expectedDate: day(2026, 12, 5), expectedGross: 9000, expectedNet: 6000)]
         let december = day(2026, 12, 15)
-        let yes = Affordability.evaluate(amount: 1200, in: december, now: now, safe: safe, forecast: forecast(booked: booked), calendar: calendar)
-        #expect(yes.level == .comfortable)      // 2,000 surplus ≥ 1.5 × 1,200
+        let yes = Affordability.evaluate(amount: 800, in: december, now: now, safe: safe, forecast: forecast(received: 13_200), calendar: calendar)
+        #expect(yes.level == .comfortable)      // 1,200 surplus ≥ 1.5 × 800
+        #expect(yes.fitsInMonth.map { calendar.isSameMonth($0, december) } == true)
+        // The same surplus from booked work isn't a yes, only a note. November has to be covered too.
+        let ifPaid = Affordability.evaluate(amount: 1200, in: december, now: now, safe: safe, forecast: forecast(booked: booked), calendar: calendar)
+        #expect(ifPaid.level == .notYet && ifPaid.fitsInMonth == nil)
+        #expect(ifPaid.fitsIfBookedPays.map { calendar.isSameMonth($0, december) } == true)
         let decOnly = Affordability.evaluate(amount: 1200, in: december, now: now, safe: safe, forecast: forecast(booked: [booked[1]]), calendar: calendar)
-        #expect(decOnly.level == .notYet)
+        #expect(decOnly.level == .notYet && decOnly.fitsIfBookedPays == nil)
         let no = Affordability.evaluate(amount: 1200, in: december, now: now, safe: safe, forecast: forecast(), calendar: calendar)
         #expect(no.level == .notYet)
-        // The plan is $8,000 short by December, so the set-aside covers that deficit plus the purchase.
-        #expect(no.suggestedMonthlySetAside == (1200 + 8000) / 3.0)
+        // The plan needs $8,000 more pay by December; the set-aside is for the purchase, on top of that.
+        #expect(no.suggestedMonthlySetAside == 1200 / 3.0)
+        #expect(no.details.first?.contains("8,000") == true)
     }
 }
 
@@ -455,30 +474,36 @@ private func acmeNet(_ a: Double, _ date: Date, _ job: UUID, _ title: String = "
         let f = CashFlowForecast.months(entries: [acmeNet(4000, day(2026, 10, 2), UUID())], booked: [nov, dec], plannedMonthly: 4000, now: now, count: 3, calendar: calendar)
         let safe = SafeToSpend.make(limit: 900, spentBeforeToday: 400, spentToday: 0, now: now, calendar: calendar)
         let v = Affordability.evaluate(amount: 3000, in: day(2026, 11, 15), now: now, safe: safe, forecast: f, calendar: calendar)
-        #expect(v.level == .notYet)
+        #expect(v.level == .notYet && v.fitsIfBookedPays == nil)
+        // The same from received money: $15,000 covers three months with $3,000 over, not the $7,000 November shows.
+        let r = CashFlowForecast.months(entries: [acmeNet(15_000, day(2026, 10, 2), UUID())], booked: [], plannedMonthly: 4000, now: now, count: 3, calendar: calendar)
+        #expect(r.map(\.cumulative) == [11_000, 7000, 3000])
+        #expect(Affordability.evaluate(amount: 3500, in: day(2026, 11, 15), now: now, safe: safe, forecast: r, calendar: calendar).level == .notYet)
+        #expect(Affordability.evaluate(amount: 3000, in: day(2026, 11, 15), now: now, safe: safe, forecast: r, calendar: calendar).level == .tight)
     }
 
     // 5. "Covered by <month>" for a purchase too big for this month must not create a later shortfall either.
     @Test func notThisMonthNeverSuggestsAMonthThatLeavesALaterOneShort() {
         let nov = BookedJobInfo(id: UUID(), title: "Nov", expectedDate: day(2026, 11, 5), expectedGross: 13000, expectedNet: 9000)
         let dec = BookedJobInfo(id: UUID(), title: "Dec", expectedDate: day(2026, 12, 5), expectedGross: 2000, expectedNet: 1000)
-        // Running totals: Oct 0, Nov 5,000, Dec 2,000, Jan −2,000 (already short without the purchase).
+        // If everything booked pays: Oct 0, Nov 5,000, Dec 2,000, Jan −2,000 (already short without the purchase).
         let f = CashFlowForecast.months(entries: [acmeNet(4000, day(2026, 10, 2), UUID())], booked: [nov, dec], plannedMonthly: 4000, now: now, count: 4, calendar: calendar)
         let safe = SafeToSpend.make(limit: 900, spentBeforeToday: 400, spentToday: 0, now: now, calendar: calendar)
         let big = Affordability.evaluate(amount: 3000, in: now, now: now, safe: safe, forecast: f, calendar: calendar)
         #expect(big.level == .notYet)
-        #expect(big.fitsInMonth == nil)          // November alone has 5,000, but buying it then leaves December short
+        #expect(big.fitsIfBookedPays == nil)     // November alone has 5,000, but buying it then leaves December short
         let small = Affordability.evaluate(amount: 1500, in: now, now: now, safe: safe, forecast: f, calendar: calendar)
-        #expect(small.fitsInMonth.map { calendar.isSameMonth($0, day(2026, 11, 1)) } == true)
+        #expect(small.level == .notYet && small.fitsInMonth == nil)
+        #expect(small.fitsIfBookedPays.map { calendar.isSameMonth($0, day(2026, 11, 1)) } == true)
     }
 }
 
 @Suite struct AuditRound4Tests {
-    // Running totals: Oct 1,000, Nov 1,500, Dec 500, Jan −3,500. Only 500 of October's surplus is free.
+    // Received money left: Oct 8,500, Nov 4,500, Dec 500, Jan −3,500. Only 500 of October's surplus is free: the rest is what
+    // already covers November and December. A booked job changes nothing.
     func forecast(now: Date) -> [ForecastMonth] {
         let nov = BookedJobInfo(id: UUID(), title: "Nov", expectedDate: day(2026, 11, 5), expectedGross: 7000, expectedNet: 4500)
-        let dec = BookedJobInfo(id: UUID(), title: "Dec", expectedDate: day(2026, 12, 5), expectedGross: 5000, expectedNet: 3000)
-        return CashFlowForecast.months(entries: [net(5000, day(2026, 10, 2))], booked: [nov, dec], plannedMonthly: 4000, now: now, count: 4, calendar: calendar)
+        return CashFlowForecast.months(entries: [net(12_500, day(2026, 10, 2))], booked: [nov], plannedMonthly: 4000, now: now, count: 4, calendar: calendar)
     }
 
     @Test func unassignedIncomeOnlyCoversWhatLaterMonthsDontNeed() {

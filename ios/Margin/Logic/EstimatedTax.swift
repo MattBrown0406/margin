@@ -199,7 +199,8 @@ enum EstimatedTax {
         return plan(report: report, profile: profile, paidFederal: 0, paidState: 0, reserve: 0, now: asOf, calendar: calendar).setAsideRate
     }
 
-    /// The rate expected of jobs still to pay: this year's or, until this year's first job pays, last year's.
+    /// What would be set aside from jobs still to pay (a what-if only): this year's rate or, until this year's first job
+    /// pays, last year's.
     static func forecastSetAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, now: Date, calendar: Calendar = .current) -> Double {
         let year = calendar.component(.year, from: now)
         let paidThisYear = entries.posted(through: now, calendar: calendar).contains { $0.isGross && calendar.component(.year, from: $0.date) == year }

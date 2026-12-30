@@ -1,6 +1,7 @@
 import Foundation
 
-/// The app's own answer to "Can I afford this?", computed from the plan. The assistant only explains it.
+/// The app's own answer to "Can I afford this?", computed from the plan and money that has already arrived. The assistant
+/// only explains it.
 struct AffordabilityVerdict: Equatable, Codable {
     enum Level: String, Codable { case comfortable, tight, notYet }
     var level: Level
@@ -8,43 +9,50 @@ struct AffordabilityVerdict: Equatable, Codable {
     var details: [String]
     /// Daily allowance for the rest of the month after buying it (current month only).
     var newDailyAllowance: Double?
-    /// Earliest forecast month whose running surplus covers the amount.
+    /// The month received money covers it in.
     var fitsInMonth: Date?
-    /// Monthly amount to set aside from now to have it by the requested month.
+    /// Monthly amount to set aside from now, on top of the plan, to have it by the requested month.
     var suggestedMonthlySetAside: Double?
+    /// A what-if beside the verdict, never part of it: the month it would fit if everything booked paid on time.
+    var fitsIfBookedPays: Date?
 }
 
 enum Affordability {
     private static let halfCent = 0.005
 
-    /// This month's money beyond the plan that isn't free, though the forecast (Net against the plan) counts it as
-    /// surplus: spending over the plan, and Net assigned beyond it (extra sent to a fund). Funds and the tax line are
-    /// left out of the spending, since a repair or a tax payment comes out of the balance saved for it.
+    /// This month's money beyond the plan that isn't free: spending over the plan, and Net assigned beyond it (extra sent to a
+    /// fund). Funds and the tax line are left out of the spending, since a repair or a tax payment comes out of the balance
+    /// saved for it.
     struct SpokenFor: Equatable {
         var now = 0.0
         /// What's still gone from later months: next month's bill paid now is in next month's plan already.
         var later = 0.0
+        /// Next month's bills already paid, by category.
+        var paidAhead: [String: Double] = [:]
     }
-    /// How much of this month's tax line the forecast expects tax set aside from Gross to fund, recorded or still to come.
-    static func taxFromGross(planned: Double, forecast: [ForecastMonth]) -> Double { max(0, planned - (forecast.first?.planned ?? planned)) }
 
-    /// - Parameter taxFromGross: `taxFromGross(planned:forecast:)`. Net assigned to that part of the tax line is saved, though the
-    ///   forecast's plan doesn't need it.
+    /// - Parameters:
+    ///   - taxFromGross: how much of the tax line is funded by tax already set aside from received Gross. Net assigned to that
+    ///     part of the line is saved, though the plan doesn't need it.
+    ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
-                          now: Date, calendar: Calendar = .current) -> SpokenFor {
+                          paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        var flexible = -lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }, over = 0.0, prepaid = 0.0
+        var flexible = -lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }, over = 0.0, prepaid: [String: Double] = [:]
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) ?? now
         for (category, amount) in spent {
             guard let line = byName[category] else { over += max(0, amount); continue }
             if line.isFlexible { flexible += amount }
             else if !line.isFund, !isTax(category) {
-                let beyond = max(0, amount - line.monthlyLimit)
+                let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
                 over += beyond
-                if let due = line.dueDay { prepaid += min(beyond, BillPayments.early(category, dueDay: due, planned: line.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar)) }
+                if let due = line.dueDay {
+                    let early = min(beyond, line.monthlyLimit, BillPayments.early(category, dueDay: due, planned: line.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
+                    if early > halfCent { prepaid[category] = early }
+                }
             }
         }
         let extra = AllocationTarget.Kind.extra.rawValue, saved = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue]
@@ -54,74 +62,90 @@ enum Affordability {
             return sum + max(0, line.value - (planned - (isTax(line.key) ? min(planned, max(0, taxFromGross)) : 0)))
         }
         let total = max(0, flexible) + over + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, later: ((total - prepaid) * 100).rounded() / 100)
+        return SpokenFor(now: (total * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid)
     }
 
-    /// - Parameter spokenFor: this month's surplus that's already spent or saved (`spokenFor(entries:…)`).
-    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], spokenFor: SpokenFor = SpokenFor(), calendar: Calendar = .current) -> AffordabilityVerdict {
-        let monthName = month.formatted(.dateTime.month(.wide))
-        let monthsAway = calendar.monthsBetween(now, month)
+    /// Only received money decides the level. Booked work is mentioned after it, as what would happen if it paid.
+    /// - Parameters:
+    ///   - safe, forecast: built with this month's `FlexibleFunding` and `spokenFor`.
+    ///   - tracksPay: false for someone who has never recorded Net, who has only the plan to go by.
+    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .current) -> AffordabilityVerdict {
+        let name: (Date) -> String = { $0.formatted(.dateTime.month(.wide)) }
+        let monthsAway = calendar.monthsBetween(now, month), currentStart = calendar.startOfMonth(for: now)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
-        let currentStart = calendar.startOfMonth(for: now)
-        // Earliest month (after this one) where buying it leaves that month and the ones after it covered.
-        let fitsLater = forecast.first { $0.monthStart > currentStart && $0.monthStart >= calendar.startOfMonth(for: month) && headroom(at: $0, in: forecast, less: spokenFor, now: currentStart) >= amount - halfCent }?.monthStart
+        let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast)
 
         if monthsAway <= 0 {
-            // Only personal Net funds the plan. Until Net already received covers this month's plan, flexible
-            // money on paper isn't money in hand, so never call it comfortable.
             // Sums of cents carry tiny floating-point error, so under half a cent is nothing.
-            let missing = (target?.planned ?? 0) - (target?.inHand ?? 0), notYetReceived = missing > halfCent ? missing : 0
-            let unfunded = notYetReceived
-            let stillShort = max(0, -(target?.gap ?? 0))
-            let unfundedNote: [String] = notYetReceived == 0 ? [] : stillShort > 0
-                ? ["Your plan is still \(stillShort.money) short of funded this month, even counting booked work."]
-                : ["This assumes \(notYetReceived.money) of booked Net arrives this month as expected."]
+            let missing = safe.awaitingPay, here = safe.flexibleHere
             if amount <= safe.flexibleLeft + halfCent {
+                guard amount <= here + halfCent else {
+                    return AffordabilityVerdict(level: .notYet, headline: "Not yet. The pay for it hasn’t arrived.",
+                                                details: ["It fits your flexible budget, but \(missing.money) of \(name(now))’s plan is still waiting for pay.",
+                                                          here > halfCent ? "Received money covers \(here.money) of flexible spending so far." : "Received money goes to the rest of the plan first."] + ifBooked.note,
+                                                newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
+                }
                 let left = max(0, safe.flexibleLeft - amount), daily = left / Double(max(1, safe.daysLeft))
-                let comfortable = amount <= safe.flexibleLeft * 0.5 && unfunded == 0
+                let comfortable = amount <= safe.flexibleLeft * 0.5 && missing == 0 && tracksPay
+                let notes = !tracksPay ? ["No Net transfers are recorded, so this goes by your plan alone."]
+                    : missing > 0 ? ["\(missing.money) of \(name(now))’s plan is still waiting for pay. This stays within what has arrived."] : []
                 return AffordabilityVerdict(level: comfortable ? .comfortable : .tight,
                                             headline: comfortable ? "Yes, it fits in this month’s flexible money." : "Yes, but it makes the rest of the month tight.",
-                                            details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + unfundedNote,
+                                            details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + notes,
                                             newDailyAllowance: daily, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
             let shortfall = amount - safe.flexibleLeft
-            // Unassigned Net is spendable only as far as later months don't need this month's surplus.
-            let unassignedReceived = min(max(0, (target?.inHand ?? 0) - (target?.planned ?? 0)) - spokenFor.now, target.map { headroom(at: $0, in: forecast, less: spokenFor, now: currentStart) } ?? 0)
-            if unassignedReceived >= shortfall - halfCent {
-                return AffordabilityVerdict(level: .tight, headline: "Only if you use income you haven’t assigned yet.",
-                                            details: ["It’s \(shortfall.money) more than your flexible money left.", "You have \(unassignedReceived.money) of this month’s Net not assigned to the plan."],
+            // Received beyond this month's plan, as far as the later months it already covers don't need it.
+            let beyondPlan = target.map { headroom(at: $0, in: forecast) } ?? 0
+            if beyondPlan >= shortfall - halfCent {
+                let next = CashFlowForecast.firstUncovered(forecast).map { ["It would otherwise go toward \(name($0.monthStart))’s plan."] } ?? []
+                return AffordabilityVerdict(level: .tight, headline: "Only if you use income beyond this month’s plan.",
+                                            details: ["It’s \(shortfall.money) more than your flexible money left.", "You’ve received \(beyondPlan.money) that this month’s plan doesn’t need."] + next,
                                             newDailyAllowance: 0, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
-            return AffordabilityVerdict(level: .notYet, headline: "Not this month.",
-                                        details: ["It’s \(shortfall.money) more than your flexible money left."] + (fitsLater.map { ["Booked work covers it by \($0.formatted(.dateTime.month(.wide).year()))."] } ?? []),
-                                        newDailyAllowance: nil, fitsInMonth: fitsLater, suggestedMonthlySetAside: nil)
+            return AffordabilityVerdict(level: .notYet, headline: "Not this month.", details: ["It’s \(shortfall.money) more than your flexible money left."] + ifBooked.note,
+                                        newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
         }
 
-        let running = target.map { headroom(at: $0, in: forecast, less: spokenFor, now: currentStart) } ?? 0
+        let running = target.map { headroom(at: $0, in: forecast) } ?? 0
         if running >= amount - halfCent {
-            return AffordabilityVerdict(level: running >= amount * 1.5 ? .comfortable : .tight,
-                                        headline: "Yes, if booked work pays as expected.",
-                                        details: ["Booked jobs leave about \(running.money) beyond your plan by \(monthName)."],
+            return AffordabilityVerdict(level: running >= amount * 1.5 ? .comfortable : .tight, headline: "Yes, from money you’ve already received.",
+                                        details: ["It covers your plan through \(name(month)) with \(running.money) to spare."],
                                         newDailyAllowance: nil, fitsInMonth: target?.monthStart, suggestedMonthlySetAside: nil)
         }
-        // Cover the purchase and any deficit, spread over the months from now through the purchase month.
-        let setAside = (amount - running) / Double(monthsAway + 1)
-        let position = running < 0 ? "Booked work leaves your plan \((-running).money) short by \(monthName)." : "Booked work leaves \(running.money) beyond your plan by \(monthName)."
-        return AffordabilityVerdict(level: .notYet, headline: "Not on what’s booked so far.",
-                                    details: [position, "Setting aside \(setAside.money) a month from now would cover it."],
-                                    newDailyAllowance: nil, fitsInMonth: fitsLater, suggestedMonthlySetAside: setAside)
+        // The plan's own needs are met from pay as it comes, so only the purchase is spread over the months until then.
+        let setAside = (amount - max(0, running)) / Double(monthsAway + 1)
+        let needed = forecast.filter { $0.monthStart <= (target?.monthStart ?? .distantFuture) }.reduce(0) { $0 + $1.stillNeeded }
+        let position = needed > halfCent ? "Your plan needs \(needed.money) more pay to be covered through \(name(month)), before this."
+            : "Your plan is covered through \(name(month)) with \(max(0, running).money) to spare."
+        return AffordabilityVerdict(level: .notYet, headline: "Not from what you’ve received so far.",
+                                    details: [position, "Setting aside \(setAside.money) a month as pay arrives, on top of your plan, would cover it."] + ifBooked.note,
+                                    newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: setAside, fitsIfBookedPays: ifBooked.month)
     }
 
     /// What can be spent in `month` without leaving it or a later month short. A purchase lowers the running total
     /// of its month and every month after it, so this is the lowest of those totals — up to the first later month
     /// that is already short without it (that shortfall is separate).
-    static func headroom(at month: ForecastMonth, in forecast: [ForecastMonth], less spokenFor: SpokenFor = SpokenFor(), now currentMonth: Date = .distantPast) -> Double {
-        let free: (ForecastMonth) -> Double = { $0.cumulative - ($0.monthStart <= currentMonth ? spokenFor.now : spokenFor.later) }
-        var running = free(month)
+    static func headroom(at month: ForecastMonth, in forecast: [ForecastMonth], of total: (ForecastMonth) -> Double = \.cumulative) -> Double {
+        var running = total(month)
         for later in forecast where later.monthStart > month.monthStart {
-            if later.isRunningShort { break }
-            running = min(running, free(later))
+            if total(later) < -halfCent { break }
+            running = min(running, total(later))
         }
         return running
+    }
+
+    /// The first month from `start` the purchase would fit in if booked work paid on time, and a line saying so.
+    private static func ifBookedPays(amount: Double, from start: Date, now currentStart: Date, safe: SafeToSpend, forecast: [ForecastMonth]) -> (month: Date?, note: [String]) {
+        guard CashFlowForecast.booked(forecast) > halfCent else { return (nil, []) }
+        let fits = forecast.first { month in
+            guard month.monthStart >= start else { return false }
+            let beyond = headroom(at: month, in: forecast, of: \.cumulativeIfPaid)
+            // This month the flexible budget can pay for it too, once the plan is funded.
+            return beyond >= amount - halfCent || (month.monthStart == currentStart && safe.flexibleLeft + beyond >= amount - halfCent)
+        }
+        let through = forecast.filter { $0.monthStart <= (fits?.monthStart ?? .distantFuture) }, booked = CashFlowForecast.booked(through)
+        guard let fits, booked > halfCent else { return (nil, ["Booked, not received yet: \(CashFlowForecast.booked(forecast).money). It isn’t counted here."]) }
+        return (fits.monthStart, ["Booked, not received yet: \(booked.money). If it all pays on time, this would fit in \(fits.monthStart.formatted(.dateTime.month(.wide)))."])
     }
 }

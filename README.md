@@ -7,7 +7,8 @@ A private, local-first daily budgeting app designed to reduce unnecessary spendi
 ## Product idea
 Margin answers one useful daily question: **What can I safely spend today and still hit my goals?**
 
-- Daily safe-to-spend number based on remaining flexible budget and days left
+- **Only money that has been received counts.** Booked jobs, scheduled transfers and Net not yet moved are shown separately as "Booked, not received yet" and never enter a total, verdict or warning
+- Daily safe-to-spend number based on the flexible budget, the days left, and how much of the plan received pay covers so far
 - True zero-based planning with a visible `Left to assign` balance
 - Custom budget groups and editable line items
 - Job-based intervention income with no assumed paycheck or payroll cycle
@@ -22,21 +23,21 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Connected balances, pending/posted handling, a review-before-import inbox, deduplication, and disconnect controls
 - Manual/local budgeting remains fully usable without a bank connection
 - iCloud backup and sync across iPhone and iPad (SwiftData + CloudKit), with Sign in with Apple for the bank service
-- Booked-job pipeline and a six-month cash-flow forecast ("December is $2,100 short unless more work books")
+- A six-month forecast of how far received money carries the plan ("What you've received covers your plan through March 12. The rest of March needs $4,200 more."), with booked work listed beside it and an "if it all pays on time" note
 - Profit per job: tag business expenses to the job they served; per-job margin, and a year-to-date Schedule C summary in Reports and the Excel export
 - Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Margin", "What can I spend today in Margin"
-- "Can I afford it?": an on-device verdict for this month or a future month, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
+- "Can I afford it?": an on-device verdict for this month or a future month, from money already received, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
 - **Edit the budget** (Plan › Edit budget): add, rename, delete, regroup and reorder lines and groups; set due day, flexible/fixed/fund; add, edit and delete goals. A rename carries through everything keyed by that name (entries, splits, merchant rules, Net assignments, the debt plan line, Siri, export); deleting a line with history asks where its entries go
 - **24-hour pause** (Today › 24-hour pause): park something you want, see the time left, get a reminder when the day is up, then record it as an expense, keep it on the list, or let it go, with a running total of money kept
-- **Edit or reschedule a booking** (Plan › Forecast › Edit): change a booking's title, date, Gross and Net in place, keeping its payment link and place in the forecast
-- **Lean-month plan** (Plan › Forecast › Lean-month plan): mark lines that can wait; when the forecast runs short, see what to trim and by how much, in your own order — a suggestion only, applied and reversed by hand
+- **Edit or reschedule a booking** (Plan › Forecast › Edit): change a booking's title, date, Gross and Net in place, keeping its payment link
+- **Lean-month plan** (Plan › Forecast › Lean-month plan): mark lines that can wait; see what to trim, and by how much, to cover the first month that received money doesn't, in your own order — a suggestion only, applied and reversed by hand
 - **Automatic bank sync**: checks connected banks when the app opens or returns to the foreground (throttled) and in the background, with a review badge on Today; nothing imports without a manual decision
 - **Weekly check-in** (Today › Money tools › Week in review): a kind summary of the week's personal spending using the "This was necessary" answers, with an optional Monday reminder
 - **Mileage log** (Reports › Mileage): log drives for work and get the IRS standard mileage deduction by trip date, feeding job profit, the Schedule C car-and-truck line, and estimated taxes; flags business expenses that may double-count the standard rate
 - **Split a purchase** across categories in Add or when editing an entry; every total that groups by category (safe-to-spend, reports, budget remaining, recurring, export, month close, widget, Siri) honors the split
 - **App lock** (Settings › App lock): optional Face ID/Touch ID/Optic ID with the device passcode as fallback, off by default; hides contents in the app switcher and locks again after a short grace period
 - Money tools (Today › Money tools):
-  - **Steady paycheck**: turns job-based income into one monthly paycheck from an income buffer (suggested from the last 12 months of Net), with buffer runway and a month-by-month projection from booked work
+  - **Steady paycheck**: turns job-based income into one monthly paycheck from an income buffer (suggested from the last 12 months of Net), with buffer runway and a month-by-month projection of the money in the buffer today
   - **Taxes**: quarterly estimated taxes from the business ledger (2026 and 2027 federal brackets and standard deductions, self-employment tax, optional simplified QBI, flat state rate, prior-year safe harbor), the share of each job's Gross to set aside, the due-date schedule, payments, and a tax reserve
   - **Assign Net**: every Net transfer gets a job — bills due before the next expected job first, then taxes, funds, the rest of the plan, and everyday money; extra goes to a chosen fund; each assignment can be undone. At the start of a month, last month's unspent flexible money can roll into a fund
   - **Debt payoff**: a fixed monthly debt payment (all minimums plus an extra amount); you choose which debt goes first (smallest balance, highest rate, highest interest cost, fastest freed-up cash flow, or your own order), and each paid-off debt's payment rolls into the next. Shows the debt-free date, interest, and savings versus minimums only
@@ -46,9 +47,17 @@ Margin answers one useful daily question: **What can I safely spend today and st
 ### Native planning and reporting
 
 - Tap **Safe to Spend** on Today to see how the number changed since yesterday. A comparison without a saved observation is labeled as an estimate.
-- In **Plan › Forecast › Test a late payment**, choose a job, enter cash available for bills, and compare a two- or four-week delay with on-time payment.
+- In **Plan › Forecast › What if a payment is late?**, choose a job, enter cash available for bills, and compare a two- or four-week delay with on-time payment. This is a what-if, so unlike everything else it uses booked pay.
 - In **Reports › Month-end close**, reconcile both ledgers to their statements, match the month’s entries, and save or export a dated accountant copy. Revised closes preserve earlier copies.
 - In **Reports › Quote a job**, select similar paid jobs, record their actual hours, and estimate a quote from job costs, target take-home per hour, and a chosen reserve percentage.
+
+### How received money is counted
+
+- Net counts from the day it reaches the personal account. A future-dated entry counts from its date.
+- Each month's Net pays for that month's plan first; what's beyond the plan carries into the next. Net from the last five days of a month is for the next one.
+- Money already spent, assigned, moved to a fund or set aside for tax doesn't carry, so no dollar counts in two months (`NetCarry` in `ios/Margin/Logic/NetAllocation.swift`).
+- Safe to Spend is held to what received money covers after the rest of the plan. What last month's plan left unspent, a paycheck from the income buffer, and Net assigned to everyday spending all count as here. With no Net ever recorded, it goes by the plan alone.
+- The tax planner still projects the year's profit from its pace so far, since that is an estimate of what will be owed, not money to spend.
 
 ## Interactive HTML prototype
 Open `web/index.html` directly, or run:

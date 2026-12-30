@@ -1,0 +1,99 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import Margin
+
+/// Only money that has been received counts, worked out from the app's real records the way the screens do it.
+@MainActor @Suite struct ReceivedMoneyAppTests {
+    private let container: ModelContainer
+    private var context: ModelContext { container.mainContext }
+    private let calendar = Calendar.current
+    /// Mid-month, so "yesterday" and "tomorrow" stay in it.
+    private let now = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 15, hour: 12))!
+
+    init() throws {
+        container = try ModelContainer(for: MarginStore.schema, configurations: [ModelConfiguration(schema: MarginStore.schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)])
+        for (name, limit, flexible) in [("Mortgage", 3000.0, false), ("Food", 1500, true), ("Fun", 500, true), ("Tax reserve", 500, false)] {
+            context.insert(BudgetCategory(name: name, icon: "circle", monthlyLimit: limit, colorHex: "000000", isFlexible: flexible, dueDay: name == "Mortgage" ? 3 : nil))
+        }
+        context.insert(BudgetCategory(name: "Car fund", icon: "circle", monthlyLimit: 500, colorHex: "000000", isFlexible: false, isFund: true))
+        context.insert(FinanceSettings())
+    }
+    private func all<T: PersistentModel>(_ type: T.Type) throws -> [T] { try context.fetch(FetchDescriptor<T>()) }
+    private func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: now)! }
+    private func date(_ month: Int, _ day: Int) -> Date { calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))! }
+    @discardableResult private func income(_ amount: Double, _ kind: String, _ date: Date, job: UUID = UUID()) -> UUID {
+        context.insert(Transaction(title: "Job", amount: amount, date: date, category: "", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: job)); return job
+    }
+    private func spend(_ amount: Double, _ category: String, _ date: Date) { context.insert(Transaction(title: "Shop", amount: amount, date: date, category: category)) }
+    private func allocate(_ amount: Double, _ target: String, _ kind: String, _ date: Date) {
+        context.insert(NetAllocation(batchID: UUID(), date: date, monthStart: calendar.startOfMonth(for: date), target: target, kind: kind, amount: amount))
+    }
+    private func facts(_ now: Date? = nil) throws -> MoneyFacts {
+        MoneyFacts(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), bookedJobs: try all(BookedJob.self), allocations: try all(NetAllocation.self),
+                   trips: [], settings: FinanceSettings.pick(try all(FinanceSettings.self)), now: now ?? self.now)
+    }
+    private func toAssign(_ now: Date? = nil) throws -> Double {
+        NetAssignment.leftToAssign(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
+    }
+
+    @Test func bookingsAndPayStillToComeChangeNothingButTheirOwnFigure() throws {
+        income(4000, "net", day(-10)); spend(200, "Food", day(-2))
+        let before = try facts()
+        #expect(before.forecast[0].stillNeeded == 2000 && before.funding == FlexibleFunding(limit: 0, awaitingPay: 2000))
+        context.insert(BookedJob(title: "Harbor", expectedGross: 9000, expectedNet: 6000, expectedDate: day(3)))
+        // A paid job whose Net hasn't been moved, and a transfer dated ahead.
+        let paid = income(8000, "gross", day(-1)), booking = BookedJob(title: "Bend", expectedGross: 8000, expectedNet: 5000, expectedDate: day(-1))
+        booking.status = "paid"; booking.paidJobID = paid; context.insert(booking)
+        income(700, "net", day(2))
+        let after = try facts()
+        #expect(after.forecast.map(\.stillNeeded) == before.forecast.map(\.stillNeeded)); #expect(after.forecast.map(\.cumulative) == before.forecast.map(\.cumulative))
+        #expect(after.funding == before.funding); #expect(after.coverage == before.coverage); #expect(after.carry == before.carry)
+        #expect(after.forecast[0].expectedNet == 11_700)
+        #expect(after.nextIncome != nil)       // the date still orders bills in Assign Net
+        #expect(try toAssign() == 4000)
+        // On its day, the transfer counts.
+        #expect(try facts(day(2)).forecast[0].receivedNet == 4700)
+    }
+
+    @Test func taxSetAsideFundsThePlanOnlyOnceItsGrossHasArrived() throws {
+        income(5000, "net", day(-10))
+        let job = income(9000, "gross", day(5)); allocate(2000, job.uuidString, AllocationKinds.grossTax, day(-1))
+        #expect(try facts().forecast[0].planned == 6000)
+        #expect(try facts(day(5)).forecast[0].planned == 5500)
+    }
+
+    @Test func leftoverRollsOverOnceAndNeverFundsTwoThings() throws {
+        // October: $6,000 in, $4,500 spent. $1,500 of the plan is unspent and can pay for November's first days, or go to a fund.
+        income(6000, "net", date(10, 5)); spend(3000, "Mortgage", date(10, 3)); spend(1500, "Food", date(10, 20))
+        let first = date(11, 1)
+        #expect(try facts(first).carry.money == 0 && facts(first).carry.unspent == 1500)
+        #expect(try facts(first).funding == FlexibleFunding(limit: 0, awaitingPay: 4500))
+        income(4500, "net", first)
+        #expect(try facts(first).funding == FlexibleFunding(limit: 2000, awaitingPay: 0))
+        context.insert(NetAllocation(batchID: UUID(), date: first, monthStart: date(10, 1), target: "Car fund", kind: AllocationKinds.rollover, amount: 500))
+        #expect(try facts(first).funding == FlexibleFunding(limit: 1500, awaitingPay: 500))
+    }
+
+    @Test func siriTheWidgetAndTodayAgree() throws {
+        // `publish` uses the real clock, so keep to amounts that don't depend on the day.
+        income(100, "net", .now)
+        let spoken = try WidgetBridge.publish(from: context)
+        #expect(spoken.safeToday == 0 && spoken.awaitingPay == 5900 && spoken.isHeldBack)
+        let shown = WidgetSnapshot.load(from: UserDefaults(suiteName: WidgetSnapshot.appGroup))?.safeToSpend(at: .now)
+        #expect(shown == nil || shown == spoken)      // no App Group in an unsigned test run
+    }
+
+    @Test func withNoPayRecordedThePlanStandsAlone() throws {
+        spend(100, "Food", day(-1))
+        #expect(try facts().funding == nil && !facts().tracksPay)
+        #expect(try WidgetBridge.publish(from: context).awaitingPay == 0)
+    }
+
+    @Test func movingPayToAnEarlierMonthInTheEditorUsesTheSameRules() throws {
+        income(3000, "net", day(-5)); allocate(2500, "Mortgage", "bill", day(-4))
+        let nets = [(date: date(10, 29), amount: 3000.0)]
+        let carry = NetAssignment.carry(transactions: try all(Transaction.self), nets: nets, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: nil, now: now)
+        #expect(carry.money == 3000)          // late October pay is November's
+    }
+}

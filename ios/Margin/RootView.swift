@@ -22,7 +22,7 @@ struct RootView: View {
     @State private var selectedTab = 0
     @State private var showAdd = false
 
-    private var widgetSnapshot: WidgetSnapshot { WidgetSnapshot(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), now: referenceDay) }
+    private var widgetSnapshot: WidgetSnapshot { WidgetSnapshot(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: NetAssignment.funding(transactions: transactions, categories: categories, allocations: allocations, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay) }
 
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
     private var toReview: Int {
@@ -202,17 +202,16 @@ struct TodayView: View {
     @Query private var trips: [MileageTrip]
     private var personalExpenses: [Transaction] { transactions.posted(inMonthThrough: referenceDay).filter { !$0.isIncome && $0.ledgerScope == "personal" } }
     private var monthExpenses: Double { personalExpenses.reduce(0) { $0 + $1.amount } }
-    private var safe: SafeToSpend { .compute(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), now: referenceDay) }
-    private var shortfall: ForecastMonth? {
-        CashFlowForecast.firstShortfall(MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips,
-                                                   settings: FinanceSettings.pick(settingsList), months: 3).forecast)
+    private var facts: MoneyFacts {
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList))
     }
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) { case 5..<12: "Good morning"; case 12..<17: "Good afternoon"; default: "Good evening" }
     }
 
     var body: some View {
-        let safe = safe
+        // Computed once: MoneyFacts walks every transaction.
+        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: referenceDay)
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top) {
@@ -226,39 +225,29 @@ struct TodayView: View {
                         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(.white.opacity(0.8), lineWidth: 1))
                         .shadow(color: Color.marginInk.opacity(0.14), radius: 8, y: 4)
                 }
-                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories) } label: {
+                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories, funding: facts.funding) } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text("SAFE TO SPEND TODAY").font(.caption.bold()).foregroundStyle(.white.opacity(0.65)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white) }
                     Text(safe.safeToday.money).font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(.white)
                     Text(safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
                     Divider().overlay(.white.opacity(0.2))
-                    HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleLeft.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                    HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleHere.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible. This is what your pay covers so far; \(safe.awaitingPay.money) of this month’s plan is still waiting for pay.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
                 }.padding(22).background(Color.marginInk, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.buttonStyle(.plain).accessibilityIdentifier("safeToSpendDetails").accessibilityHint("Shows changes since yesterday")
                 Button { showAfford = true } label: {
                     HStack(spacing: 13) {
                         Image(systemName: "questionmark.bubble.fill").frame(width: 42, height: 42).background(Color.marginLime.opacity(0.5), in: RoundedRectangle(cornerRadius: 13))
-                        VStack(alignment: .leading, spacing: 3) { Text("Can I afford it?").font(.headline); Text("Check a purchase against your plan and booked work").font(.caption).foregroundStyle(.secondary) }
+                        VStack(alignment: .leading, spacing: 3) { Text("Can I afford it?").font(.headline); Text("Check a purchase against your plan and the money you’ve received").font(.caption).foregroundStyle(.secondary) }
                         Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     }.marginCard()
                 }.buttonStyle(.plain)
                 PauseCard()
-                LeftToAssignCard(transactions: transactions)
+                LeftToAssignCard(transactions: transactions, categories: categories)
                 TaxSetAsideCard(transactions: transactions)
                 RolloverCard(transactions: transactions, categories: categories)
                 LeanRestoreCard(categories: categories)
-                if let shortfall {
-                    NavigationLink { LeanPlanView() } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.marginCoral)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(shortfall.monthStart.formatted(.dateTime.month(.wide))) runs \((-shortfall.cumulative).money) short unless more work books for it.").font(.subheadline.bold())
-                                Text("See what could wait").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0); Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading).marginCard()
-                    }.buttonStyle(.plain).accessibilityIdentifier("shortfall")
-                }
+                if facts.tracksPay, facts.planned > 0 { NavigationLink { LeanPlanView() } label: { CoverageCard(facts: facts) }.buttonStyle(.plain).accessibilityHint("Shows what could wait") }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text("Personal spending this month").font(.headline); Spacer(); Text(monthExpenses.money).bold() }
                     ProgressView(value: min(max(monthExpenses, 0) / max(1, categories.reduce(0) { $0 + $1.monthlyLimit }), 1)).tint(.marginLime).scaleEffect(y: 2)
@@ -306,7 +295,7 @@ struct PlanView: View {
     @State private var section = 0
     private var netIncome: Double { NetAssignment.monthNet(transactions) }
     private var planned: Double { categories.reduce(0) { $0 + $1.monthlyLimit } }
-    /// NET INCOME includes late-last-month Net still unassigned (it funds this month); PLANNED is what the plan needs
+    /// NET INCOME includes Net from earlier months that's still here (it funds this month); PLANNED is what the plan needs
     /// from Net, since tax already set aside from Gross funds that much of the tax line.
     private var facts: MoneyFacts {
         MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips,
@@ -343,7 +332,7 @@ struct PlanView: View {
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
                 PlanSummary(label: "LEFT", value: netIn - plannedFromNet, dark: false)
             }
-            let notes = [carriedIn > 0.005 ? "Net includes \(carriedIn.money) that arrived late last month." : nil,
+            let notes = [carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
                          planned - plannedFromNet > 0.005 ? "Planned is after \((planned - plannedFromNet).money) of tax set aside from job payments." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }
             if !categories.isEmpty {

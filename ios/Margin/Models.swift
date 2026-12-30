@@ -172,7 +172,7 @@ extension Array where Element == LineChange {
     func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }
 }
 
-/// An intervention that's booked but hasn't paid yet. It feeds the cash-flow forecast until it is
+/// An intervention that's booked but hasn't paid yet. The forecast lists it, without counting it, until it is
 /// marked paid (which records the real Gross receipt) or cancelled.
 @Model final class BookedJob {
     var id: UUID = UUID()
@@ -196,7 +196,7 @@ extension Array where Element == LineChange {
     var isOpen: Bool { status == "booked" }
     var info: BookedJobInfo { BookedJobInfo(id: id, title: title, expectedDate: expectedDate, expectedGross: expectedGross, expectedNet: expectedNet, ignoredPaymentIDs: Set(ignoredPaymentIDs), bookedAt: createdAt) }
 
-    /// Open bookings that should still count as expected income: payments already recorded some other way
+    /// Work still on its way, for showing beside received money: payments already recorded some other way
     /// (Add, a bank import) are matched and excluded so they aren't counted twice.
     static func expectedIncome(_ jobs: [BookedJob], entries: [LedgerEntry]) -> [BookedJobInfo] {
         CashFlowForecast.expectedNet(open: jobs.filter(\.isOpen).map(\.info),

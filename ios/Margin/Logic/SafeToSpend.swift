@@ -1,16 +1,44 @@
 import Foundation
 
-/// Today's spending allowance from the flexible budget. The allowance is fixed at the start of the day;
-/// spending today draws it down dollar for dollar instead of being spread across the rest of the month.
+/// How much of a month's flexible budget received money pays for. The plan's other lines come first, as in Assign Net.
+struct FlexibleFunding: Codable, Equatable {
+    /// The part of the month's flexible budget that money already received covers.
+    var limit: Double
+    /// Pay the month's plan is still waiting for.
+    var awaitingPay: Double
+
+    /// - Parameters:
+    ///   - planned: what the plan needs from Net this month. inHand: Net received for it.
+    ///   - unspent: what last month's plan left unspent, which can pay for this month's first days.
+    ///   - assigned: Net already assigned to everyday spending, which is there whatever else is waiting.
+    static func of(flexible: Double, planned: Double, inHand: Double, unspent: Double, assigned: Double) -> FlexibleFunding {
+        let awaiting = max(0, planned - inHand - max(0, unspent)), waiting = awaiting > 0.005 ? awaiting : 0
+        return FlexibleFunding(limit: min(flexible, max(0, flexible - waiting, assigned)), awaitingPay: waiting)
+    }
+}
+
+/// Today's spending allowance from the flexible budget, never more than received money pays for. The allowance is fixed at
+/// the start of the day; spending today draws it down dollar for dollar instead of being spread across the rest of the month.
 struct SafeToSpend: Equatable {
     var safeToday: Double
     var dailyAllowance: Double
     var spentToday: Double
+    /// Left of the flexible budget, whether or not the pay for it has arrived.
     var flexibleLeft: Double
     var flexibleLimit: Double
     var daysLeft: Int
+    /// Left of the part received money pays for (`FlexibleFunding`); unlimited when no pay has been recorded to go by.
+    var fundedLeft: Double = .infinity
+    /// Pay the month's plan is still waiting for.
+    var awaitingPay: Double = 0
 
-    static func compute(entries: [LedgerEntry], lines: [PlanLine], now: Date, calendar: Calendar = .current) -> SafeToSpend {
+    /// Flexible money that's really here.
+    var flexibleHere: Double { min(flexibleLeft, fundedLeft) }
+    /// Waiting for pay is holding today's amount down.
+    var isHeldBack: Bool { flexibleHere < flexibleLeft - 0.005 }
+
+    /// - Parameter funding: nil for someone who has never recorded Net, who has only the plan to go by.
+    static func compute(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, now: Date, calendar: Calendar = .current) -> SafeToSpend {
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name))
         let limit = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
         let tomorrow = calendar.endOfDay(for: now)
@@ -18,17 +46,18 @@ struct SafeToSpend: Equatable {
         let spending = entries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && calendar.isSameMonth($0.date, now)
             && ($0.amount > 0 || $0.date < tomorrow) }
         let today = spending.filter { calendar.isDate($0.date, inSameDayAs: now) }.total
-        return make(limit: limit, spentBeforeToday: spending.total - today, spentToday: today, now: now, calendar: calendar)
+        return make(limit: limit, spentBeforeToday: spending.total - today, spentToday: today, funding: funding, now: now, calendar: calendar)
     }
 
-    static func make(limit: Double, spentBeforeToday: Double, spentToday: Double, now: Date, calendar: Calendar = .current) -> SafeToSpend {
+    static func make(limit: Double, spentBeforeToday: Double, spentToday: Double, funding: FlexibleFunding? = nil, now: Date, calendar: Calendar = .current) -> SafeToSpend {
         let daysInMonth = calendar.range(of: .day, in: .month, for: now)?.count ?? 30
         let daysLeft = max(1, daysInMonth - calendar.component(.day, from: now) + 1)
         let allowance = max(0, (limit - spentBeforeToday) / Double(daysLeft))
         let flexibleLeft = max(0, limit - spentBeforeToday - spentToday)
-        // Never more than what's actually left (a refund today can push allowance − spentToday above it).
-        return SafeToSpend(safeToday: min(flexibleLeft, max(0, allowance - spentToday)), dailyAllowance: allowance, spentToday: spentToday,
-                           flexibleLeft: flexibleLeft, flexibleLimit: limit, daysLeft: daysLeft)
+        let funded = funding.map { max(0, $0.limit - spentBeforeToday - spentToday) } ?? .infinity
+        // Never more than what's actually left (a refund today can push allowance − spentToday above it), or here.
+        return SafeToSpend(safeToday: min(flexibleLeft, funded, max(0, allowance - spentToday)), dailyAllowance: allowance, spentToday: spentToday,
+                           flexibleLeft: flexibleLeft, flexibleLimit: limit, daysLeft: daysLeft, fundedLeft: funded, awaitingPay: funding?.awaitingPay ?? 0)
     }
 }
 
@@ -54,9 +83,12 @@ struct WidgetSnapshot: Codable, Equatable {
     var flexibleLimit: Double
     var spentBeforeToday: Double
     var spentToday: Double
+    /// Nil when no pay has been recorded, and in snapshots saved before this field.
+    var funding: FlexibleFunding?
 
-    init(entries: [LedgerEntry], lines: [PlanLine], now: Date, calendar: Calendar = .current) {
-        let safe = SafeToSpend.compute(entries: entries, lines: lines, now: now, calendar: calendar)
+    init(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, now: Date, calendar: Calendar = .current) {
+        self.funding = funding
+        let safe = SafeToSpend.compute(entries: entries, lines: lines, funding: funding, now: now, calendar: calendar)
         monthStart = calendar.startOfMonth(for: now); day = calendar.startOfDay(for: now)
         dayKey = calendar.dayKey(for: now)
         flexibleLimit = safe.flexibleLimit; spentToday = safe.spentToday
@@ -74,13 +106,13 @@ struct WidgetSnapshot: Codable, Equatable {
     func safeToSpend(at now: Date, calendar: Calendar = .current) -> SafeToSpend? {
         let recorded = key(calendar), today = calendar.dayKey(for: now)
         guard recorded.prefix(7) == today.prefix(7) else { return nil }
-        if recorded == today { return .make(limit: flexibleLimit, spentBeforeToday: spentBeforeToday, spentToday: spentToday, now: now, calendar: calendar) }
+        if recorded == today { return .make(limit: flexibleLimit, spentBeforeToday: spentBeforeToday, spentToday: spentToday, funding: funding, now: now, calendar: calendar) }
         guard today > recorded else { return nil }
         let number = calendar.component(.day, from: now)
         let due = scheduled?.first { $0.day == number }
         let pastCredits = scheduled?.filter { $0.day < number }.reduce(0) { $0 + $1.refunds } ?? 0
         let before = spentBeforeToday + spentToday + pastCredits - (due?.purchases ?? 0)
-        return .make(limit: flexibleLimit, spentBeforeToday: before, spentToday: (due?.purchases ?? 0) + (due?.refunds ?? 0), now: now, calendar: calendar)
+        return .make(limit: flexibleLimit, spentBeforeToday: before, spentToday: (due?.purchases ?? 0) + (due?.refunds ?? 0), funding: funding, now: now, calendar: calendar)
     }
 
     private func key(_ calendar: Calendar) -> String { dayKey ?? calendar.dayKey(for: day) }

@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Which lines to trim, and by how much, when booked work leaves a month short. Suggests only: the plan changes when the
+/// Which lines to trim, and by how much, to make received money go further. Suggests only: the plan changes when the
 /// person confirms, and the earlier amounts can be put back.
 struct LeanPlanView: View {
     @Environment(\.modelContext) private var context
@@ -31,21 +31,29 @@ struct LeanPlanView: View {
 
     var body: some View {
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList))
-        let short = CashFlowForecast.firstShortfall(facts.forecast), waiting = waiting
+        // The first month money already received doesn't fully cover. Booked work is mentioned but never counted.
+        let short = facts.tracksPay ? CashFlowForecast.firstUncovered(facts.forecast) : nil, waiting = waiting
         let spent = facts.entries.personalSpendingThisMonth(through: .now)
         let suggestion = short.map { month in
-            LeanPlan.suggest(short: -month.cumulative, monthsAway: Calendar.current.monthsBetween(.now, month.monthStart),
+            LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.current.monthsBetween(.now, month.monthStart),
                              lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset) })
         }
         let trimmed = categories.filter { LeanPlan.canRestore(current: $0.monthlyLimit, trimmed: $0.leanTrimmedLimit, original: $0.leanOriginalLimit) }
         List {
             Section {
                 if let short {
-                    Label("\(monthName(short.monthStart)) runs \((-short.cumulative).money) short on what’s booked.", systemImage: "calendar.badge.exclamationmark").font(.headline)
-                    Text("More work may still come in. If it doesn’t, here’s what could wait.").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Label("Booked work covers your plan for the next six months.", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+                    let booked = CashFlowForecast.booked(facts.forecast.filter { $0.monthStart <= short.monthStart })
+                    Label(facts.coverage.headline(now: .now), systemImage: "calendar").font(.headline)
+                    Text("\(monthName(short.monthStart)) needs \(short.stillNeeded.money) more. If work is slow, here’s what could wait.").font(.subheadline).foregroundStyle(.secondary)
+                    if booked > 0.005 {
+                        Text("Booked, not received yet: \(booked.money) by the end of \(monthName(short.monthStart)). \(short.cumulativeIfPaid >= -0.005 ? "If it pays on time, nothing needs to wait." : "It isn’t counted here.")").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else if facts.tracksPay {
+                    Label("What you’ve received covers your plan for the next six months.", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
                     Text("Nothing needs trimming. You can still mark what could wait, so it’s ready if you need it.").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Label("Record a Net transfer to see how far it goes.", systemImage: "calendar").font(.headline)
+                    Text("Until then you can mark what could wait, so it’s ready if you need it.").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             if let short, let suggestion {
@@ -62,7 +70,7 @@ struct LeanPlanView: View {
                         }.accessibilityElement(children: .combine)
                     }
                     if !suggestion.trims.isEmpty {
-                        if suggestion.stillShort > 0 { Text("That leaves \(suggestion.stillShort.money) to find: another line that can wait, or more work.").font(.subheadline).foregroundStyle(Color.marginCoral) }
+                        if suggestion.stillShort > 0 { Text("That leaves \(suggestion.stillShort.money) for new pay to cover.").font(.subheadline).foregroundStyle(.secondary) }
                         else { Text("That covers it.").font(.subheadline).foregroundStyle(.green) }
                         Button("Use these amounts") { confirming = true }.bold().accessibilityIdentifier("applyLean")
                     }

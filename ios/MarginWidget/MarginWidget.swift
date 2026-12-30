@@ -50,7 +50,7 @@ struct SafeToSpendWidgetView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("SAFE TODAY").font(.caption2.bold())
                 Text(entry.safe?.safeToday.money ?? "—").font(.title2.bold()).widgetAccentable()
-                Text(entry.safe.map { "\($0.flexibleLeft.money) left · \($0.daysLeft)d" } ?? (entry.isHidden ? "Hidden by app lock" : "Open Stabilis to update")).font(.caption2)
+                Text(entry.safe.map { $0.isHeldBack ? "\($0.awaitingPay.money) not in yet" : "\($0.flexibleHere.money) left · \($0.daysLeft)d" } ?? (entry.isHidden ? "Hidden by app lock" : "Open Stabilis to update")).font(.caption2)
             }
         default:
             VStack(alignment: .leading, spacing: 4) {
@@ -58,7 +58,7 @@ struct SafeToSpendWidgetView: View {
                 Spacer(minLength: 0)
                 if let safe = entry.safe {
                     Text(safe.safeToday.money).font(.system(size: 38, weight: .bold, design: .rounded)).foregroundStyle(.white).minimumScaleFactor(0.5).lineLimit(1)
-                    Text("\(safe.flexibleLeft.money) flexible · \(safe.daysLeft) days").font(.caption2).foregroundStyle(Color.widgetLime)
+                    Text(safe.isHeldBack ? "\(safe.awaitingPay.money) of pay not in yet" : "\(safe.flexibleHere.money) flexible · \(safe.daysLeft) days").font(.caption2).foregroundStyle(Color.widgetLime)
                 } else {
                     Text(entry.isHidden ? "Hidden while the app lock is on" : "Open Stabilis to update this month").font(.subheadline.bold()).foregroundStyle(.white)
                 }

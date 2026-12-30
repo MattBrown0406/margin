@@ -23,30 +23,34 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
     }
 
     @Test func aPlanFundedToTheCentIsNotCalledUnfunded() {
-        let safe = SafeToSpend(safeToday: 50, dailyAllowance: 50, spentToday: 0, flexibleLeft: 500, flexibleLimit: 500, daysLeft: 10)
         let received = 1000 - 1e-9
+        let safe = SafeToSpend.make(limit: 500, spentBeforeToday: 0, spentToday: 0, funding: .of(flexible: 500, planned: 1000, inHand: received, unspent: 0, assigned: 0), now: d(2026, 12, 20), calendar: utc)
         let verdict = Affordability.evaluate(amount: 20, in: d(2026, 12, 1), now: d(2026, 12, 20), safe: safe, forecast: forecast(planned: 1000, received: received), calendar: utc)
         #expect(verdict.level == .comfortable)
-        #expect(verdict.details.count == 1)     // no "assumes $0 of booked Net"
+        #expect(verdict.details.count == 1)     // no "$0 is still waiting for pay"
     }
 }
 
 @Suite struct AuditNetCarryTests {
+    /// Each month's plan needs `plan`; assignments are to that plan's one line.
+    private func carried(_ nets: [(date: Date, amount: Double)], assigned: [String: Double] = [:], plan: Double = 2000, now: Date) -> Double {
+        NetCarry.carry(nets: nets, entries: [], lines: [PlanLine(name: "Rent", monthlyLimit: plan, isFlexible: false)],
+                       assigned: assigned.map { NetAssigned(month: $0.key, target: "Rent", kind: "planned", amount: $0.value) }, taxLineName: "", now: now, calendar: utc).money
+    }
     @Test func lateNetSurvivesAMonthFundedByTheMonthBefore() {
         // $3,000 on Dec 29 funds January; $4,000 on Jan 29 funds February. Assigning December's money in January
         // must not use up January's.
         let nets = [(date: d(2026, 12, 29), amount: 3000.0), (date: d(2027, 1, 29), amount: 4000.0)]
-        let assigned = ["2027-01": 3000.0]
-        #expect(NetCarry.carriedIn(nets: nets, assigned: [:], now: d(2027, 1, 2), calendar: utc) == 3000)
-        #expect(NetCarry.carriedIn(nets: nets, assigned: assigned, now: d(2027, 2, 1), calendar: utc) == 4000)
+        #expect(carried(nets, plan: 3000, now: d(2027, 1, 2)) == 3000)
+        #expect(carried(nets, assigned: ["2027-01": 3000], plan: 3000, now: d(2027, 2, 1)) == 4000)
     }
-    @Test func onlyTheLastFiveDaysCarryAndOnlyWhatIsUnassigned() {
+    @Test func earlyNetPaysForItsOwnMonthAndLateNetCarriesOnlyWhatIsUnassigned() {
         let nets = [(date: d(2027, 1, 5), amount: 2000.0), (date: d(2027, 1, 28), amount: 1000.0)]
-        #expect(NetCarry.carriedIn(nets: nets, assigned: [:], now: d(2027, 2, 1), calendar: utc) == 1000)
-        #expect(NetCarry.carriedIn(nets: nets, assigned: ["2027-01": 2600], now: d(2027, 2, 1), calendar: utc) == 400)
-        #expect(NetCarry.carriedIn(nets: nets, assigned: ["2027-01": 9000], now: d(2027, 2, 1), calendar: utc) == 0)
-        #expect(NetCarry.carriedIn(nets: nets, assigned: [:], now: d(2027, 3, 1), calendar: utc) == 0)     // it doesn't pile up
-        #expect(NetCarry.carriedIn(nets: [], assigned: [:], now: d(2027, 2, 1), calendar: utc) == 0)
+        #expect(carried(nets, now: d(2027, 2, 1)) == 1000)
+        #expect(carried(nets, assigned: ["2027-01": 2600], now: d(2027, 2, 1)) == 400)
+        #expect(carried(nets, assigned: ["2027-01": 9000], now: d(2027, 2, 1)) == 0)
+        #expect(carried(nets, now: d(2027, 3, 1)) == 0)     // it doesn't pile up: February's plan needed it
+        #expect(carried([], now: d(2027, 2, 1)) == 0)
     }
 }
 
@@ -150,28 +154,35 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(over.now == 200 && over.later == 200)
     }
 
-    @Test func netAssignedToTaxesStaysSpokenForWhenABookedJobShouldCoverThem() {
-        // $8,000 of Net, all assigned (the $850 tax line too). A booked job's Gross is expected to cover that line as well.
+    @Test func aBookedJobsTaxSetAsideFreesNothingUntilItsGrossArrives() {
+        // $8,000 of Net, all assigned (the $850 tax line too). A booked job's Gross would cover that line as well, if it pays.
         let plan = [PlanLine(name: "Mortgage", monthlyLimit: 5300, isFlexible: false), PlanLine(name: "Groceries", monthlyLimit: 1850, isFlexible: true), PlanLine(name: "Tax reserve", monthlyLimit: 850, isFlexible: false)]
         let net = LedgerEntry(date: d(2026, 11, 2), amount: 8000, category: "", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: UUID())
         let entries = [net, entry("Groceries", 850, d(2026, 11, 5))], now = d(2026, 11, 10)
         let job = BookedJobInfo(id: UUID(), title: "Bend", expectedDate: d(2026, 11, 24), expectedGross: 6000, expectedNet: 3600)
-        let forecast = CashFlowForecast.months(entries: entries, booked: [job], plannedMonthly: 8000, now: now, count: 1, taxLine: 850, setAsideRate: 0.28, calendar: utc)
-        #expect(forecast[0].planned == 7150)
-        let spokenFor = Affordability.spokenFor(entries: entries, lines: plan, assigned: [("Tax reserve", "tax", 850)], taxLineName: "Tax reserve", taxFromGross: Affordability.taxFromGross(planned: 8000, forecast: forecast), now: now, calendar: utc)
-        #expect(spokenFor.now == 850)
+        func forecast(setAside: [String: Double], _ spokenFor: Affordability.SpokenFor) -> [ForecastMonth] {
+            CashFlowForecast.months(entries: entries, booked: [job], plannedMonthly: 8000, now: now, count: 1, taxLine: 850, setAsideByMonth: setAside, setAsideRate: 0.28, spokenFor: spokenFor, calendar: utc)
+        }
+        func spokenFor(taxFromGross: Double) -> Affordability.SpokenFor {
+            Affordability.spokenFor(entries: entries, lines: plan, assigned: [("Tax reserve", "tax", 850)], taxLineName: "Tax reserve", taxFromGross: taxFromGross, now: now, calendar: utc)
+        }
+        let before = forecast(setAside: [:], spokenFor(taxFromGross: 0))
+        #expect(before[0].planned == 8000 && before[0].cumulative == 0)
         let safe = SafeToSpend.compute(entries: entries, lines: plan, now: now, calendar: utc)
-        #expect(Affordability.evaluate(amount: 1700, in: now, now: now, safe: safe, forecast: forecast, spokenFor: spokenFor, calendar: utc).level == .notYet)
+        #expect(Affordability.evaluate(amount: 1700, in: now, now: now, safe: safe, forecast: before, calendar: utc).level == .notYet)
+        // Once the Gross is in and tax is set aside from it, the line is paid for twice: that Net is saved, still not free.
+        let after = forecast(setAside: ["2026-11": 1680], spokenFor(taxFromGross: 850))
+        #expect(after[0].planned == 7150 && after[0].gap == 850 && after[0].cumulative == 0)
+        #expect(Affordability.evaluate(amount: 1700, in: now, now: now, safe: safe, forecast: after, calendar: utc).level == .notYet)
     }
 
     @Test func neverOffersMoneyThatIsSpokenFor() {
         let safe = SafeToSpend(safeToday: 0, dailyAllowance: 0, spentToday: 0, flexibleLeft: 300, flexibleLimit: 1850, daysLeft: 12)
-        func month(_ m: Int, _ y: Int, received: Double, cumulative: Double) -> ForecastMonth {
-            ForecastMonth(monthStart: d(y, m, 1, 0), receivedNet: received, expectedNet: 0, planned: 8000, jobs: [], overdueJobs: [], cumulative: cumulative)
-        }
-        let forecast = [month(12, 2026, received: 10_000, cumulative: 2000), month(1, 2027, received: 8000, cumulative: 2000)]
+        // $18,000 is in against an $8,000 plan: December and January are covered with $2,000 over.
+        let net = LedgerEntry(date: d(2026, 12, 2), amount: 18_000, category: "", isIncome: true, ledgerScope: "personal", incomeKind: "net")
         func ask(_ amount: Double, month: Date, spokenFor: Double) -> AffordabilityVerdict {
-            Affordability.evaluate(amount: amount, in: month, now: d(2026, 12, 20), safe: safe, forecast: forecast, spokenFor: .init(now: spokenFor, later: spokenFor), calendar: utc)
+            let forecast = CashFlowForecast.months(entries: [net], booked: [], plannedMonthly: 8000, now: d(2026, 12, 20), count: 2, spokenFor: .init(now: spokenFor, later: spokenFor), calendar: utc)
+            return Affordability.evaluate(amount: amount, in: month, now: d(2026, 12, 20), safe: safe, forecast: forecast, calendar: utc)
         }
         #expect(ask(1500, month: d(2026, 12, 1), spokenFor: 0).level == .tight)
         #expect(ask(1500, month: d(2026, 12, 1), spokenFor: 2000).level == .notYet)
@@ -286,10 +297,10 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
 @Suite struct AuditRolloverTests {
     @Test func monthsPaidForByTheMonthBeforeStillHaveALeftover() {
         // $5,000 on Nov 28 was assigned in December; $5,000 on Dec 29 is for January. December spent $4,100 and saved $500.
-        #expect(NetCarry.leftover(flexibleLeft: 900, received: 5000, carriedIn: 5000, assigned: 5000, spent: 4100, saved: 500, carriedOut: 5000, rolled: 0) == 400)
-        #expect(NetCarry.leftover(flexibleLeft: 300, received: 5000, carriedIn: 5000, assigned: 5000, spent: 4100, saved: 500, carriedOut: 5000, rolled: 100) == 200)
-        // Never assigned: it may have been spent the month before, so it isn't offered.
-        #expect(NetCarry.leftover(flexibleLeft: 900, received: 0, carriedIn: 5000, assigned: 0, spent: 0, saved: 0, carriedOut: 0, rolled: 0) == 0)
+        #expect(NetCarry.leftover(flexibleLeft: 900, received: 5000, carriedIn: 5000, spent: 4100, saved: 500, carriedOut: 5000, rolled: 0) == 400)
+        #expect(NetCarry.leftover(flexibleLeft: 300, received: 5000, carriedIn: 5000, spent: 4100, saved: 500, carriedOut: 5000, rolled: 100) == 200)
+        // Money spent the month before is already out of `carriedIn`, so nothing is left to offer.
+        #expect(NetCarry.leftover(flexibleLeft: 900, received: 0, carriedIn: 0, spent: 0, saved: 0, carriedOut: 0, rolled: 0) == 0)
     }
 }
 

@@ -20,9 +20,12 @@ final class FeatureUITests: XCTestCase {
         let picture = XCTAttachment(screenshot: app.screenshot()); picture.name = name; picture.lifetime = .keepAlways; add(picture)
     }
     private func tab(_ name: String) { app.tabBars.buttons[name].firstMatch.tap() }
-    /// Scrolls until the element can be tapped.
+    /// Scrolls until the element can be tapped: first the way asked, then back the other way in case it was passed.
     @discardableResult private func reach(_ element: XCUIElement, up: Bool = false, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        for _ in 0..<14 { if element.exists, element.isHittable { return element }; if up { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) } }
+        for step in 0..<28 {
+            if element.exists, element.isHittable { return element }
+            if up == (step < 14) { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
+        }
         XCTAssertTrue(element.waitForExistence(timeout: 3) && element.isHittable, "can’t reach \(element)", file: file, line: line)
         return element
     }
@@ -57,7 +60,8 @@ final class FeatureUITests: XCTestCase {
         let part = app.textFields["splitAmount"].firstMatch
         reach(part).tap(); part.typeText("100")
         see("Leave some for")
-        XCTAssertFalse(app.buttons["Save entry"].isEnabled)
+        XCTAssertFalse(app.buttons["Save entry"].isEnabled); shot("split-too-much")
+        hideKeyboard()
         replace(part, with: "39.99")
         see("$60.01")
         shot("split-add")
@@ -176,7 +180,7 @@ final class FeatureUITests: XCTestCase {
         launch()
         tab("Plan"); app.buttons["Forecast"].tap()
         reach(app.buttons["leanPlan"]).tap()
-        see("short on what’s booked")
+        see("more. If work is slow, here’s what could wait.")
         reach(app.buttons["addWaiting"]).tap()
         let line = button(containing: "Fun money ·"); XCTAssertTrue(line.waitForExistence(timeout: 5)); line.tap()
         see("Nothing changes until"); shot("lean-plan")
@@ -185,6 +189,20 @@ final class FeatureUITests: XCTestCase {
         reach(app.buttons["restoreLean"]); shot("lean-trimmed"); app.buttons["restoreLean"].tap()
         XCTAssertTrue(app.buttons["Put them back"].waitForExistence(timeout: 5)); app.buttons["Put them back"].tap()
         XCTAssertTrue(app.buttons["restoreLean"].waitForNonExistence(timeout: 5))
+    }
+
+    /// $5,200 of Net has arrived against an $8,000 plan, and a $4,800 job is booked: only the $5,200 counts.
+    func testBookedWorkIsShownButNeverCounted() {
+        launch()
+        XCTAssertTrue(app.staticTexts["awaitingPay"].waitForExistence(timeout: 5)); shot("today-waiting-for-pay")
+        tab("Plan"); app.buttons["Forecast"].tap()
+        let coverage = app.descendants(matching: .any)["coverage"].firstMatch, booked = app.descendants(matching: .any)["booked"].firstMatch
+        XCTAssertTrue(coverage.waitForExistence(timeout: 5))
+        XCTAssertFalse(coverage.label.contains("4,800")); XCTAssertTrue(booked.label.contains("Booked, not received yet")); XCTAssertTrue(booked.label.contains("$4,800"))
+        shot("forecast-received-only"); app.swipeUp(); shot("forecast-months")
+        tab("Today"); app.buttons.containing(NSPredicate(format: "label CONTAINS 'Can I afford it?'")).firstMatch.tap()
+        let amount = app.textFields["Amount"]; XCTAssertTrue(amount.waitForExistence(timeout: 5)); amount.tap(); amount.typeText("150")
+        see("Not yet. The pay for it hasn’t arrived."); see("Booked, not received yet"); hideKeyboard(); shot("afford-not-yet")
     }
 
     func testWeeklyCheckInChangesAnAnswer() {

@@ -14,10 +14,12 @@ enum WidgetBridge {
     /// returns today's numbers.
     @MainActor @discardableResult
     static func publish(from context: ModelContext, now: Date = .now) throws -> SafeToSpend {
-        let entries = try context.fetch(FetchDescriptor<Transaction>()).ledgerEntries
-        let lines = try context.fetch(FetchDescriptor<BudgetCategory>()).map(\.planLine)
-        publish(WidgetSnapshot(entries: entries, lines: lines, now: now))
-        return SafeToSpend.compute(entries: entries, lines: lines, now: now)
+        let transactions = try context.fetch(FetchDescriptor<Transaction>()), categories = try context.fetch(FetchDescriptor<BudgetCategory>())
+        let funding = NetAssignment.funding(transactions: transactions, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()),
+                                            settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
+        let entries = transactions.ledgerEntries, lines = categories.map(\.planLine)
+        publish(WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now))
+        return SafeToSpend.compute(entries: entries, lines: lines, funding: funding, now: now)
     }
 }
 
@@ -79,7 +81,7 @@ struct SafeToSpendIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         if AppLock.hidesAmounts { return .result(dialog: "Stabilis is locked. Open the app to see what’s safe to spend, or allow Siri in its settings under App lock.") }
         let safe = try WidgetBridge.publish(from: MarginStore.shared.mainContext)
-        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleLeft.money) flexible left for the next \(safe.daysLeft) days.")
+        return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleHere.money) flexible left for the next \(safe.daysLeft) days.\(safe.isHeldBack ? " That’s what your pay covers so far. \(safe.awaitingPay.money) of this month’s plan is still waiting for pay." : "")")
     }
 }
 
