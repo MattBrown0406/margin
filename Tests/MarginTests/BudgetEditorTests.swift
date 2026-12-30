@@ -1,0 +1,176 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import Margin
+
+/// Renames, deletions and iCloud clean-up on the app's real records, each in its own in-memory store.
+@MainActor @Suite struct BudgetEditorTests {
+    private let container: ModelContainer
+    private var context: ModelContext { container.mainContext }
+
+    init() throws {
+        container = try ModelContainer(for: MarginStore.schema, configurations: [ModelConfiguration(schema: MarginStore.schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)])
+    }
+
+    private func line(_ name: String, _ limit: Double = 100, kind: LineKind = .everyday, balance: Double = 0) -> BudgetCategory {
+        let line = BudgetCategory(name: name, icon: "circle", monthlyLimit: limit, colorHex: "000000", isFlexible: kind == .everyday, isFund: kind == .fund, fundBalance: balance)
+        context.insert(line); return line
+    }
+    private func tx(_ amount: Double, _ category: String, split: [(String, Int)] = [], scope: String = "personal") -> Transaction {
+        let tx = Transaction(title: "Shop", amount: amount, category: category, ledgerScope: scope)
+        tx.splitsJSON = PurchaseSplit.encode(split.map { SplitPart(category: $0.0, cents: $0.1) }, scope: scope)
+        context.insert(tx); return tx
+    }
+    private func assign(_ amount: Double, _ target: String, _ kind: AllocationTarget.Kind, monthsAgo: Int = 0) -> NetAllocation {
+        let calendar = Calendar.current, month = calendar.date(byAdding: .month, value: -monthsAgo, to: calendar.startOfMonth(for: .now))!
+        let allocation = NetAllocation(batchID: UUID(), date: month, monthStart: month, target: target, kind: kind.rawValue, amount: amount)
+        context.insert(allocation); return allocation
+    }
+    private func all<T: PersistentModel>(_ type: T.Type) throws -> [T] { try context.fetch(FetchDescriptor<T>()) }
+    private func tidy() throws -> Bool {
+        let changed = BudgetEditor.tidy(lines: try all(BudgetCategory.self), goals: try all(SavingsGoal.self), transactions: try all(Transaction.self), changes: try all(LineChange.self), in: context)
+        try context.save(); return changed
+    }
+
+    @Test func aRenameReachesEverythingKeyedByName() throws {
+        let fund = line("Car repairs", 150, kind: .fund, balance: 400), fuel = line("Fuel")
+        let goal = SavingsGoal(name: "Car repairs", target: 1000, saved: 400, targetDate: .now); context.insert(goal)
+        let whole = tx(80, "Car repairs"), split = tx(100, "Fuel", split: [("Car repairs", 3000)]), business = tx(50, "Car repairs", scope: "business")
+        let rule = MerchantRule(key: "midas", scope: "personal", category: "Car repairs"), businessRule = MerchantRule(key: "midas", scope: "business", category: "Car repairs")
+        let pause = PauseItem(title: "Roof rack", amount: 300, category: "Car repairs"), settings = FinanceSettings()
+        settings.surplusTarget = "Car repairs"
+        [rule, businessRule].forEach(context.insert); context.insert(pause); context.insert(settings)
+        let now = assign(50, "Car repairs", .fund), before = assign(50, "Car repairs", .fund, monthsAgo: 2), everyday = assign(50, NetAllocator.flexibleName, .flexible)
+        let closed = ClosedMonth(monthKey: "2026-11", closedAt: .now, workbook: Data("Car repairs".utf8)); context.insert(closed)
+        let id = fund.id
+
+        BudgetEditor.rename(fund, to: "  Truck   upkeep ", in: context); try context.save()
+
+        #expect(fund.name == "Truck upkeep"); #expect(fund.id == id); #expect(fund.fundBalance == 400)
+        #expect(whole.category == "Truck upkeep"); #expect(split.category == "Fuel"); #expect(split.splitParts.map(\.category) == ["Fuel", "Truck upkeep"])
+        #expect(split.splitParts.map(\.cents) == [7000, 3000]); #expect(business.category == "Car repairs")
+        #expect(rule.category == "Truck upkeep"); #expect(businessRule.category == "Car repairs"); #expect(pause.category == "Truck upkeep")
+        #expect(settings.surplusTarget == "Truck upkeep"); #expect(goal.name == "Truck upkeep")
+        #expect(now.target == "Truck upkeep"); #expect(before.target == "Truck upkeep"); #expect(everyday.target == NetAllocator.flexibleName)
+        #expect(closed.workbook == Data("Car repairs".utf8))     // a saved close is finished
+        #expect(fuel.name == "Fuel")
+        let spent = try all(Transaction.self).ledgerEntries.personalSpendingThisMonth(through: .now)
+        #expect(spent == ["Truck upkeep": 110, "Fuel": 70])
+    }
+
+    @Test func theTaxLineSettingFollowsAndTheLineIsProtected() throws {
+        let tax = line("Tax reserve", 850, kind: .fixed), other = line("Fuel"), settings = FinanceSettings(); context.insert(settings)
+        #expect(BudgetEditor.deletionProblem(tax, lines: [tax, other], taxLineName: settings.taxLineName) != nil)
+        BudgetEditor.rename(tax, to: "IRS money", in: context)
+        #expect(settings.taxLineName == "IRS money")
+        #expect(BudgetEditor.deletionProblem(tax, lines: [tax, other], taxLineName: settings.taxLineName) != nil)
+        #expect(BudgetEditor.deletionProblem(other, lines: [tax, other], taxLineName: settings.taxLineName) == nil)
+        #expect(BudgetEditor.deletionProblem(other, lines: [other], taxLineName: settings.taxLineName) != nil)     // the only line
+    }
+
+    @Test func deletingWithAMoveKeepsEveryTotal() throws {
+        let fun = line("Fun"), dining = line("Dining"), entry = tx(40, "Fun"), split = tx(100, "Dining", split: [("Fun", 2500)])
+        let rule = MerchantRule(key: "cinema", scope: "personal", category: "Fun"); context.insert(rule)
+        BudgetEditor.delete(fun, movingTo: dining, in: context); try context.save()
+        #expect(entry.category == "Dining"); #expect(split.splitParts == [SplitPart(category: "Dining", cents: 10000)]); #expect(rule.category == "Dining")
+        #expect(try all(Transaction.self).ledgerEntries.personalSpendingThisMonth(through: .now) == ["Dining": 140])
+        #expect(try all(BudgetCategory.self).map(\.name) == ["Dining"])
+        #expect(try !tidy())
+    }
+    @Test func deletingWithoutAMoveLeavesEntriesReadable() throws {
+        let gym = line("Gym", 60, kind: .fixed); _ = line("Dining")
+        let entry = tx(60, "Gym"), this = assign(60, "Gym", .planned), last = assign(60, "Gym", .planned, monthsAgo: 1)
+        BudgetEditor.delete(gym, movingTo: nil, in: context); try context.save()
+        #expect(entry.category == "Gym")
+        let left = try all(NetAllocation.self).map(\.id)
+        #expect(!left.contains(this.id) || this.isDeleted); #expect(left == [last.id])     // this month's Net is free to assign again
+        #expect(try !tidy()); #expect(entry.category == "Gym")
+    }
+    @Test func aDeletedFundsBalanceGoesWhereItWasSent() throws {
+        let car = line("Car", 100, kind: .fund, balance: 250.25), home = line("Home", 100, kind: .fund, balance: 100), settings = FinanceSettings()
+        settings.surplusTarget = "Car"; context.insert(settings)
+        let assigned = assign(50, "Car", .fund)
+        BudgetEditor.delete(car, movingTo: home, in: context); try context.save()
+        #expect(home.fundBalance == 350.25); #expect(assigned.target == "Home"); #expect(settings.surplusTarget == "Home")
+        // Undoing that assignment still takes it out of the fund it's now in.
+        addToFundOrGoal(assigned.target, amount: -assigned.amount, categories: try all(BudgetCategory.self), goals: [])
+        #expect(home.fundBalance == 300.25)
+    }
+    @Test func aGoalKeepsThePotWhenItsFundIsDeleted() throws {
+        let fund = line("Peace Number", 1000, kind: .fund, balance: 900), other = line("Home", 100, kind: .fund)
+        let goal = SavingsGoal(name: "Peace Number", target: 25_000, saved: 900, targetDate: .now); context.insert(goal)
+        let assigned = assign(100, "Peace Number", .fund)
+        BudgetEditor.delete(fund, movingTo: other, in: context); try context.save()
+        #expect(goal.saved == 900); #expect(other.fundBalance == 0); #expect(assigned.target == "Peace Number")
+    }
+    @Test func assignmentsFollowALineThatChangesKind() throws {
+        let rent = line("Gym", 60, kind: .fixed), assigned = assign(60, "Gym", .bill)
+        rent.isFlexible = true
+        BudgetEditor.kindChanged(rent, from: .fixed, in: context)
+        #expect(assigned.target == NetAllocator.flexibleName); #expect(assigned.kind == "flexible")
+    }
+
+    @Test func aRenamedOrDeletedStarterLineStaysThatWayOnASecondDevice() throws {
+        StarterBudget.insert(into: context)
+        let lines = try all(BudgetCategory.self), personal = try #require(lines.first { $0.name == "Personal" }), fun = try #require(lines.first { $0.name == "Fun money" })
+        BudgetEditor.rename(personal, to: "Me", in: context); BudgetEditor.delete(fun, movingTo: personal, in: context); try context.save()
+        // The second device started with its own starter budget, and spent under the old names, before iCloud caught up.
+        for name in ["Personal", "Fun money", "Groceries"] {
+            let copy = BudgetCategory(name: name, icon: "circle", monthlyLimit: 300, colorHex: "000000"); copy.createdAt = .distantPast; context.insert(copy)
+        }
+        let late = tx(12, "Fun money"), lateSplit = tx(30, "Groceries", split: [("Personal", 1000)])
+        try context.save()
+        #expect(try tidy())
+        let names = try all(BudgetCategory.self).map(\.name)
+        #expect(names.filter { $0 == "Me" }.count == 1); #expect(!names.contains("Personal")); #expect(!names.contains("Fun money")); #expect(names.filter { $0 == "Groceries" }.count == 1)
+        #expect(names.count == 12)
+        #expect(late.category == "Me"); #expect(lateSplit.splitParts.map(\.category) == ["Groceries", "Me"])
+        #expect(try !tidy())     // settled
+    }
+    @Test func theStarterBudgetLeavesOutWhatIsKnownToBeGone() throws {
+        context.insert(LineChange(kind: .line, from: "Fun money", to: nil, removed: true)); context.insert(LineChange(kind: .goal, from: "Peace Number", to: nil, removed: true))
+        StarterBudget.insert(into: context)
+        let names = try all(BudgetCategory.self).map(\.name)
+        #expect(names.count == 12); #expect(!names.contains("Fun money")); #expect(try all(SavingsGoal.self).isEmpty)
+    }
+    @Test func theStarterNamesAreWhatIsReallySeeded() throws {
+        StarterBudget.insert(into: context)
+        #expect(Set(try all(BudgetCategory.self).map(\.name)) == StarterBudget.lineNames)
+        #expect(try all(SavingsGoal.self).map(\.name) == [StarterBudget.goalName])
+    }
+    @Test func aNameUsedAgainIsANewLine() throws {
+        let fuel = line("Fuel"); BudgetEditor.rename(fuel, to: "Gas", in: context)
+        let new = line("Fuel"); new.addedByHand = true; BudgetEditor.forget(.line, "Fuel", in: context); try context.save()
+        let entry = tx(10, "Fuel")
+        #expect(try !tidy()); #expect(entry.category == "Fuel"); #expect(try all(BudgetCategory.self).count == 2)
+        // And back again: the old name is the live one, so nothing points away from it.
+        BudgetEditor.rename(new, to: "Diesel", in: context); BudgetEditor.rename(new, to: "Fuel", in: context); try context.save()
+        #expect(try all(LineChange.self).history().current("Fuel") == "Fuel"); #expect(try all(LineChange.self).history().current("Diesel") == "Fuel")
+    }
+    @Test func siriAndOldNamesFindTheRenamedLine() throws {
+        let personal = line("Personal"), fuel = line("Fuel"); _ = line("Aardvark")
+        BudgetEditor.rename(personal, to: "Me", in: context); BudgetEditor.rename(fuel, to: "Gas", in: context); try context.save()
+        let history = try all(LineChange.self).history(), lines = try all(BudgetCategory.self)
+        #expect(LogExpenseIntent.resolveCategory(nil, in: lines, history: history)?.0 == "Me")
+        #expect(LogExpenseIntent.resolveCategory("fuel", in: lines, history: history)?.0 == "Gas")
+        #expect(LogExpenseIntent.resolveCategory("travel", in: lines, history: history)?.1 == "business")
+        #expect(LogExpenseIntent.resolveCategory("nonsense", in: lines, history: history) == nil)
+    }
+
+    @Test func theWorkbookHonorsSplitsAndMileage() throws {
+        let day = Calendar.current.date(from: DateComponents(year: 2026, month: 8, day: 10, hour: 12))!, job = UUID()
+        _ = line("Groceries", 500); _ = line("Health", 200)
+        let shop = tx(100, "Groceries", split: [("Health", 3999)]); shop.date = day
+        let gross = Transaction(title: "Smith", amount: 5000, date: day, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: job); context.insert(gross)
+        let booking = BookedJob(title: "Smith", expectedGross: 5000, expectedNet: 3000, expectedDate: day); booking.status = "paid"; booking.paidJobID = job; context.insert(booking)
+        let trip = MileageTrip(date: day, miles: 100, isRoundTrip: true, purpose: "Client visit", destination: "Salem", jobID: booking.id); context.insert(trip)
+        let text = String(decoding: XLSXExporter.makeWorkbook(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), trips: [trip], bookings: [booking], reportMonth: day), as: UTF8.self)
+        for expected in ["Shop (part 1 of 2)", "<v>60.01</v>", "<v>39.99</v>", "<v>439.99</v>", "<v>160.01</v>", "Client visit", "Salem", "76¢", "<v>76.0</v>", "Car and truck expenses", "<v>4924.0</v>", "Mileage deduction"] { #expect(text.contains(expected), "\(expected)") }
+        // Cash is untouched: the business kept all it received.
+        #expect(text.contains("Retained in business</t></is></c><c r=\"B6\" s=\"2\"><v>5000.0</v>"))
+    }
+    @Test func pausedThingsStartWaiting() throws {
+        let item = PauseItem(title: "Shoes", amount: 90); context.insert(item); try context.save()
+        #expect(item.status == PausePolicy.Status.waiting.rawValue); #expect(item.decidedAt == nil)
+    }
+}

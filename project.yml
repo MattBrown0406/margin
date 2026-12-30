@@ -32,6 +32,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         # The palette is light-only (cream backgrounds, ink text); dark mode would make text unreadable.
         INFOPLIST_KEY_UIUserInterfaceStyle: Light
+        INFOPLIST_KEY_NSFaceIDUsageDescription: "Unlocks Stabilis when you turn on the app lock, so only you can see your budget."
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         # HTTPS only: exempt from export-compliance paperwork.
@@ -45,7 +46,35 @@ targets:
         CODE_SIGN_ENTITLEMENTS: ios/Margin/Margin.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
     scheme:
-      testTargets: []
+      testTargets:
+        - MarginTests
+        - MarginUITests
+  # App-level tests on real SwiftData models, run inside the app (simulator).
+  MarginTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/MarginTests
+    dependencies:
+      - target: Margin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mattbrown.margin.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # Drives the forms in a simulator, on a separate in-memory budget (UITestSupport).
+  MarginUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/MarginUITests
+    dependencies:
+      - target: Margin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mattbrown.margin.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
   MarginWidget:
     type: app-extension
     platform: iOS
