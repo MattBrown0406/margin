@@ -28,12 +28,12 @@ private struct DebtPayoffList: View {
     @Bindable var settings: FinanceSettings
     let debts: [Debt]
     @Query private var categories: [BudgetCategory]
+    @Query private var lineChanges: [LineChange]
     @State private var editing: Debt?
     @State private var adding = false
     @State private var paying: Debt?
     @State private var showSchedule = false
 
-    static let planLineName = "Debt payments"
     private var active: [Debt] { debts.filter { $0.balance > 0.005 } }
     /// All debts, paid-off ones included: their minimums keep rolling into the debts still owed.
     private var comparison: DebtPayoff.Comparison {
@@ -59,7 +59,11 @@ private struct DebtPayoffList: View {
         settings.debtOrderKey = orderKey
         try? context.save()
     }
-    private var planLine: BudgetCategory? { categories.first { $0.name == Self.planLineName } }
+    /// The plan's debt line, followed if the person renames it.
+    private var planLine: BudgetCategory? {
+        let name = lineChanges.history().current(BudgetEditor.debtLineName, renamesOnly: true)
+        return categories.first { $0.name == name }
+    }
 
     var body: some View {
         let comparison = comparison, plan = comparison.plan, ordered = ordered
@@ -117,9 +121,9 @@ private struct DebtPayoffList: View {
                 }
                 Section {
                     if let line = planLine, abs(line.monthlyLimit - plan.monthlyBudget) < 0.5 {
-                        Label("Your plan’s \(Self.planLineName) line matches this payment.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        Label("Your plan’s \(line.name) line matches this payment.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     } else {
-                        Button(planLine == nil ? "Add \(plan.monthlyBudget.money) to my monthly plan" : "Update my plan’s \(Self.planLineName) to \(plan.monthlyBudget.money)") { putInPlan(plan.monthlyBudget) }
+                        Button(planLine == nil ? "Add \(plan.monthlyBudget.money) to my monthly plan" : "Update my plan’s \(planLine?.name ?? "") to \(plan.monthlyBudget.money)") { putInPlan(plan.monthlyBudget) }
                     }
                 } footer: { Text("Keeps your budget and safe-to-spend honest about the money going to debt.") }
             }
@@ -202,7 +206,12 @@ private struct DebtPayoffList: View {
     }
     private func putInPlan(_ amount: Double) {
         if let line = planLine { line.monthlyLimit = amount }
-        else { context.insert(BudgetCategory(name: Self.planLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")) }
+        else {
+            let line = BudgetCategory(name: BudgetEditor.debtLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")
+            line.addedByHand = true
+            context.insert(line); BudgetEditor.forget(.line, line.name, in: context)
+            BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
+        }
         try? context.save()
     }
 }

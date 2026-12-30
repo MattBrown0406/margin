@@ -10,13 +10,13 @@ struct RecurringChargesSection: View {
 
     private var settings: FinanceSettings? { FinanceSettings.pick(settingsList) }
     private var recurring: [RecurringCharge] {
-        RecurringDetector.detect(entries: transactions.map(\.ledgerEntry), now: .now, ignoredKeys: Set(settings?.ignoredRecurringKeys ?? []))
+        RecurringDetector.detect(entries: transactions.ledgerEntries, now: .now, ignoredKeys: Set(settings?.ignoredRecurringKeys ?? []))
     }
 
     var body: some View {
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
         let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
-        let entries = transactions.map(\.ledgerEntry)
+        let entries = transactions.ledgerEntries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in

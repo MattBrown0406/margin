@@ -42,13 +42,14 @@ struct AffordView: View {
     @State private var askError: String?
     @Query private var allocations: [NetAllocation]
     @Query private var settingsList: [FinanceSettings]
+    @Query private var lineChanges: [LineChange]
     /// Ask Stabilis sends budget details to an outside AI provider, so the first use asks permission.
     @AppStorage("askAssistantConsent") private var askConsent = false
     @State private var confirmingAsk = false
 
     private var now: Date { .now }
     private var targetMonth: Date { Calendar.current.date(byAdding: .month, value: monthOffset, to: Calendar.current.startOfMonth(for: now)) ?? now }
-    private var entries: [LedgerEntry] { transactions.map(\.ledgerEntry) }
+    private var entries: [LedgerEntry] { transactions.ledgerEntries }
     private var safe: SafeToSpend { .compute(entries: entries, lines: categories.map(\.planLine), now: now) }
     private var facts: MoneyFacts {
         MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: FinanceSettings.pick(settingsList), now: now)
@@ -128,7 +129,7 @@ struct AffordView: View {
     private func context(verdict: AffordabilityVerdict, description: String, amount: Double) -> AskContext {
         let calendar = Calendar.current, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
         let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) }
-        let goal = goals.first { $0.name.localizedCaseInsensitiveContains("peace") } ?? goals.first
+        let goal = goals.main(lineChanges.history(.goal))
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
             flexibleLeftThisMonth: safe.flexibleLeft, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit }, surplusAlreadySpentOrSaved: spokenFor(facts).now,

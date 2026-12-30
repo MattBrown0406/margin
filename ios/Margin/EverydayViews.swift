@@ -19,7 +19,7 @@ struct TransactionEditView: View {
     @State private var loadedJobID: UUID?
     @State private var loaded = false
 
-    private var personalNames: [String] { categories.sorted { ($0.groupName, $0.name) < ($1.groupName, $1.name) }.map(\.name) }
+    private var personalNames: [String] { categories.inPlanOrder.map(\.name) }
     /// The ledger's categories, plus the entry's own if it no longer exists (so the picker is never empty or invalid).
     private var categoryOptions: [String] {
         let base = scope == "business" ? businessCategoryNames : personalNames
@@ -140,7 +140,7 @@ enum JobTaxSetAside {
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
     static func rate(transactions: [Transaction], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
-        EstimatedTax.setAsideRate(entries: transactions.map(\.ledgerEntry), profile: settings?.taxProfile ?? TaxProfile(), year: year, now: now)
+        EstimatedTax.setAsideRate(entries: transactions.ledgerEntries, profile: settings?.taxProfile ?? TaxProfile(), year: year, now: now)
     }
     static func isDecision(_ allocation: NetAllocation) -> Bool { allocation.kind == AllocationKinds.grossTax || allocation.kind == AllocationKinds.grossTaxSkipped }
     /// Every decision recorded for a job (more than one only if two devices decided before syncing).
@@ -258,14 +258,14 @@ enum Reminders {
         let allocations = (try? context.fetch(FetchDescriptor<NetAllocation>())) ?? []
         let payments = (try? context.fetch(FetchDescriptor<EstimatedTaxPayment>())) ?? []
         let calendar = Calendar.current
-        let entries = transactions.map(\.ledgerEntry)
+        let entries = transactions.ledgerEntries
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }
             return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now) > 0.005)
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }
-        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.map(\.ledgerEntry).posted(through: now), year: year), profile: settings.taxProfile,
+        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), year: year), profile: settings.taxProfile,
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                                      paidState: yearPayments.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: 0, now: now)
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }

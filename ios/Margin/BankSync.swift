@@ -135,6 +135,7 @@ struct BankAccountsView: View {
     @Query private var categories: [BudgetCategory]
     @Query private var rules: [MerchantRule]
     @Query private var debts: [Debt]
+    @Query private var lineChanges: [LineChange]
     @AppStorage("margin.bankAccountScopes") private var accountScopesJSON = "{}"
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
     @State private var reviewScopes: [String: String] = [:]
@@ -267,7 +268,7 @@ struct BankAccountsView: View {
     }
 
     private func categoryOptions(for scope: String) -> [String] {
-        scope == "business" ? businessCategoryNames : categories.sorted { ($0.groupName, $0.name) < ($1.groupName, $1.name) }.map(\.name)
+        scope == "business" ? businessCategoryNames : categories.inPlanOrder.map(\.name)
     }
     /// Maps Plaid's primary category onto one of the user's categories for the chosen ledger.
     private func suggestedCategory(_ plaidCategory: String, scope: String) -> String {
@@ -276,7 +277,11 @@ struct BankAccountsView: View {
         if scope == "business" {
             switch plaidCategory { case "TRAVEL", "TRANSPORTATION": guess = "Travel"; case "FOOD_AND_DRINK": guess = "Meals"; case "GENERAL_SERVICES": guess = "Professional fees"; default: guess = "Other business" }
         } else {
-            switch plaidCategory { case "FOOD_AND_DRINK": guess = "Groceries"; case "TRANSPORTATION": guess = "Fuel"; case "RENT_AND_UTILITIES": guess = "Utilities"; case "MEDICAL": guess = "Health"; case "ENTERTAINMENT": guess = "Fun money"; default: guess = "Personal" }
+            let line: String
+            switch plaidCategory { case "FOOD_AND_DRINK": line = "Groceries"; case "TRANSPORTATION": line = "Fuel"; case "RENT_AND_UTILITIES": line = "Utilities"; case "MEDICAL": line = "Health"; case "ENTERTAINMENT": line = "Fun money"; default: line = "Personal" }
+            // The starter line, or whatever it's been renamed to (or its entries moved to) since.
+            let history = lineChanges.history()
+            guess = history.current(line) ?? history.current("Personal") ?? line
         }
         return options.contains(guess) ? guess : (options.first ?? guess)
     }

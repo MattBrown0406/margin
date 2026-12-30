@@ -13,7 +13,7 @@ enum WidgetBridge {
     /// returns today's numbers.
     @MainActor @discardableResult
     static func publish(from context: ModelContext, now: Date = .now) throws -> SafeToSpend {
-        let entries = try context.fetch(FetchDescriptor<Transaction>()).map(\.ledgerEntry)
+        let entries = try context.fetch(FetchDescriptor<Transaction>()).ledgerEntries
         let lines = try context.fetch(FetchDescriptor<BudgetCategory>()).map(\.planLine)
         publish(WidgetSnapshot(entries: entries, lines: lines, now: now))
         return SafeToSpend.compute(entries: entries, lines: lines, now: now)
@@ -38,7 +38,7 @@ struct LogExpenseIntent: AppIntent {
         let cents = (amount * 100).rounded() / 100
         guard cents > 0, cents.isFinite else { throw $amount.needsValueError("How much was it?") }
         let context = MarginStore.shared.mainContext
-        guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>())) else {
+        guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>()), history: try context.fetch(FetchDescriptor<LineChange>()).history()) else {
             throw $category.needsValueError("Which category was it?")
         }
         let name = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,13 +52,16 @@ struct LogExpenseIntent: AppIntent {
     /// The spoken category and its ledger: one of the person's budget categories (personal) or a business
     /// category, matched case-insensitively. Nothing spoken means "Personal". A spoken category that matches
     /// nothing returns nil so Siri asks again instead of guessing.
-    static func resolveCategory(_ spoken: String?, in categories: [BudgetCategory]) -> (String, String)? {
+    static func resolveCategory(_ spoken: String?, in categories: [BudgetCategory], history: LineHistory) -> (String, String)? {
         guard let spoken = spoken?.trimmingCharacters(in: .whitespaces), !spoken.isEmpty else {
             let names = categories.sorted { $0.name < $1.name }
-            return (names.first { $0.name == "Personal" }?.name ?? names.first(where: \.isFlexible)?.name ?? "Personal", "personal")
+            let usual = history.current("Personal")
+            return (names.first { $0.name == usual }?.name ?? names.first(where: \.isFlexible)?.name ?? "Personal", "personal")
         }
         if let match = categories.first(where: { $0.name.caseInsensitiveCompare(spoken) == .orderedSame }) { return (match.name, "personal") }
         if let business = businessCategoryNames.first(where: { $0.caseInsensitiveCompare(spoken) == .orderedSame }) { return (business, "business") }
+        // A line's earlier name still works ("Fuel" after it became "Gas").
+        if let now = history.current(spoken), now.caseInsensitiveCompare(spoken) != .orderedSame, let match = categories.first(where: { $0.name == now }) { return (match.name, "personal") }
         return nil
     }
 }

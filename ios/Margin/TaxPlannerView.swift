@@ -42,7 +42,7 @@ private struct TaxPlanSections: View {
     private var plan: EstimatedTaxPlan {
         let now = Date.now
         let posted = EstimatedTaxPayment.posted(yearPayments, through: now)
-        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.map(\.ledgerEntry).posted(through: now), year: year), profile: settings.taxProfile,
+        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), year: year), profile: settings.taxProfile,
                           paidFederal: posted.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                           paidState: posted.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: reserve, now: now)
     }

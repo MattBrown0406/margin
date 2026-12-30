@@ -19,7 +19,7 @@ struct MoneyFacts {
     init(transactions: [Transaction], categories: [BudgetCategory], bookedJobs: [BookedJob], allocations: [NetAllocation], settings: FinanceSettings?,
          now: Date = .now, months: Int = 6) {
         let calendar = Calendar.current
-        entries = transactions.map(\.ledgerEntry)
+        entries = transactions.ledgerEntries
         lines = categories.map(\.planLine)
         planned = categories.reduce(0) { $0 + $1.monthlyLimit }
         let taxLineName = settings?.taxLineName ?? "Tax reserve"
@@ -149,7 +149,7 @@ struct RolloverCard: View {
         guard !prev.isEmpty else { return 0 }
         let flexibleNames = Set(categories.filter(\.isFlexible).map(\.name))
         let personalSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
-        let flexibleSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" && flexibleNames.contains($0.category) }.reduce(0) { $0 + $1.amount }
+        let flexibleSpend = prev.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) }.total
         let net = prev.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount }
         let flexibleLeft = categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
         let spokenFor: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
@@ -215,9 +215,9 @@ struct AssignNetView: View {
         let taxLine = categories.first { $0.name.caseInsensitiveCompare(taxLineSetting) == .orderedSame }?.name ?? taxLineSetting
         // Each counts once, in the later of its job's month and the month it was made (Net usually lags its job's Gross).
         assigned[taxLine, default: 0] += allocations.filter { $0.kind == AllocationKinds.grossTax && max($0.monthKey, Calendar.current.monthKey(for: $0.date)) == key }.reduce(0) { $0 + $1.amount }
-        var spent = Dictionary(transactions.filter { !$0.isIncome && $0.ledgerScope == "personal" && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
+        let entries = transactions.ledgerEntries
+        var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)
-        let entries = transactions.map(\.ledgerEntry)
         for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, planned: category.monthlyLimit, in: .now, entries: entries, now: .now) } }
         let targets = NetAllocator.targets(lines: categories.map(\.planLine), taxLineName: settings?.taxLineName ?? "Tax reserve", assigned: assigned, spent: spent)
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)

@@ -9,7 +9,7 @@ struct SpendingExplanationView: View {
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
         let previous = [WidgetSnapshot.load(from: defaults), WidgetSnapshot.previous(from: defaults)]
             .compactMap { $0 }.first { $0.isFor(yesterday) }
-        let change = SpendingChange.explain(entries: transactions.map(\.ledgerEntry), lines: categories.map(\.planLine), previous: previous, now: .now)
+        let change = SpendingChange.explain(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), previous: previous, now: .now)
         List {
             Section {
                 LabeledContent("Yesterday", value: change.yesterday.moneyExact)

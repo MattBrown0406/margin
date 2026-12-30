@@ -15,7 +15,7 @@ struct ForecastView: View {
     private var openJobs: [BookedJob] { bookedJobs.filter(\.isOpen).sorted { $0.expectedDate < $1.expectedDate } }
     /// Unpaid bookings older than this no longer count in the forecast.
     private var graceStart: Date { Calendar.current.date(byAdding: .day, value: -CashFlowForecast.overdueGraceDays, to: .now) ?? .distantPast }
-    private var entries: [LedgerEntry] { transactions.map(\.ledgerEntry) }
+    private var entries: [LedgerEntry] { transactions.ledgerEntries }
     /// Payments already recorded (Add, bank import) that look like a booking's; those bookings stop counting.
     private var likelyPayments: [UUID: LedgerEntry] {
         CashFlowForecast.likelyPayments(for: openJobs.map(\.info), entries: entries, claimed: Set(bookedJobs.compactMap(\.paidJobID)))
@@ -95,7 +95,7 @@ struct ForecastView: View {
                 }.marginCard()
             }
         }
-        .sheet(isPresented: $booking) { BookJobView(netRate: CashFlowForecast.historicalNetRate(entries: transactions.map(\.ledgerEntry), now: .now)) }
+        .sheet(isPresented: $booking) { BookJobView(netRate: CashFlowForecast.historicalNetRate(entries: transactions.ledgerEntries, now: .now)) }
         .sheet(item: $payingJob) { job in
             MarkJobPaidView(job: job, recordedPayments: recordedPayments(near: job))
         }
