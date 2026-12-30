@@ -26,6 +26,15 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Profit per job: tag business expenses to the job they served; per-job margin, and a year-to-date Schedule C summary in Reports and the Excel export
 - Home-screen and lock-screen Safe to Spend widget, plus Siri/Shortcuts: "Log an expense in Margin", "What can I spend today in Margin"
 - "Can I afford it?": an on-device verdict for this month or a future month, with an optional plain-English plan from Ask Stabilis (Claude) that only ever sees budget totals
+- **Edit the budget** (Plan › Edit budget): add, rename, delete, regroup and reorder lines and groups; set due day, flexible/fixed/fund; add, edit and delete goals. A rename carries through everything keyed by that name (entries, splits, merchant rules, Net assignments, the debt plan line, Siri, export); deleting a line with history asks where its entries go
+- **24-hour pause** (Today › 24-hour pause): park something you want, see the time left, get a reminder when the day is up, then record it as an expense, keep it on the list, or let it go, with a running total of money kept
+- **Edit or reschedule a booking** (Plan › Forecast › Edit): change a booking's title, date, Gross and Net in place, keeping its payment link and place in the forecast
+- **Lean-month plan** (Plan › Forecast › Lean-month plan): mark lines that can wait; when the forecast runs short, see what to trim and by how much, in your own order — a suggestion only, applied and reversed by hand
+- **Automatic bank sync**: checks connected banks when the app opens or returns to the foreground (throttled) and in the background, with a review badge on Today; nothing imports without a manual decision
+- **Weekly check-in** (Today › Money tools › Week in review): a kind summary of the week's personal spending using the "This was necessary" answers, with an optional Monday reminder
+- **Mileage log** (Reports › Mileage): log drives for work and get the IRS standard mileage deduction by trip date, feeding job profit, the Schedule C car-and-truck line, and estimated taxes; flags business expenses that may double-count the standard rate
+- **Split a purchase** across categories in Add or when editing an entry; every total that groups by category (safe-to-spend, reports, budget remaining, recurring, export, month close, widget, Siri) honors the split
+- **App lock** (Settings › App lock): optional Face ID/Touch ID/Optic ID with the device passcode as fallback, off by default; hides contents in the app switcher and locks again after a short grace period
 - Money tools (Today › Money tools):
   - **Steady paycheck**: turns job-based income into one monthly paycheck from an income buffer (suggested from the last 12 months of Net), with buffer runway and a month-by-month projection from booked work
   - **Taxes**: quarterly estimated taxes from the business ledger (2026 and 2027 federal brackets and standard deductions, self-employment tax, optional simplified QBI, flat state rate, prior-year safe harbor), the share of each job's Gross to set aside, the due-date schedule, payments, and a tax reserve
@@ -86,7 +95,9 @@ The app now uses capabilities that need a paid Apple Developer team. In Xcode, s
 | Sign in with Apple | — | Signing in to the bank service and Ask Stabilis |
 | Background Modes › Remote notifications | — | CloudKit sync pushes |
 
-Before a TestFlight or App Store build, open the CloudKit Console and **deploy the schema from Development to Production**; otherwise production sync fails silently. New record types (FinanceSettings, Debt, Asset, NetWorthSnapshot, NetAllocation, EstimatedTaxPayment, MerchantRule, ClosedMonth) and new fields (FinanceSettings reminders and `taxSetAsideSince`, Transaction `externalName` and `workHours`) need this deploy too. Run the app once in Development after any model change so the schema is up to date.
+Before a TestFlight or App Store build, open the CloudKit Console and **deploy the schema from Development to Production**; otherwise production sync fails silently. New record types (FinanceSettings, Debt, Asset, NetWorthSnapshot, NetAllocation, EstimatedTaxPayment, MerchantRule, ClosedMonth, `MileageTrip`, `LineChange`) and new fields need this deploy too. Run the app once in Development after any model change so the schema is up to date.
+
+The ten-features update (this PR) is additive only — no existing field was renamed, removed, retyped, or made unique, so upgrading never loses or changes existing data. New record types: `MileageTrip` (date, miles, isRoundTrip, purpose, destination, jobID, createdAt) and `LineChange` (id, kind, fromName, toName, removed, changedAt — one per rename/deletion of a budget line or goal). New fields: `Transaction.splitsJSON` (optional); `BudgetCategory.sortOrder`, `.addedByHand`, `.canWait`, `.waitOrder`, `.leanOriginalLimit`, `.leanTrimmedLimit`, `.leanUntilMonthKey` (all defaulted); `SavingsGoal.addedByHand` (defaulted); `PauseItem.category`, `.status`, `.decidedAt` (the model itself predates this PR; these three fields are new and optional/defaulted). Deploy these to Production the same way as any other schema change.
 
 If you change the bundle prefix, update `ios/Margin/Margin.entitlements`, `ios/MarginWidget/MarginWidget.entitlements`, and `WidgetSnapshot.appGroup`. Without iCloud the app quietly keeps data on the device; sync can also be turned off in Settings.
 
@@ -95,9 +106,15 @@ New installs start with the starter budget only (no sample transactions), becaus
 ## Tests
 
 ```bash
-swift test            # money logic: safe-to-spend, forecast, job profit, Schedule C, affordability, debt payoff, taxes, paycheck, Net assignment, recurring
+swift test            # money logic: safe-to-spend, forecast, job profit, Schedule C, affordability, debt payoff, taxes, paycheck, Net assignment, recurring, splits, mileage, pause, lean plan, weekly check-in, app lock, budget editing
 cd backend && npm test
 ```
+
+`Tests/MarginTests` (in-app unit tests on real SwiftData models, e.g. rename/delete propagation) and `Tests/MarginUITests` (drives the actual forms in a simulator) run inside Xcode — `-only-testing:MarginTests` or `-only-testing:MarginUITests` — since they need the full app target, not `swift test`.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and push to main: `swift test`, the backend's `npm test` and `npm audit`, and an unsigned Xcode build of the app and widget (Release, generic iOS) plus `MarginTests` in a simulator. Nothing in CI signs, deploys, or uses secrets.
 
 ## Deploying the bank service (Render)
 
