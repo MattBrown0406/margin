@@ -133,6 +133,13 @@ import Testing
         let names = try all(BudgetCategory.self).map(\.name)
         #expect(names.count == 12); #expect(!names.contains("Fun money")); #expect(try all(SavingsGoal.self).isEmpty)
     }
+    /// A fully customized budget (every starter line renamed or deleted) still syncing down must not come back as the
+    /// untouched starter set: that would silently resurrect names the person already got rid of.
+    @Test func aFullyCustomizedStarterBudgetInsertsNothing() throws {
+        for name in StarterBudget.lineNames { context.insert(LineChange(kind: .line, from: name, to: name == "Giving" ? "Charity" : nil, removed: name != "Giving")) }
+        StarterBudget.insert(into: context)
+        #expect(try all(BudgetCategory.self).isEmpty)
+    }
     @Test func theStarterNamesAreWhatIsReallySeeded() throws {
         StarterBudget.insert(into: context)
         #expect(Set(try all(BudgetCategory.self).map(\.name)) == StarterBudget.lineNames)

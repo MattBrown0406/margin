@@ -294,8 +294,9 @@ enum StarterBudget {
             BudgetCategory(name: "Health", icon: "cross.case.fill", monthlyLimit: 450, colorHex: "6D597A", isFlexible: false, groupName: "Personal & Life"),
             BudgetCategory(name: "Tax reserve", icon: "percent", monthlyLimit: 850, colorHex: "6D597A", isFlexible: false, groupName: "Taxes", dueDay: 25)
         ]
-        let wanted = seedCategories.filter { lines.change(of: $0.name) == nil }
-        (wanted.isEmpty ? seedCategories : wanted).forEach(context.insert)
+        // Every starter line can legitimately already be renamed or deleted (a fully customized budget still syncing
+        // down); inserting nothing is then correct, not a reason to fall back to the untouched set.
+        seedCategories.filter { lines.change(of: $0.name) == nil }.forEach(context.insert)
         // Same target date as the Peace Number fund above: the goal and the fund are one pot of money.
         if goals.change(of: goalName) == nil {
             context.insert(SavingsGoal(name: goalName, target: 25000, saved: 0, targetDate: targetDate ?? .now, icon: "shield.fill"))
