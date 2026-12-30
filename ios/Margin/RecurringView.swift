@@ -16,14 +16,14 @@ struct RecurringChargesSection: View {
     var body: some View {
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, settings: settings)
         let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
-        let entries = transactions.map(\.ledgerEntry), nextMonth = Calendar.current.date(byAdding: .month, value: 1, to: Calendar.current.startOfMonth(for: .now)) ?? .now
+        let entries = transactions.map(\.ledgerEntry)
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
             return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now) > 0.005)
         }
-        let paidEarly = Set(bills.filter { BillPayments.early($0.name, dueDay: $0.dueDay, planned: $0.amount, in: nextMonth, entries: entries, now: .now) > 0.005 }.map(\.name))
+        let paidEarly = BillPayments.paidEarly(bills, entries: entries, now: .now)
         let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, now: .now, until: until)
         let active = recurring.filter { !$0.mayHaveStopped }
 

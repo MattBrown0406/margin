@@ -269,10 +269,8 @@ enum Reminders {
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                                      paidState: yearPayments.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: 0, now: now)
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
-        let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
-        let paidRecently = Set(transactions.filter { !$0.isIncome && $0.ledgerScope == "personal" && $0.amount > 0 && $0.date >= weekAgo && $0.date < calendar.endOfDay(for: now) }.map(\.category))
         let netArrived = transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" && $0.date < calendar.endOfDay(for: now) }.map(\.date).max()
-        let plans = ReminderSchedule.plan(bills: bills, paidRecently: paidRecently,
+        let plans = ReminderSchedule.plan(bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now),
                                           leftToAssign: NetAssignment.leftToAssign(transactions: transactions, allocations: allocations, now: now), netArrived: netArrived,
                                           nextTaxDue: taxDue, includeBills: settings.remindBills, includeNet: settings.remindNet,
                                           includeTaxes: settings.remindTaxes, now: now)

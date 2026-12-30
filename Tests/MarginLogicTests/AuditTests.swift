@@ -206,6 +206,17 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(paid(small, d(2026, 12, 1), d(2026, 12, 30)) == 2710)
     }
 
+    @Test func noReminderForABillBillsCountsAsPaid() {
+        // Paid Dec 22 for the 1st; the app is last opened a week later.
+        let bills = [(name: "Mortgage", dueDay: 1, amount: 2650.0, paidThisMonth: true)], now = d(2026, 12, 29, 20)
+        func reminders(_ entries: [LedgerEntry]) -> [String] {
+            ReminderSchedule.plan(bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now, calendar: utc), leftToAssign: 0, nextTaxDue: nil,
+                                  includeBills: true, includeNet: false, includeTaxes: false, now: now, calendar: utc).map(\.id)
+        }
+        #expect(reminders([pay(d(2026, 12, 22))]) == ["bill|Mortgage|2027-02"])
+        #expect(reminders([pay(d(2026, 12, 1)), pay(d(2026, 12, 28), 60)]) == ["bill|Mortgage|2027-01", "bill|Mortgage|2027-02"])   // $60 isn't the mortgage
+    }
+
     @Test func aBillPaidEarlyIsNotListedAgain() {
         let bills = [(name: "Mortgage", dueDay: 1, amount: 2650.0, paidThisMonth: true)]
         func due(_ now: Date, _ until: Date, early: Set<String> = [], recurring: [RecurringCharge] = []) -> [Date] {

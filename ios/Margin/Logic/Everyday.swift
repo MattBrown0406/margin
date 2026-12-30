@@ -56,11 +56,10 @@ enum ReminderSchedule {
     /// - Net: if Net is waiting to be assigned, tomorrow at 9 AM.
     /// - Taxes: a week before the next estimated-tax due date, at 9 AM, with what's due.
     /// - Parameters:
-    ///   - paidRecently: bills with a payment in the last week; a due date within the next 10 days counts as covered
-    ///     (rent due the 1st, paid on the 29th).
+    ///   - paidEarly: bills whose next month's payment is already made (rent due the 1st, paid on the 29th).
     ///   - netArrived: when the newest unassigned Net came in; the reminder is the morning after, or the next 9 AM if
     ///     that's already gone.
-    static func plan(bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidRecently: Set<String> = [],
+    static func plan(bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidEarly: Set<String> = [],
                      leftToAssign: Double, netArrived: Date? = nil,
                      nextTaxDue: (date: Date, amount: Double, quarter: Int)?, includeBills: Bool, includeNet: Bool, includeTaxes: Bool,
                      now: Date, calendar: Calendar = .current) -> [ReminderPlan] {
@@ -75,7 +74,7 @@ enum ReminderSchedule {
                           let remindDay = calendar.date(byAdding: .day, value: -2, to: due) else { continue }
                     let fire = at9(remindDay, calendar: calendar)
                     guard fire > now, fire <= until else { continue }
-                    if paidRecently.contains(bill.name), let soon = calendar.date(byAdding: .day, value: 10, to: now), due <= soon { continue }
+                    if paidEarly.contains(bill.name), calendar.monthsBetween(now, month) == 1 { continue }
                     plans.append(ReminderPlan(id: "bill|\(bill.name)|\(calendar.monthKey(for: due))", date: fire, title: "\(bill.name) is due \(due.formatted(.dateTime.weekday(.wide)))",
                                               body: "\(bill.amount.money) is planned for it, due the \(calendar.component(.day, from: due).ordinalString)."))
                 }

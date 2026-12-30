@@ -77,6 +77,12 @@ enum BillPayments {
         return forNext > 0 && rest > 0.005 && rest >= planned / 2 ? rest : all
     }
 
+    /// Bills whose payment for next month has already been made, by name. Bills and reminders both go by this.
+    static func paidEarly(_ bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Set<String> {
+        guard let next = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) else { return [] }
+        return Set(bills.filter { early($0.name, dueDay: $0.dueDay, planned: $0.amount, in: next, entries: entries, now: now, calendar: calendar) > 0 }.map(\.name))
+    }
+
     private static func window(_ dueDay: Int, before start: Date, _ calendar: Calendar) -> Date {
         let days = calendar.range(of: .day, in: .month, for: start)?.count ?? 28
         return min(start, calendar.date(byAdding: .day, value: min(max(1, dueDay), days) - 1 - earlyDays, to: start) ?? start)
