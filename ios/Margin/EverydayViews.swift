@@ -12,6 +12,7 @@ struct TransactionEditView: View {
     @Query private var categories: [BudgetCategory]
     @Query private var rules: [MerchantRule]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var settingsList: [FinanceSettings]
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
     @State private var title = ""; @State private var amount = ""; @State private var isRefund = false; @State private var date = Date()
@@ -41,7 +42,7 @@ struct TransactionEditView: View {
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
         let nets = NetAssignment.personalNets(transactions.filter { $0.id != tx.id }.ledgerEntries) + [(date: date, amount: value)]
         let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carry(entries: transactions.ledgerEntries, nets: nets, categories: categories, allocations: allocations, settings: FinanceSettings.pick(settingsList)).money
+            + NetAssignment.carry(entries: transactions.ledgerEntries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList)).money
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
@@ -285,7 +286,7 @@ enum Reminders {
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
         let netArrived = transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" && $0.date < calendar.endOfDay(for: now) }.map(\.date).max()
         let plans = ReminderSchedule.plan(bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now),
-                                          leftToAssign: NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, settings: settings, now: now), netArrived: netArrived,
+                                          leftToAssign: NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, taxPayments: payments, settings: settings, now: now), netArrived: netArrived,
                                           nextTaxDue: taxDue, includeBills: settings.remindBills, includeNet: settings.remindNet,
                                           includeTaxes: settings.remindTaxes, now: now)
         // Parked purchases and the weekly check-in first: they're few, and asked for one by one.

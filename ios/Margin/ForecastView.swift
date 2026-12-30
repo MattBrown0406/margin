@@ -9,6 +9,7 @@ struct ForecastView: View {
     let bookedJobs: [BookedJob]
     @State private var booking = false
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var trips: [MileageTrip]
     @Query private var settingsList: [FinanceSettings]
     @State private var payingJob: BookedJob?
@@ -23,7 +24,7 @@ struct ForecastView: View {
         CashFlowForecast.likelyPayments(for: openJobs.map(\.info), entries: entries, claimed: Set(bookedJobs.compactMap(\.paidJobID)))
     }
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList), months: 7)
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList), months: 7)
     }
 
     /// Paid jobs whose Net transfers so far fall short, with what's still to come — shown so it's never invisible.

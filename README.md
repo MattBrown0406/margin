@@ -57,6 +57,9 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Each month's Net pays for that month's plan first; what's beyond the plan carries into the next. Net from the last five days of a month is for the next one.
 - Money already spent, assigned, moved to a fund or set aside for tax doesn't carry, so no dollar counts in two months (`NetCarry` in `ios/Margin/Logic/NetAllocation.swift`).
 - A purchase from a sinking fund, or a tax payment, comes out of what was saved for it. Anything past that came out of Net, so it counts as gone.
+- A sinking fund can pay for what its balance says it holds, or what the plan has put in it, whichever is more, but never both added together, since a balance kept up by hand already includes the plan's amount.
+- A refund of an earlier month's purchase gives back what that purchase took beyond its month's plan. It doesn't make this month's everyday budget bigger.
+- Carried money and funds together aren't meant to add up to more than the cash that's really there. A test replays 3,000 made-up histories to check it. (Over 150,000, two came out high, by $184 and $263: a refunded fund purchase whose balance was also corrected by hand counts twice.)
 - Net saved beyond the plan (extra sent to a fund or goal) isn't available to the plan any more.
 - Safe to Spend is held to what received money covers after the rest of the plan. What last month's plan left unspent, a paycheck from the income buffer, and Net assigned to everyday spending all count as here. With no Net ever recorded, it goes by the plan alone.
 - The tax planner still projects the year's profit from its pace so far, since that is an estimate of what will be owed, not money to spend.

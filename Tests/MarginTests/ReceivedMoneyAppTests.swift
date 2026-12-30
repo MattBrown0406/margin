@@ -31,10 +31,10 @@ import Testing
     }
     private func facts(_ now: Date? = nil) throws -> MoneyFacts {
         MoneyFacts(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), bookedJobs: try all(BookedJob.self), allocations: try all(NetAllocation.self),
-                   trips: [], settings: FinanceSettings.pick(try all(FinanceSettings.self)), now: now ?? self.now)
+                   taxPayments: try all(EstimatedTaxPayment.self), trips: [], settings: FinanceSettings.pick(try all(FinanceSettings.self)), now: now ?? self.now)
     }
     private func toAssign(_ now: Date? = nil) throws -> Double {
-        NetAssignment.leftToAssign(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
+        NetAssignment.leftToAssign(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: try all(EstimatedTaxPayment.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
     }
 
     @Test func bookingsAndPayStillToComeChangeNothingButTheirOwnFigure() throws {
@@ -117,7 +117,7 @@ import Testing
         _ = try facts()
         func time(_ work: () throws -> Void) rethrows -> Double { let start = Date(); for _ in 0..<5 { try work() }; return Date().timeIntervalSince(start) / 5 }
         let entries = all.ledgerEntries, lines = try self.all(BudgetCategory.self)
-        let fetch = try time { _ = try self.all(Transaction.self) }, read = time { _ = all.ledgerEntries }, carry = time { _ = NetAssignment.carry(entries: entries, categories: lines, allocations: [], settings: nil, now: now) }
+        let fetch = try time { _ = try self.all(Transaction.self) }, read = time { _ = all.ledgerEntries }, carry = time { _ = NetAssignment.carry(entries: entries, categories: lines, allocations: [], taxPayments: [], settings: nil, now: now) }
         let each = try time { _ = try facts() }
         print("MONEYFACTS \(all.count) transactions: \(each) s each; fetch \(fetch), read \(read), carry \(carry)")
         #expect(each < 1)
@@ -133,7 +133,7 @@ import Testing
     @Test func movingPayToAnEarlierMonthInTheEditorUsesTheSameRules() throws {
         income(3000, "net", day(-5)); allocate(2500, "Mortgage", "bill", day(-4))
         let nets = [(date: date(10, 29), amount: 3000.0)]
-        let carry = NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, nets: nets, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), settings: nil, now: now)
+        let carry = NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, nets: nets, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: try all(EstimatedTaxPayment.self), settings: nil, now: now)
         #expect(carry.money == 3000)          // late October pay is November's
     }
 }

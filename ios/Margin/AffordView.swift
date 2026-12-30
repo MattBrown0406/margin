@@ -44,6 +44,7 @@ struct AffordView: View {
     @State private var asking = false
     @State private var askError: String?
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var settingsList: [FinanceSettings]
     @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
@@ -55,7 +56,7 @@ struct AffordView: View {
     private var targetMonth: Date { Calendar.current.date(byAdding: .month, value: monthOffset, to: Calendar.current.startOfMonth(for: now)) ?? now }
     private var entries: [LedgerEntry] { transactions.ledgerEntries }
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList), now: now)
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList), now: now)
     }
     private var verdict: AffordabilityVerdict? {
         guard let value = Double(moneyInput: amount) else { return nil }

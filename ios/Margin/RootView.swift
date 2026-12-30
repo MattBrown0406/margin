@@ -11,6 +11,7 @@ struct RootView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query private var financeSettings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var lineChanges: [LineChange]
     @AppStorage("margin.seeded") private var seeded = false
     @AppStorage("margin.ledgerV2Migrated") private var ledgerV2Migrated = false
@@ -25,7 +26,7 @@ struct RootView: View {
     private var widgetSnapshot: WidgetSnapshot {
         let entries = transactions.ledgerEntries
         return WidgetSnapshot(entries: entries, lines: categories.map(\.planLine),
-                              funding: NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay)
+                              funding: NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay)
     }
 
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
@@ -201,13 +202,14 @@ struct TodayView: View {
     @State private var showAfford = false
     @State private var editingTx: Transaction?
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var settingsList: [FinanceSettings]
     @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
     private var personalExpenses: [Transaction] { transactions.posted(inMonthThrough: referenceDay).filter { !$0.isIncome && $0.ledgerScope == "personal" } }
     private var monthExpenses: Double { personalExpenses.reduce(0) { $0 + $1.amount } }
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips, settings: FinanceSettings.pick(settingsList))
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList))
     }
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) { case 5..<12: "Good morning"; case 12..<17: "Good afternoon"; default: "Good evening" }
@@ -295,13 +297,14 @@ struct PlanView: View {
     let bookedJobs: [BookedJob]
     @Query private var financeSettings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var trips: [MileageTrip]
     @State private var section = 0
     private var planned: Double { categories.reduce(0) { $0 + $1.monthlyLimit } }
     /// NET INCOME includes Net from earlier months that's still here (it funds this month); PLANNED is what the plan needs
     /// from Net, since tax already set aside from Gross funds that much of the tax line.
     private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, trips: trips,
+        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips,
                    settings: FinanceSettings.pick(financeSettings), months: 1)
     }
 

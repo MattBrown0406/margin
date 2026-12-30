@@ -30,42 +30,54 @@ enum Affordability {
         var later = 0.0
         /// Next month's bills already paid, by category.
         var paidAhead: [String: Double] = [:]
+        /// The spending over the plan in `now`, by line (the everyday lines as one), next month's bills left out.
+        var over: [String: Double] = [:]
     }
 
     /// - Parameters:
     ///   - taxFromGross: how much of the tax line is funded by tax already set aside from received Gross. Net assigned to that
     ///     part of the line is saved, though the plan doesn't need it.
     ///   - held: what funds and the tax reserve held when the month began, by line (`NetCarry.Carry`).
+    ///   - counted: how much of what the plan puts in each fund `held` may include already (`NetCarry.Carry`).
     ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
-                          held: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
+                          held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        var flexible = -lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }, over = 0.0, prepaid: [String: Double] = [:]
+        let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
+        var flexible = 0.0, over: [String: Double] = [:], prepaid: [String: Double] = [:]
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) ?? now
         for (category, amount) in spent {
-            guard let line = byName[category] else { over += max(0, amount); continue }
+            guard let line = byName[category] else { over[category] = max(0, amount); continue }
             if line.isFund || isTax(category) {
                 // What was saved for it before, what the plan (or an assignment, if more) puts in this month, and any extra.
                 let given = assigned.filter { isTax(category) ? $0.kind == AllocationTarget.Kind.tax.rawValue : $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == category }.reduce(0) { $0 + $1.amount }
                 let more = assigned.filter { $0.kind == AllocationTarget.Kind.extra.rawValue && $0.target == category }.reduce(0) { $0 + $1.amount }
                 let fromPlan = line.monthlyLimit - (isTax(category) ? min(line.monthlyLimit, max(0, taxFromGross)) : 0)
-                over += max(0, amount - (held[category] ?? 0) - max(fromPlan, given) - more)
+                let put = given + max(0, fromPlan - given - (counted[category] ?? 0))
+                over[category] = max(0, amount - (held[category] ?? 0) - put - more)
             } else if line.isFlexible { flexible += amount }
             else {
                 let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
-                over += beyond
+                over[category] = beyond
                 if let due = line.dueDay {
                     let early = min(beyond, line.monthlyLimit, BillPayments.early(category, dueDay: due, planned: line.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
-                    if early > halfCent { prepaid[category] = early }
+                    if early > halfCent { prepaid[category] = early; over[category] = beyond - early }
                 }
             }
         }
         let beyondPlan = savedBeyondPlan(assigned: assigned, lines: lines, taxLineName: taxLineName, taxFromGross: taxFromGross)
-        let total = max(0, flexible) + over + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid)
+        over[NetAllocator.flexibleName] = max(0, flexible - everyday)
+        // Net promised to a line past its plan, and past what it has spent, isn't free for anything else.
+        let saves: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
+        let promised = Dictionary(assigned.filter { !saves.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +).reduce(0.0) { sum, line in
+            let isEveryday = line.key == NetAllocator.flexibleName
+            return sum + max(0, line.value - max(isEveryday ? everyday : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0)), isEveryday ? flexible : spent[line.key] ?? 0))
+        }
+        let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
+        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent })
     }
 
     /// Net assigned past what the plan needs: extra sent to a fund or goal, or a fund given more than its line.
