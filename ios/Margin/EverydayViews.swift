@@ -18,6 +18,7 @@ struct TransactionEditView: View {
     /// The job link when the sheet opened: only a link the person changed is written back (iCloud may move it meanwhile).
     @State private var loadedJobID: UUID?
     @State private var loaded = false
+    @State private var split = SplitDraft()
 
     private var personalNames: [String] { categories.inPlanOrder.map(\.name) }
     /// The ledger's categories, plus the entry's own if it no longer exists (so the picker is never empty or invalid).
@@ -43,7 +44,7 @@ struct TransactionEditView: View {
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
-    private var canSave: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value != nil && (tx.isIncome || categoryOptions.contains(category)) }
+    private var canSave: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && value != nil && (tx.isIncome || (categoryOptions.contains(category) && split.isValid(total: value, main: category))) }
 
     var body: some View {
         // iCloud de-duplication can remove this copy while the sheet is open; reading it then could crash.
@@ -67,7 +68,8 @@ struct TransactionEditView: View {
         } else {
             Section("Ledger") {
                 Picker("Account", selection: $scope) { Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented)
-                Picker("Category", selection: $category) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }
+                Picker("Category", selection: $category) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }.accessibilityIdentifier("category")
+                SplitEditor(draft: $split, total: value, main: category, options: categoryOptions)
                 if scope == "personal" { Toggle("This was necessary", isOn: $essential) }
                 if scope == "business", !jobs.isEmpty {
                     Picker("For job", selection: $jobID) {
@@ -79,7 +81,12 @@ struct TransactionEditView: View {
         }
     }.numberPadDone().navigationTitle("Edit entry")
      .onAppear(perform: load)
-     .onChange(of: scope) { if loaded, !categoryOptions.contains(category) { category = categoryOptions.first ?? "" } }
+     .onChange(of: scope) {
+        guard loaded else { return }
+        // The other ledger has its own categories, so the split starts over (and comes back if they switch back).
+        split = !tx.isIncome && scope == tx.ledgerScope ? SplitDraft(parts: tx.splitParts) : SplitDraft()
+        if !categoryOptions.contains(category) { category = categoryOptions.first ?? "" }
+     }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!canSave) }
@@ -89,6 +96,7 @@ struct TransactionEditView: View {
         guard !loaded else { return }
         title = tx.title; amount = String(format: "%.2f", abs(tx.amount)); isRefund = !tx.isIncome && tx.amount < 0; date = tx.date
         scope = tx.ledgerScope; category = tx.category; essential = tx.isEssential; jobID = tx.jobID; loadedJobID = tx.jobID
+        if !tx.isIncome { split = SplitDraft(parts: tx.splitParts) }
         loaded = true
     }
 
@@ -111,11 +119,12 @@ struct TransactionEditView: View {
         } else {
             let changedCategory = category != tx.category || scope != tx.ledgerScope
             tx.amount = isRefund ? -value : value
+            tx.splitsJSON = split.stored(scope: scope, isRefund: isRefund)
             tx.ledgerScope = scope; tx.category = category; tx.isEssential = scope == "personal" ? essential : true
             if scope != "business" { tx.jobID = nil } else if jobID != loadedJobID { tx.jobID = jobID }
             // A corrected category is the one to use for this merchant next time — under the bank's original
             // description too, since that's what the next import will carry.
-            if changedCategory {
+            if changedCategory, !split.isSplit {
                 // One rule per distinct merchant key (the rules list doesn't see rows inserted during this save).
                 var seen = Set<String>()
                 for name in [tx.title, originalTitle, tx.externalName ?? ""] {

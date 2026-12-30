@@ -512,7 +512,7 @@ struct ActivityView: View {
     let transactions: [Transaction]
     @State private var search = ""; @State private var scope = "all"
     @State private var editing: Transaction?
-    var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.category.localizedCaseInsensitiveContains(search)) } }
+    var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.splitParts.contains { $0.category.localizedCaseInsensitiveContains(search) }) } }
     var body: some View {
         List {
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented).listRowBackground(Color.clear)
@@ -645,7 +645,8 @@ struct TransactionRow: View {
     let tx: Transaction
     /// Refunds are stored as negative expenses and shown as money coming back.
     private var amountPrefix: String { tx.isIncome || tx.amount < 0 ? "+" : "−" }
-    private var detail: String { "\(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(tx.category)" : tx.category))" }
+    private var category: String { tx.splitParts.map(\.category).joined(separator: " + ") }
+    private var detail: String { "\(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))" }
     var body: some View { HStack(spacing: 13) {
         Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle())
         VStack(alignment: .leading) { Text(tx.title).font(.subheadline.bold()); Text(detail).font(.caption).foregroundStyle(.secondary) }
@@ -664,6 +665,7 @@ struct AddEntryView: View {
     /// Set once the person picks a category themselves, so a remembered one never overrides their choice.
     @State private var categoryPicked = false
     @State private var title = ""; @State private var amount = ""; @State private var date = Date(); @State private var category = ""; @State private var essential = true; @State private var scope = "personal"
+    @State private var split = SplitDraft()
     @State private var gross = ""; @State private var grossDate = Date(); @State private var net = ""; @State private var netDate = Date()
     private var personalCategoryNames: [String] { categories.inPlanOrder.map(\.name) }
     private var categoryOptions: [String] { scope == "business" ? businessCategoryNames : personalCategoryNames }
@@ -675,7 +677,7 @@ struct AddEntryView: View {
     private var hasTitle: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// A typed Net that can't be parsed must block saving rather than be silently dropped.
     private var netIsValid: Bool { net.trimmingCharacters(in: .whitespaces).isEmpty || Double(moneyInput: net) != nil }
-    private var canSave: Bool { hasTitle && (type == 0 ? Double(moneyInput: amount) != nil && categoryOptions.contains(category) : Double(moneyInput: gross) != nil && netIsValid) }
+    private var canSave: Bool { hasTitle && (type == 0 ? Double(moneyInput: amount) != nil && categoryOptions.contains(category) && split.isValid(total: Double(moneyInput: amount), main: category) : Double(moneyInput: gross) != nil && netIsValid) }
     var body: some View { NavigationStack { Form {
         Picker("Type", selection: $type) { Text("Expense").tag(0); Text("Intervention income").tag(1) }.pickerStyle(.segmented)
         if type == 0 {
@@ -686,7 +688,8 @@ struct AddEntryView: View {
                     Text("Your categories will appear when your existing budget syncs. If you’re starting fresh, choose a starter budget to log this expense.").font(.caption)
                     Button("Use the starter budget") { StarterBudget.insert(into: context) }
                 } else {
-                    Picker("Category", selection: Binding(get: { category }, set: { category = $0; categoryPicked = true })) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }
+                    Picker("Category", selection: Binding(get: { category }, set: { category = $0; categoryPicked = true })) { ForEach(categoryOptions, id: \.self) { Text($0).tag($0) } }.accessibilityIdentifier("category")
+                    SplitEditor(draft: $split, total: Double(moneyInput: amount), main: category, options: categoryOptions)
                 }
                 if scope == "personal" { Toggle("This was necessary", isOn: $essential) }
                 if scope == "business", !recentJobs.isEmpty {
@@ -702,7 +705,7 @@ struct AddEntryView: View {
         }
         Section { Button("Save entry") { saveEntry() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
     }.numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        .onAppear(perform: resetCategoryIfNeeded).onChange(of: scope) { resetCategoryIfNeeded(); applyRememberedCategory() }
+        .onAppear(perform: resetCategoryIfNeeded).onChange(of: scope) { split = SplitDraft(); resetCategoryIfNeeded(); applyRememberedCategory() }
         .onChange(of: personalCategoryNames) { resetCategoryIfNeeded(); applyRememberedCategory() }
         .onChange(of: title) { applyRememberedCategory() }
         .alert("Couldn’t save entry", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
@@ -714,7 +717,7 @@ struct AddEntryView: View {
     private func resetCategoryIfNeeded() { if !categoryOptions.contains(category) { category = categoryOptions.first ?? ""; categoryPicked = false } }
     /// "Safeway" → the category last used for Safeway in this ledger, unless the person already chose one.
     private func applyRememberedCategory() {
-        guard type == 0, !categoryPicked, let remembered = MerchantRules.category(for: title, scope: scope, rules: rules.map(\.info), options: categoryOptions) else { return }
+        guard type == 0, !categoryPicked, !split.isSplit, let remembered = MerchantRules.category(for: title, scope: scope, rules: rules.map(\.info), options: categoryOptions) else { return }
         category = remembered
     }
     private func saveEntry() {
@@ -726,8 +729,11 @@ struct AddEntryView: View {
         writer.autosaveEnabled = false
         do {
             if type == 0, let value = Double(moneyInput: amount) {
-                writer.insert(Transaction(title: name, amount: value, date: date, category: category, isEssential: scope == "personal" ? essential : true, ledgerScope: scope, jobID: scope == "business" ? jobID : nil))
-                MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer)
+                let entry = Transaction(title: name, amount: value, date: date, category: category, isEssential: scope == "personal" ? essential : true, ledgerScope: scope, jobID: scope == "business" ? jobID : nil)
+                entry.splitsJSON = split.stored(scope: scope, isRefund: false)
+                writer.insert(entry)
+                // A split purchase says nothing about where the next one belongs.
+                if !split.isSplit { MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer) }
             } else if let grossValue = Double(moneyInput: gross) {
                 let jobID = UUID()
                 writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))

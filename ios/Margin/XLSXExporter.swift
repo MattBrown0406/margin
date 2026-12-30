@@ -66,15 +66,23 @@ enum XLSXExporter {
         }
 
         var expenseRows: [[WorkbookCell]] = [[.text("Date"), .text("Ledger"), .text("Description"), .text("Category"), .text("Amount"), .text("Source")]]
-        expenseRows += expenses.map { [.text(date($0.date)), .text($0.ledgerScope.capitalized), .text($0.title), .text($0.category), .number($0.amount), .text($0.externalID == nil ? "Manual" : "Bank import")] }
+        // A split purchase has one row per category, so the sheet adds up both by category and in total.
+        expenseRows += expenses.flatMap { expense -> [[WorkbookCell]] in
+            let parts = expense.splitParts
+            return parts.enumerated().map { index, part -> [WorkbookCell] in
+                [.text(date(expense.date)), .text(expense.ledgerScope.capitalized), .text(parts.count > 1 ? "\(expense.title) (part \(index + 1) of \(parts.count))" : expense.title), .text(part.category), .number(part.amount),
+                 .text(expense.externalID == nil ? "Manual" : "Bank import")]
+            }
+        }
+        let byCategory = expenses.ledgerEntries
 
         var budgetRows: [[WorkbookCell]] = [[.text("Group"), .text("Category"), .text("Planned"), .text("Personal spent"), .text("Remaining")]]
-        for category in categories.sorted(by: { ($0.groupName, $0.name) < ($1.groupName, $1.name) }) {
-            let spent = expenses.filter { $0.ledgerScope == "personal" && $0.category == category.name }.reduce(0) { $0 + $1.amount }
+        for category in categories.inPlanOrder {
+            let spent = byCategory.filter { $0.isPersonalExpense && $0.category == category.name }.total
             budgetRows.append([.text(category.groupName), .text(category.name), .number(category.monthlyLimit), .number(spent), .number(category.monthlyLimit - spent)])
         }
 
-        let grouped = Dictionary(grouping: expenses) { "\($0.ledgerScope.capitalized) — \($0.category)" }
+        let grouped = Dictionary(grouping: byCategory) { "\($0.ledgerScope.capitalized) — \($0.category)" }
         var categoryRows: [[WorkbookCell]] = [[.text("Ledger and category"), .text("Total spent")]]
         for key in grouped.keys.sorted() { categoryRows.append([.text(key), .number(grouped[key, default: []].reduce(0) { $0 + $1.amount })]) }
 
@@ -90,7 +98,7 @@ enum XLSXExporter {
             [.text("Note"), .text("Gross is money received from interventions. Net is money actually transferred from the business account to the personal account.")]
         ]
 
-        let entries = reportTransactions.map(\.ledgerEntry), year = calendar.component(.year, from: reportMonth)
+        let entries = reportTransactions.ledgerEntries, year = calendar.component(.year, from: reportMonth)
         var jobRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross"), .text("Job expenses"), .text("Profit"), .text("Margin"), .text("Net transferred")]]
         for job in JobProfit.summaries(entries: entries, year: year, calendar: calendar).reversed() {
             jobRows.append([.text(date(job.date)), .text(job.title), .number(job.gross), .number(job.expenses), .number(job.profit),

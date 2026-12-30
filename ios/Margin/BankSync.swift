@@ -143,6 +143,8 @@ struct BankAccountsView: View {
     @State private var reviewCategories: [String: String] = [:]
     /// The job each review item is tied to. An explicit "Not linked" is stored as `.some(nil)`.
     @State private var reviewJobs: [String: UUID?] = [:]
+    @State private var reviewSplits: [String: SplitDraft] = [:]
+    @State private var reviewExtras: Set<String> = []
     @State private var pendingDisconnect: BankConnectionDTO?
 
     /// Only transactions that still need a decision: not yet imported and not skipped.
@@ -223,11 +225,15 @@ struct BankAccountsView: View {
                                 }
                             }
                             if tx.amount > 0 || reviewIncomeKind(tx) == "refund" {
-                                Picker("Ledger", selection: Binding(get: { reviewScope(tx) }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil })) {
+                                Picker("Ledger", selection: Binding(get: { reviewScope(tx) }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil; reviewSplits[tx.id] = nil })) {
                                     Text("Personal").tag("personal"); Text("Business").tag("business")
                                 }.pickerStyle(.segmented)
                                 Picker("Category", selection: Binding(get: { reviewCategory(tx) }, set: { reviewCategories[tx.id] = $0 })) {
                                     ForEach(categoryOptions(for: reviewScope(tx)), id: \.self) { Text($0).tag($0) }
+                                }
+                                SplitEditor(draft: Binding(get: { reviewSplits[tx.id] ?? SplitDraft() }, set: { reviewSplits[tx.id] = $0 }), total: abs(tx.amount), main: reviewCategory(tx), options: categoryOptions(for: reviewScope(tx)))
+                                if reviewScope(tx) == "personal", tx.amount > 0 {
+                                    Toggle("This was necessary", isOn: Binding(get: { !reviewExtras.contains(tx.id) }, set: { if $0 { reviewExtras.remove(tx.id) } else { reviewExtras.insert(tx.id) } }))
                                 }
                                 if reviewScope(tx) == "business", !linkableJobs.isEmpty {
                                     Picker("For job", selection: Binding(get: { reviewJobs[tx.id] ?? nil }, set: { reviewJobs[tx.id] = .some($0) })) {
@@ -239,7 +245,7 @@ struct BankAccountsView: View {
                             HStack {
                                 Button("Skip") { skip(tx) }.buttonStyle(.bordered)
                                 Spacer()
-                                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD")
+                                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD" || !splitIsValid(tx))
                             }
                         }.marginCard()
                     }
@@ -333,8 +339,12 @@ struct BankAccountsView: View {
     private func currency(of tx: ImportedBankTransaction) -> String {
         tx.currency ?? model.connections.flatMap(\.accounts).first { $0.id == tx.accountId }?.currency ?? "USD"
     }
+    private func splitIsValid(_ tx: ImportedBankTransaction) -> Bool {
+        guard tx.amount > 0 || reviewIncomeKind(tx) == "refund" else { return true }     // income isn't split
+        return (reviewSplits[tx.id] ?? SplitDraft()).isValid(total: abs(tx.amount), main: reviewCategory(tx))
+    }
     private func importTransaction(_ imported: ImportedBankTransaction) {
-        guard !imported.pending, currency(of: imported) == "USD", !existing.contains(where: { $0.externalID == imported.id }) else { return }
+        guard !imported.pending, currency(of: imported) == "USD", splitIsValid(imported), !existing.contains(where: { $0.externalID == imported.id }) else { return }
         let creditKind = imported.amount < 0 ? reviewIncomeKind(imported) : nil
         let date = bankDay(imported.date) ?? .now
         let tx: Transaction
@@ -346,12 +356,14 @@ struct BankAccountsView: View {
         } else {
             // A refund is stored as a negative expense so it reduces spending in its category.
             let scope = reviewScope(imported)
-            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported), ledgerScope: scope,
+            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported),
+                             isEssential: !(scope == "personal" && imported.amount > 0 && reviewExtras.contains(imported.id)), ledgerScope: scope,
                              jobID: scope == "business" ? (reviewJobs[imported.id] ?? nil) : nil)
+            tx.splitsJSON = reviewSplits[imported.id]?.stored(scope: scope, isRefund: creditKind == "refund")
         }
         tx.externalID = imported.id; tx.externalAccountID = imported.accountId; tx.externalName = imported.name; tx.isPending = false
         context.insert(tx)
-        if !tx.isIncome { MerchantRule.learn(title: imported.name, scope: tx.ledgerScope, category: tx.category, rules: rules, in: context) }
+        if !tx.isIncome, tx.splitsJSON == nil { MerchantRule.learn(title: imported.name, scope: tx.ledgerScope, category: tx.category, rules: rules, in: context) }
         try? context.save()
     }
 

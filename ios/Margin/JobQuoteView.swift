@@ -21,7 +21,7 @@ struct JobQuoteView: View {
     var body: some View {
         let selected = receipts.filter { references.contains($0.id) }
         let ids = Set(selected.compactMap(\.jobID))
-        let expenses = transactions.filter { !$0.isIncome && $0.ledgerScope == "business" && $0.jobID.map(ids.contains) == true && $0.date < Calendar.current.endOfDay(for: .now) }
+        let expenses = transactions.ledgerEntries.filter { $0.isBusinessExpense && $0.jobID.map(ids.contains) == true && $0.date < Calendar.current.endOfDay(for: .now) }
         let history = QuoteHistory(receipts: selected, expenses: expenses)
         Form {
             Section {
@@ -110,7 +110,7 @@ private struct QuoteHistory {
     }
     func suggested(_ average: Double) -> Double { (max(0, average) * 100).rounded() / 100 }
     var profit: Double { gross - travel - contractors - other }
-    init(receipts: [Transaction], expenses: [Transaction]) {
+    init(receipts: [Transaction], expenses: [LedgerEntry]) {
         let count = Double(max(1, receipts.count))
         gross = receipts.reduce(0) { $0 + $1.amount } / count
         travel = expenses.filter { ["Travel", "Lodging"].contains($0.category) }.reduce(0) { $0 + $1.amount } / count
