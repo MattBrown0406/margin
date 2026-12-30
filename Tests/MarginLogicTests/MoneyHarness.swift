@@ -44,7 +44,7 @@ struct PlanFacts {
         let fromGross = min(taxLine, setAside[key] ?? 0)
         spokenFor = Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(taxPaid, entries: entries, lines: plan, taxLineName: taxLineName),
                                             lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName,
-                                            taxFromGross: fromGross, held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: rc)
+                                            taxFromGross: fromGross, held: carry.canPay, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: rc)
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count,
                                            carriedIn: carry.money, paycheck: paycheck, paidAhead: carry.paidAheadTotal, taxLine: taxLine,
                                            setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: rc)
@@ -56,7 +56,7 @@ struct PlanFacts {
         let unspent = max(0, carry.unspent - rolled.filter { $0.month == prevKey }.reduce(0) { $0 + $1.amount })
         if nets.contains(where: { $0.date < end }) {
             funding = FlexibleFunding.of(flexible: flexible, planned: planned - fromGross - carry.paidAheadTotal,
-                                         inHand: max(received + carry.money, paycheck) - saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: unspent,
+                                         inHand: max(received + carry.money, paycheck) - saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: FlexibleFunding.unspent(unspent, net: received + carry.money, paycheck: paycheck),
                                          assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount },
                                          elsewhere: spokenFor.elsewhere)
         } else { funding = nil }

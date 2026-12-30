@@ -55,7 +55,9 @@ enum Affordability {
         var flexible = 0.0, over: [String: Double] = [:], prepaid: [String: Double] = [:]
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) ?? now
-        for (category, amount) in spent {
+        // Tax payments from the planner aren't among the entries, but can still take more than the reserve gets this month.
+        let short = Dictionary(lines.filter { isTax($0.name) && spent[$0.name] == nil && (held[$0.name] ?? 0) < 0 }.map { ($0.name, 0.0) }, uniquingKeysWith: { a, _ in a })
+        for (category, amount) in spent.merging(short, uniquingKeysWith: { a, _ in a }) {
             guard let line = byName[category] else { over[category] = max(0, amount); continue }
             if line.isFund || isTax(category) {
                 // What was saved for it before, what the plan (or an assignment, if more) puts in this month, and any extra.
@@ -84,8 +86,8 @@ enum Affordability {
         }
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name)), pots = Set(lines.filter { $0.isFund || isTax($0.name) }.map(\.name))
         let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
-        let elsewhere = Set(given.keys).union(spent.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
-            sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? max(0, held[name] ?? 0) : 0), given[name] ?? 0)
+        let elsewhere = Set(given.keys).union(spent.keys).union(short.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
+            sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? held[name] ?? 0 : 0), given[name] ?? 0)
         }
         let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
         return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere)

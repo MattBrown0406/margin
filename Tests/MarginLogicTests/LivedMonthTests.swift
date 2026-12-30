@@ -96,7 +96,7 @@ private struct Shape {
                 var received = 0.0
                 if !(shape.skipPay && s.chance(15)) {
                     let count = s.chance(30) ? 2 : 1
-                    for i in 0..<count {
+                    for _ in 0..<count {
                         let when = Int(s.roll(1...days))
                         guard when <= limit else { continue }
                         let amount = (planned / Double(count)) * (s.roll(60...160) / 100)

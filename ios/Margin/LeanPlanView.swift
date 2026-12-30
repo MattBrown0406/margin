@@ -90,7 +90,7 @@ struct LeanPlanView: View {
                         for (index, line) in list.enumerated() { line.waitOrder = index + 1 }
                         save()
                     }
-                    .onDelete { offsets in offsets.forEach { waiting[$0].canWait = false }; save() }
+                    .onDelete { offsets in let gone = offsets.map { waiting[$0] }; gone.forEach { $0.canWait = false }; save() }
                 let others = categories.inPlanOrder.filter { !$0.canWait && !isTax($0) }
                 if !others.isEmpty {
                     Menu {

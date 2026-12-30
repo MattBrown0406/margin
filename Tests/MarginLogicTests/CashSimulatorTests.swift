@@ -105,16 +105,8 @@ struct Levers {
             func type(_ fund: String, _ date: Date) {
                 guard levers.knowsWhenTyped, funds.contains(fund), let old = p.shown[fund], let now = p.fundCash[fund], abs(old - now) > 0.004 else { return }
                 p.shown[fund] = now
-                let new = p.entries.filter { entry in entry.category == fund && (p.typedAt[fund].map { entry.date >= $0 } ?? true) }
-                var change = old - now
-                let recent = p.entries.filter { entry in entry.category == fund && entry.amount * change > 0 && (entry.date >= utc.startOfDay(for: date) || p.typedAt[fund].map { entry.date >= $0 } ?? true) }
-                for (month, amount) in Dictionary(recent.map { (utc.monthKey(for: $0.date), $0.amount) }, uniquingKeysWith: +).sorted(by: { $0.key > $1.key }) {
-                    let part = amount > 0 ? min(max(0, change), amount) : max(min(0, change), amount)
-                    p.paid[fund, default: [:]][month, default: 0] += part; change -= part
-                }
-                if change > 0.005 { p.paid[fund, default: [:]][utc.monthKey(for: date), default: 0] += change }
-                if now > old, min(old, new.total) > 0.005 { return }
-                p.typedAt[fund] = utc.endOfDay(for: date)
+                guard let typed = FundBalance.typed(now, was: old, entries: p.entries.filter { $0.isPersonalExpense && $0.category == fund }, paid: p.paid[fund] ?? [:], asOf: p.typedAt[fund], now: date, calendar: utc) else { return }
+                p.paid[fund] = typed.paid; p.typedAt[fund] = typed.asOf
             }
             func buy(_ amount: Double, _ category: String, _ date: Date) {
                 var fromFund = 0.0, fromReserve = 0.0

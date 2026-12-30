@@ -21,7 +21,7 @@ private struct Facts {
         let key = utc.monthKey(for: now), end = utc.endOfDay(for: now), start = utc.startOfMonth(for: now)
         carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: assigned, taxLineName: "Tax reserve", setAside: setAside, balances: balances, balancesAt: balancesAt, fundPaid: fundPaid, moved: moved, taxPaid: taxPaid, now: now, calendar: utc)
         let mine = assigned.filter { $0.month == key }, cover = min(500, setAside[key] ?? 0)
-        let spokenFor = Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(taxPaid, entries: entries, lines: plan, taxLineName: "Tax reserve"), lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: utc)
+        let spokenFor = Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(taxPaid, entries: entries, lines: plan, taxLineName: "Tax reserve"), lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, held: carry.canPay, counted: carry.counted, paidAhead: carry.paidAhead, now: now, calendar: utc)
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count, carriedIn: carry.money, paidAhead: carry.paidAheadTotal,
                                            taxLine: 500, setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: utc)
         let received = entries.filter { $0.isNet && $0.date >= start && $0.date < end }.total

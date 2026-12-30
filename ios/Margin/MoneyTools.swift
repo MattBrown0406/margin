@@ -60,7 +60,7 @@ struct MoneyFacts {
         coverage = PlanCoverage.compute(months: Array(forecast.prefix(6)), lines: lines, taxLineName: taxLineName, paidAhead: carry.paidAhead, now: now)
         funding = NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, spokenFor: spokenFor, now: now)
         tracksPay = funding != nil
-        unspentLastMonth = NetAssignment.unspent(carry, allocations: allocations, now: now)
+        unspentLastMonth = NetAssignment.unspentHere(carry, net: NetAssignment.monthNet(entries, now: now) + carry.money, allocations: allocations, settings: settings, now: now)
         nextIncome = expected.map(\.expectedDate).filter { $0 > now }.min()
     }
 }
@@ -162,6 +162,10 @@ enum NetAssignment {
         let calendar = Calendar.current, previous = calendar.date(byAdding: .month, value: -1, to: calendar.startOfMonth(for: now)).map { calendar.monthKey(for: $0) }
         return max(0, carry.unspent - allocations.filter { $0.kind == AllocationKinds.rollover && $0.monthKey == previous }.reduce(0) { $0 + $1.amount })
     }
+    /// The same, as far as it isn't in this month's paycheck: someone who pays themselves from a buffer put it there, and got it back.
+    static func unspentHere(_ carry: NetCarry.Carry, net: Double, allocations: [NetAllocation], settings: FinanceSettings?, now: Date = .now) -> Double {
+        FlexibleFunding.unspent(unspent(carry, allocations: allocations, now: now), net: net, paycheck: paycheck(settings))
+    }
     /// Tax set aside from Gross that has arrived, by the month it counts in: the later of its job's month and the month it was
     /// made. A job whose payment is dated ahead hasn't funded anything yet.
     static func taxSetAside(entries: [LedgerEntry], allocations: [NetAllocation], now: Date = .now) -> [String: Double] {
@@ -183,7 +187,7 @@ enum NetAssignment {
         return Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(paid(taxPayments, now: now), entries: entries, lines: lines, taxLineName: taxLineName), lines: lines,
                                        assigned: assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName,
                                        taxFromGross: min(taxLine, taxSetAside(entries: entries, allocations: allocations, now: now)[key] ?? 0),
-                                       held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: now)
+                                       held: carry.canPay, counted: carry.counted, paidAhead: carry.paidAhead, now: now)
     }
     /// How much of this month's flexible budget received money pays for. Nil when no Net has been recorded.
     static func funding(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil,
@@ -197,9 +201,10 @@ enum NetAssignment {
         let mine = assignedThisMonth(allocations, now: now)
         let spokenFor = worked ?? spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
         let here = max(monthNet(entries, now: now) + carry.money, paycheck(settings))
+        let usable = unspentHere(carry, net: monthNet(entries, now: now) + carry.money, allocations: allocations, settings: settings, now: now)
         return FlexibleFunding.of(flexible: categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit },
                                   planned: categories.reduce(0) { $0 + $1.monthlyLimit } - setAside - carry.paidAheadTotal,
-                                  inHand: here - spokenFor.saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: unspent(carry, allocations: allocations, now: now),
+                                  inHand: here - spokenFor.saved, overspent: spokenFor.overspent, saved: spokenFor.saved, unspent: usable,
                                   assigned: mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }.reduce(0) { $0 + $1.amount },
                                   elsewhere: spokenFor.elsewhere)
     }
@@ -259,7 +264,7 @@ struct RolloverCard: View {
                 }
                 HStack {
                     Button("Move \(amount.money)") {
-                        let target = funds.contains(fundName) ? fundName : funds[0]
+                        let target = funds.contains(fundName) ? fundName : funds.contains(settings.surplusTarget) ? settings.surplusTarget : funds[0]
                         addToFundOrGoal(target, amount: amount, categories: categories, goals: goals)
                         context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: previousMonth, target: target, kind: "rollover", amount: amount))
                         settings.lastRolloverMonthKey = previousKey; try? context.save()

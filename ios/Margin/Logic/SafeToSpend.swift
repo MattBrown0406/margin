@@ -10,6 +10,9 @@ struct FlexibleFunding: Codable, Equatable {
     /// saved. Nil in snapshots saved before this field.
     var beyondPlan: Double? = nil
 
+    /// Last month's unspent money beyond what this month's paycheck from the buffer already gave back.
+    static func unspent(_ unspent: Double, net: Double, paycheck: Double) -> Double { max(net + max(0, unspent), paycheck) - max(net, paycheck) }
+
     /// - Parameters:
     ///   - planned: what the plan needs from Net this month. inHand: Net received for it, less what was saved beyond it.
     ///   - overspent: what has gone past the plan (a bill higher than its line, say): the rest of the plan can't use it.
