@@ -10,6 +10,8 @@ struct SafeToSpendEntry: TimelineEntry {
     let date: Date
     /// Nil until the app has published this month's numbers.
     let safe: SafeToSpend?
+    /// The app lock is on and keeps amounts out of the widget.
+    var isHidden = false
 }
 
 struct SafeToSpendProvider: TimelineProvider {
@@ -30,7 +32,9 @@ struct SafeToSpendProvider: TimelineProvider {
     }
 
     private func entry(at date: Date) -> SafeToSpendEntry {
-        SafeToSpendEntry(date: date, safe: WidgetSnapshot.load(from: UserDefaults(suiteName: WidgetSnapshot.appGroup))?.safeToSpend(at: date))
+        let shared = UserDefaults(suiteName: WidgetSnapshot.appGroup)
+        if shared?.bool(forKey: WidgetSnapshot.hiddenKey) == true { return SafeToSpendEntry(date: date, safe: nil, isHidden: true) }
+        return SafeToSpendEntry(date: date, safe: WidgetSnapshot.load(from: shared)?.safeToSpend(at: date))
     }
 }
 
@@ -41,12 +45,12 @@ struct SafeToSpendWidgetView: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Text(entry.safe.map { "Safe today \($0.safeToday.money)" } ?? "Open Stabilis")
+            Text(entry.safe.map { "Safe today \($0.safeToday.money)" } ?? (entry.isHidden ? "Stabilis is locked" : "Open Stabilis"))
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 1) {
                 Text("SAFE TODAY").font(.caption2.bold())
                 Text(entry.safe?.safeToday.money ?? "—").font(.title2.bold()).widgetAccentable()
-                Text(entry.safe.map { "\($0.flexibleLeft.money) left · \($0.daysLeft)d" } ?? "Open Stabilis to update").font(.caption2)
+                Text(entry.safe.map { "\($0.flexibleLeft.money) left · \($0.daysLeft)d" } ?? (entry.isHidden ? "Hidden by app lock" : "Open Stabilis to update")).font(.caption2)
             }
         default:
             VStack(alignment: .leading, spacing: 4) {
@@ -56,7 +60,7 @@ struct SafeToSpendWidgetView: View {
                     Text(safe.safeToday.money).font(.system(size: 38, weight: .bold, design: .rounded)).foregroundStyle(.white).minimumScaleFactor(0.5).lineLimit(1)
                     Text("\(safe.flexibleLeft.money) flexible · \(safe.daysLeft) days").font(.caption2).foregroundStyle(Color.widgetLime)
                 } else {
-                    Text("Open Stabilis to update this month").font(.subheadline.bold()).foregroundStyle(.white)
+                    Text(entry.isHidden ? "Hidden while the app lock is on" : "Open Stabilis to update this month").font(.subheadline.bold()).foregroundStyle(.white)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }

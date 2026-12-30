@@ -6,8 +6,9 @@ import WidgetKit
 enum WidgetBridge {
     static func publish(_ snapshot: WidgetSnapshot) {
         snapshot.save(to: UserDefaults(suiteName: WidgetSnapshot.appGroup))
-        WidgetCenter.shared.reloadAllTimelines()
+        reload()
     }
+    static func reload() { WidgetCenter.shared.reloadAllTimelines() }
 
     /// Recomputes from the store (used by intents, which run without the app's views), publishes, and
     /// returns today's numbers.
@@ -46,6 +47,7 @@ struct LogExpenseIntent: AppIntent {
         try context.save()
         let safe = try WidgetBridge.publish(from: context)
         if scope == "business" { return .result(dialog: "Logged \(cents.moneyExact) as a business \(chosen) expense.") }
+        if AppLock.hidesAmounts { return .result(dialog: "Logged \(cents.moneyExact) in \(chosen).") }
         return .result(dialog: "Logged \(cents.moneyExact) in \(chosen). You can still spend \(safe.safeToday.money) today.")
     }
 
@@ -75,6 +77,7 @@ struct SafeToSpendIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if AppLock.hidesAmounts { return .result(dialog: "Stabilis is locked. Open the app to see what’s safe to spend, or allow Siri in its settings under App lock.") }
         let safe = try WidgetBridge.publish(from: MarginStore.shared.mainContext)
         return .result(dialog: "You can safely spend \(safe.safeToday.money) today, with \(safe.flexibleLeft.money) flexible left for the next \(safe.daysLeft) days.")
     }
