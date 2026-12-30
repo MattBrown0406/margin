@@ -32,6 +32,8 @@ enum Affordability {
         var paidAhead: [String: Double] = [:]
         /// The spending over the plan in `now`, by line (the everyday lines as one), next month's bills left out.
         var over: [String: Double] = [:]
+        /// Money that has really gone past what the plan allowed for it, so this month's plan can't use it either.
+        var overspent: Double { over.values.reduce(0, +) + paidAhead.values.reduce(0, +) }
     }
 
     /// - Parameters:

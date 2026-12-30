@@ -8,12 +8,15 @@ struct FlexibleFunding: Codable, Equatable {
     var awaitingPay: Double
 
     /// - Parameters:
-    ///   - planned: what the plan needs from Net this month. inHand: Net received for it.
+    ///   - planned: what the plan needs from Net this month. inHand: Net received for it, less what was saved beyond it.
+    ///   - overspent: what has gone past the plan (a bill higher than its line, say): the rest of the plan can't use it.
     ///   - unspent: what last month's plan left unspent, which can pay for this month's first days.
-    ///   - assigned: Net already assigned to everyday spending, which is there whatever else is waiting.
-    static func of(flexible: Double, planned: Double, inHand: Double, unspent: Double, assigned: Double) -> FlexibleFunding {
-        let awaiting = max(0, planned - inHand - max(0, unspent)), waiting = awaiting > 0.005 ? awaiting : 0
-        return FlexibleFunding(limit: min(flexible, max(0, flexible - waiting, assigned)), awaitingPay: waiting)
+    ///   - assigned: Net already assigned to everyday spending, which is there whatever else is waiting, unless overspending took it.
+    ///   - unassigned: Net here that isn't assigned to anything, which overspending takes first.
+    static func of(flexible: Double, planned: Double, inHand: Double, overspent: Double = 0, unspent: Double, assigned: Double, unassigned: Double = 0) -> FlexibleFunding {
+        let awaiting = min(max(0, planned), max(0, planned - inHand + max(0, overspent) - max(0, unspent))), waiting = awaiting > 0.005 ? awaiting : 0
+        let kept = assigned - max(0, overspent - max(0, unassigned))
+        return FlexibleFunding(limit: min(flexible, max(0, flexible - waiting, kept)), awaitingPay: waiting)
     }
 }
 

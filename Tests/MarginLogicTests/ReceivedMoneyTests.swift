@@ -25,8 +25,8 @@ private struct Facts {
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count, carriedIn: carry.money, paidAhead: carry.paidAheadTotal,
                                            taxLine: 500, setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: utc)
         let received = entries.filter { $0.isNet && $0.date >= start && $0.date < end }.total
-        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money - spokenFor.saved, unspent: carry.unspent,
-                                         assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount })
+        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money - spokenFor.saved, overspent: spokenFor.overspent, unspent: carry.unspent,
+                                         assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount }, unassigned: received + carry.money - mine.reduce(0) { $0 + $1.amount })
         safe = SafeToSpend.compute(entries: entries, lines: plan, funding: funding, now: now, calendar: utc)
         coverage = PlanCoverage.compute(months: forecast, lines: plan, taxLineName: "Tax reserve", paidAhead: carry.paidAhead, now: now, calendar: utc)
     }
@@ -392,6 +392,26 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         // The balance on screen already includes what was assigned, so that isn't added again.
         let assigned = [NetAssigned(month: "2026-11", target: "Car fund", kind: "fund", amount: 1000)]
         #expect(Facts([net(6000, d(2026, 11, 2))], assigned: assigned, balances: ["Car fund": 1500], now: d(2026, 11, 20)).carry.held["Car fund"] == 500)
+    }
+
+    @Test func moneySpentOverThePlanIsNotHereForIt() {
+        // $6,000 in for a $6,000 plan. The mortgage came to $4,200, $1,200 more than its line.
+        let now = d(2026, 12, 22), pay = net(6000, d(2026, 12, 2)), bill = spend(4200, "Mortgage", d(2026, 12, 3))
+        let facts = Facts([pay, bill], now: now)
+        #expect(facts.forecast[0].stillNeeded == 1200 && facts.forecast[0].cumulative == -1200 && facts.coverage.needed == 1200)
+        #expect(facts.safe.flexibleHere == 800 && facts.safe.awaitingPay == 1200)
+        #expect(facts.afford(900, now, now: now).level == .notYet && facts.afford(300, now, now: now).level != .notYet)
+        // From a surplus it takes nothing from the plan.
+        #expect(Facts([pay, net(1200, d(2026, 12, 4)), bill], now: now).safe.flexibleHere == 2000)
+        // Assigning Net to everyday spending first doesn't keep it from a bill that's been paid. Net not assigned to anything pays before it.
+        func assigned(_ amounts: (Double, Double), _ more: [LedgerEntry] = []) -> Double {
+            Facts([pay, bill] + more, assigned: [NetAssigned(month: "2026-12", target: "Mortgage", kind: "bill", amount: amounts.0), NetAssigned(month: "2026-12", target: NetAllocator.flexibleName, kind: "flexible", amount: amounts.1)], now: now).safe.flexibleHere
+        }
+        #expect(assigned((3000, 2000)) == 1800 && assigned((4000, 2000)) == 800 && assigned((3000, 2000), [net(1200, d(2026, 12, 4))]) == 2000)
+        // January's mortgage paid in December has left the account too, and January needs that much less.
+        let ahead = Facts([pay, spend(3000, "Mortgage", d(2026, 12, 3)), spend(3000, "Mortgage", d(2026, 12, 30))], now: d(2026, 12, 30))
+        #expect(ahead.safe.flexibleHere == 0 && ahead.forecast[0].stillNeeded == 3000 && ahead.forecast[1].cumulative == -6000)
+        #expect(Facts([pay, spend(3000, "Mortgage", d(2026, 12, 3)), spend(3000, "Mortgage", d(2026, 12, 30))], now: d(2027, 1, 1)).forecast[0].stillNeeded == 3000)
     }
 
     @Test func moneySavedBeyondThePlanIsNotHereForIt() {

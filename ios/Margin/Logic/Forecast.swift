@@ -88,12 +88,13 @@ enum CashFlowForecast {
                        spokenFor: Affordability.SpokenFor = .init(), calendar: Calendar = .current) -> [ForecastMonth] {
         let current = calendar.startOfMonth(for: now)
         var running = 0.0, runningIfPaid = 0.0
-        /// A month's surplus less what's spoken for. Money saved is gone either way. Spending over the plan only takes from a
-        /// surplus: it doesn't by itself make a funded month look unfunded.
-        func free(_ gap: Double, less taken: Double) -> Double {
-            let left = gap - spokenFor.saved
-            return left > 0 ? max(0, left - max(0, taken - spokenFor.saved)) : left
+        /// A month's surplus less what's spoken for. Money saved, or spent over the plan, is gone either way. Net only promised to a line
+        /// past its plan is still here: it takes from a surplus, but doesn't make a funded month look unfunded.
+        func free(_ gap: Double, less taken: Double, gone: Double) -> Double {
+            let left = gap - gone
+            return left > 0 ? max(0, left - max(0, taken - gone)) : left
         }
+        let gone = spokenFor.saved + spokenFor.overspent, goneLater = spokenFor.saved + spokenFor.over.values.reduce(0, +)
         return (0..<max(1, count)).map { offset in
             let start = calendar.date(byAdding: .month, value: offset, to: current) ?? current
             let inMonth = booked.filter { calendar.isSameMonth($0.expectedDate, start) }
@@ -110,13 +111,13 @@ enum CashFlowForecast {
             var month = ForecastMonth(monthStart: start, receivedNet: received, expectedNet: scheduled + jobs.reduce(0) { $0 + $1.expectedNet },
                                       planned: need(recorded), jobs: jobs, overdueJobs: overdue, cumulative: 0,
                                       carriedIn: offset == 0 ? max(0, carriedIn) : 0, paycheck: offset == 0 ? max(0, paycheck) : 0, saved: offset == 0 ? max(0, spokenFor.saved) : 0)
-            month.stillNeeded = min(month.planned, max(0, month.planned - (month.inHand - month.saved) - max(0, running)))
+            month.stillNeeded = min(month.planned, max(0, month.planned - (month.inHand - (offset == 0 ? gone : 0)) - max(0, running)))
             let gapIfPaid = month.inHand + month.expectedNet - need(recorded + expectedSetAside)
             // Next month's bill paid now has left this month's surplus, but next month won't need it (`later`).
-            month.cumulative = running + (offset == 0 ? free(month.gap, less: spokenFor.now) : month.gap)
-            month.cumulativeIfPaid = runningIfPaid + (offset == 0 ? free(gapIfPaid, less: spokenFor.now) : gapIfPaid)
-            running += offset == 0 ? free(month.gap, less: spokenFor.later) : month.gap
-            runningIfPaid += offset == 0 ? free(gapIfPaid, less: spokenFor.later) : gapIfPaid
+            month.cumulative = running + (offset == 0 ? free(month.gap, less: spokenFor.now, gone: gone) : month.gap)
+            month.cumulativeIfPaid = runningIfPaid + (offset == 0 ? free(gapIfPaid, less: spokenFor.now, gone: gone) : gapIfPaid)
+            running += offset == 0 ? free(month.gap, less: spokenFor.later, gone: goneLater) : month.gap
+            runningIfPaid += offset == 0 ? free(gapIfPaid, less: spokenFor.later, gone: goneLater) : gapIfPaid
             return month
         }
     }
