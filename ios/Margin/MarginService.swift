@@ -33,18 +33,20 @@ final class SessionTokenStore {
     func appleUserID() -> String? { string(for: "appleUserID") }
     func saveAppleUserID(_ id: String) { set(id, for: "appleUserID") }
 
-    /// The session token, unless it is missing or its `exp` claim has passed.
-    func validToken(now: Date = .now) -> String? {
-        guard let token = read() else { return nil }
+    private func claims(_ token: String) -> [String: Any]? {
         let parts = token.split(separator: ".")
         guard parts.count == 3 else { return nil }
         var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
-        guard let data = Data(base64Encoded: payload),
-              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let exp = claims["exp"] as? Double, Date(timeIntervalSince1970: exp) > now else { return nil }
+        return Data(base64Encoded: payload).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+    /// The session token, unless it is missing or its `exp` claim has passed.
+    func validToken(now: Date = .now) -> String? {
+        guard let token = read(), let exp = claims(token)?["exp"] as? Double, Date(timeIntervalSince1970: exp) > now else { return nil }
         return token
     }
+    /// Who the session belongs to: the same after signing in again.
+    func userID() -> String? { read().flatMap(claims)?["sub"] as? String }
 
     private func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -95,6 +97,7 @@ struct MarginAPI {
                     store.delete()
                     // The account was deleted or has no banks, so Net worth has no connected balances to wait for.
                     if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "NO_CONNECTIONS" { MarginService.lastKnownConnected = false }
+                    await BankSyncViewModel.shared.sessionEnded()
                 }
                 throw MarginAPIError(message: "Your session ended. Sign in again in Settings.", status: 401)
             }

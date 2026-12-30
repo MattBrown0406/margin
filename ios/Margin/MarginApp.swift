@@ -1,11 +1,29 @@
 import SwiftUI
 import SwiftData
+import BackgroundTasks
 
 @main
 struct MarginApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     var body: some Scene {
         WindowGroup { RootView() }
             .modelContainer(MarginStore.shared)
+            .backgroundTask(.appRefresh(BankSyncViewModel.refreshTaskID)) {
+                await BankRefresh.schedule()
+                await BankSyncViewModel.shared.autoSync()
+            }
+    }
+}
+
+/// Asks iOS for a moment in the background, later on, to look for new bank transactions. iOS decides if and when.
+@MainActor enum BankRefresh {
+    static func schedule() {
+        guard UserDefaults.standard.object(forKey: BankSyncViewModel.autoSyncKey) as? Bool ?? true, MarginService.lastKnownConnected == true, MarginAPI.signedIn() != nil else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: BankSyncViewModel.refreshTaskID); return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: BankSyncViewModel.refreshTaskID)
+        request.earliestBeginDate = .now.addingTimeInterval(BankReview.interval)
+        try? BGTaskScheduler.shared.submit(request)     // not available in the simulator
     }
 }
 
@@ -20,7 +38,10 @@ enum MarginStore {
     /// One container for the app and its App Intents, so Siri entries land in the same store.
     @MainActor static let shared: ModelContainer = make()
 
-    private static func make() -> ModelContainer {
+    @MainActor private static func make() -> ModelContainer {
+        #if DEBUG && targetEnvironment(simulator)
+        if UITestSupport.isActive, let container = try? UITestSupport.container(schema) { return container }
+        #endif
         if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         }

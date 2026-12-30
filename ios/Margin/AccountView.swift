@@ -67,7 +67,7 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
             message = isSignedIn ? "Your other devices are still signed in: \(error.localizedDescription)" : ended
         }
     }
-    private func clearSession() { tokens.delete(); refresh() }
+    private func clearSession() { tokens.delete(); refresh(); BankSyncViewModel.shared.signedOut() }
 
     /// True once the service has deleted the account.
     func deleteAccount() async -> Bool {
@@ -134,6 +134,7 @@ struct AccountView: View {
                 Section { Link(destination: privacy) { Label("Privacy Policy", systemImage: "hand.raised") } }
             }
             if let settings = FinanceSettings.pick(settingsList) { RemindersSection(settings: settings) }
+            AppLockSection()
             Section {
                 Toggle("Sync with iCloud", isOn: $iCloudSync)
                 LabeledContent("Status", value: iCloudStatus)
