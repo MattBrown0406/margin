@@ -145,6 +145,9 @@ struct CoverageCard: View {
                     Text(facts.coverage.headline(now: .now)).font(.headline)
                     if let detail = facts.coverage.detail(now: .now) { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
                     if facts.carry.money > 0.005 { Text("Includes \(facts.carry.money.money) still here from earlier months.").font(.caption).foregroundStyle(.secondary) }
+                    if facts.coverage.nextMonth.map({ Calendar.current.isSameMonth($0, .now) }) == true, facts.unspentLastMonth >= 1 {
+                        Text("Last month’s everyday money looks \(facts.unspentLastMonth.money) unspent. Safe to Spend can use it; it isn’t counted here, in case some spending wasn’t recorded.").font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Record a Net transfer to see how far it goes.").font(.headline)
                     Text("Use Add when money reaches your personal account.").font(.subheadline).foregroundStyle(.secondary)
@@ -272,7 +275,11 @@ struct MarkJobPaidView: View {
 
     private var canSave: Bool { existingJobID != nil || (Double(moneyInput: gross) != nil && (net.isEmpty || Double(moneyInput: net) != nil)) }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if job.modelContext == nil || job.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         if !recordedPayments.isEmpty {
             Section {
                 Picker("Payment", selection: $existingJobID) {
@@ -291,6 +298,7 @@ struct MarkJobPaidView: View {
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
+        guard job.modelContext != nil, !job.isDeleted else { dismiss(); return }
         if let existingJobID {
             job.status = "paid"; job.paidJobID = existingJobID
             try? context.save(); dismiss(); return

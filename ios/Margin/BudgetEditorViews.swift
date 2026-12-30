@@ -85,6 +85,7 @@ struct BudgetEditorView: View {
     private func renameGroup() {
         guard let old = renamingGroup else { return }
         let new = BudgetNames.clean(groupName)
+        guard !new.isEmpty, new.count <= BudgetNames.maxLength else { return }
         // Joining another group: its lines go last there, in their order.
         let moving = categories.inPlanOrder.filter { $0.groupName == old }, joins = categories.contains { $0.groupName == new }
         for line in moving {
@@ -123,8 +124,8 @@ struct LineEditView: View {
     private var pairedGoal: SavingsGoal? { line.flatMap { line in line.isFund ? goals.first { same($0.name, line.name) } : nil } }
     private var nameProblem: String? {
         if let problem = BudgetNames.problem(name, others: others) { return problem.message }
-        // Renaming a fund onto another goal would fold two pots of money into one.
-        if let line, !same(line.name, BudgetNames.clean(name)), kind == .fund, goals.contains(where: { $0.id != pairedGoal?.id && same($0.name, BudgetNames.clean(name)) }) {
+        // A line on another goal's name would fold two pots into one, or leave two things under one name. (A new fund may join a goal.)
+        if line.map({ !same($0.name, BudgetNames.clean(name)) }) ?? (kind != .fund), goals.contains(where: { $0.id != pairedGoal?.id && same($0.name, BudgetNames.clean(name)) }) {
             return "You have a goal called “\(BudgetNames.clean(name))”. Choose another name, so the two balances don’t mix."
         }
         return nil

@@ -258,7 +258,11 @@ private struct DebtEditView: View {
     private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: ""); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
     private var canSave: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && amountOrZero(balance) != nil && rate != nil && amountOrZero(minimum) != nil }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if let debt, debt.modelContext == nil || debt.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section {
             TextField("Name (e.g. Chase Visa)", text: $name)
             Picker("Type", selection: $kind) { Text("Credit card").tag("card"); Text("Loan").tag("loan"); Text("Other").tag("other") }
@@ -282,6 +286,7 @@ private struct DebtEditView: View {
      } } }
 
     private func save() {
+        if let debt, debt.modelContext == nil || debt.isDeleted { dismiss(); return }
         guard let balanceValue = amountOrZero(balance), let rateValue = rate, let minimumValue = amountOrZero(minimum) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if let debt {
@@ -301,12 +306,16 @@ private struct DebtPaymentView: View {
     let suggested: Double
     @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if debt.modelContext == nil || debt.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section {
             LabeledContent("Balance", value: debt.balance.moneyExact)
             TextField("Payment amount", text: $amount).keyboardType(.decimalPad)
             DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
-            if let planLine { Toggle("Also log it under \(planLine.name)", isOn: $recordExpense) }
+            if let planLine, planLine.modelContext != nil, !planLine.isDeleted { Toggle("Also log it under \(planLine.name)", isOn: $recordExpense) }
         } footer: {
             let plan = suggested > 0.005 ? "Your plan has \(suggested.moneyExact) going to this debt for the rest of this month." : "Your plan has nothing more due on this debt this month."
             Text(debt.linkedAccountID != nil ? plan : plan + " Recording a payment lowers the balance; if interest was charged, edit the balance to match your statement.")
@@ -320,10 +329,11 @@ private struct DebtPaymentView: View {
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
+        guard debt.modelContext != nil, !debt.isDeleted else { dismiss(); return }
         guard let value = Double(moneyInput: amount) else { return }
         // A bank-linked balance comes from the bank; the payment only counts toward this month here.
         if debt.linkedAccountID != nil { debt.countTowardMonth(value, on: date) } else { debt.recordPayment(value, on: date) }
-        if recordExpense, let planLine { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
+        if recordExpense, let planLine, planLine.modelContext != nil, !planLine.isDeleted { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
         try? context.save(); dismiss()
     }
 }

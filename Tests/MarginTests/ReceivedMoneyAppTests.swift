@@ -84,6 +84,20 @@ import Testing
         #expect(shown == nil || shown == spoken)      // no App Group in an unsigned test run
     }
 
+    @Test func aFundsBalancePaysForItsOwnPurchases() throws {
+        let fund = try #require(try all(BudgetCategory.self).first { $0.isFund })
+        fund.fundBalance = 5000; allocate(1000, "Car fund", "fund", date(11, 2))      // $1,000 of the $5,000 went in this month
+        income(20_000, "net", date(11, 1)); spend(9000, "Car fund", date(11, 10))
+        let facts = try facts()
+        #expect(facts.carry.held["Car fund"] == 4000)
+        // $14,000 beyond the plan, less $500 saved past its line and the $4,000 the fund couldn't pay.
+        #expect(facts.forecast[0].cumulative == 9500)
+        // Taxes: set aside from Gross, assigned from Net, and typed in by hand.
+        let settings = try #require(try all(FinanceSettings.self).first); settings.taxReserveAdjustment = 700
+        let job = income(9000, "gross", date(10, 6)); allocate(300, job.uuidString, AllocationKinds.grossTax, date(10, 6))
+        #expect(try self.facts().carry.held["Tax reserve"] == 1000)
+    }
+
     @Test func aBillPaidLastMonthIsLeftOutOfThePlanEverywhere() throws {
         income(6000, "net", date(10, 5)); spend(3000, "Mortgage", date(10, 3)); spend(3000, "Mortgage", date(10, 30))
         let facts = try facts(date(11, 1))

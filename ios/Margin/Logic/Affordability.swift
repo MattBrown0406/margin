@@ -21,10 +21,11 @@ enum Affordability {
     private static let halfCent = 0.005
 
     /// This month's money beyond the plan that isn't free: spending over the plan, and Net assigned beyond it (extra sent to a
-    /// fund). Funds and the tax line are left out of the spending, since a repair or a tax payment comes out of the balance
-    /// saved for it.
+    /// fund). A repair or a tax payment comes out of the balance saved for it first, and counts only past that.
     struct SpokenFor: Equatable {
         var now = 0.0
+        /// The part of it that was saved: moved out of reach on purpose, so it's gone whether or not the plan is covered.
+        var saved = 0.0
         /// What's still gone from later months: next month's bill paid now is in next month's plan already.
         var later = 0.0
         /// Next month's bills already paid, by category.
@@ -34,9 +35,10 @@ enum Affordability {
     /// - Parameters:
     ///   - taxFromGross: how much of the tax line is funded by tax already set aside from received Gross. Net assigned to that
     ///     part of the line is saved, though the plan doesn't need it.
+    ///   - held: what funds and the tax reserve held when the month began, by line (`NetCarry.Carry`).
     ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
-                          paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
+                          held: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
@@ -45,8 +47,14 @@ enum Affordability {
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) ?? now
         for (category, amount) in spent {
             guard let line = byName[category] else { over += max(0, amount); continue }
-            if line.isFlexible { flexible += amount }
-            else if !line.isFund, !isTax(category) {
+            if line.isFund || isTax(category) {
+                // What was saved for it before, what the plan (or an assignment, if more) puts in this month, and any extra.
+                let given = assigned.filter { isTax(category) ? $0.kind == AllocationTarget.Kind.tax.rawValue : $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == category }.reduce(0) { $0 + $1.amount }
+                let more = assigned.filter { $0.kind == AllocationTarget.Kind.extra.rawValue && $0.target == category }.reduce(0) { $0 + $1.amount }
+                let fromPlan = line.monthlyLimit - (isTax(category) ? min(line.monthlyLimit, max(0, taxFromGross)) : 0)
+                over += max(0, amount - (held[category] ?? 0) - max(fromPlan, given) - more)
+            } else if line.isFlexible { flexible += amount }
+            else {
                 let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
                 over += beyond
                 if let due = line.dueDay {
@@ -55,14 +63,21 @@ enum Affordability {
                 }
             }
         }
+        let beyondPlan = savedBeyondPlan(assigned: assigned, lines: lines, taxLineName: taxLineName, taxFromGross: taxFromGross)
+        let total = max(0, flexible) + over + beyondPlan
+        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid)
+    }
+
+    /// Net assigned past what the plan needs: extra sent to a fund or goal, or a fund given more than its line.
+    static func savedBeyondPlan(assigned: [(target: String, kind: String, amount: Double)], lines: [PlanLine], taxLineName: String, taxFromGross: Double) -> Double {
+        let byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let extra = AllocationTarget.Kind.extra.rawValue, saved = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue]
         let savedByLine = Dictionary(assigned.filter { saved.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
-        let beyondPlan = assigned.filter { $0.kind == extra }.reduce(0) { $0 + $1.amount } + savedByLine.reduce(0) { sum, line in
+        return assigned.filter { $0.kind == extra }.reduce(0) { $0 + $1.amount } + savedByLine.reduce(0) { sum, line in
             let planned = byName[line.key]?.monthlyLimit ?? 0
             return sum + max(0, line.value - (planned - (isTax(line.key) ? min(planned, max(0, taxFromGross)) : 0)))
         }
-        let total = max(0, flexible) + over + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid)
     }
 
     /// Only received money decides the level. Booked work is mentioned after it, as what would happen if it paid.
@@ -90,7 +105,7 @@ enum Affordability {
                 let notes = !tracksPay ? ["No Net transfers are recorded, so this goes by your plan alone."]
                     : missing > 0 ? ["\(missing.money) of \(name(now))’s plan is still waiting for pay. This stays within what has arrived."] : []
                 return AffordabilityVerdict(level: comfortable ? .comfortable : .tight,
-                                            headline: comfortable ? "Yes, it fits in this month’s flexible money." : "Yes, but it makes the rest of the month tight.",
+                                            headline: !tracksPay ? "It fits your plan." : comfortable ? "Yes, it fits in this month’s flexible money." : "Yes, but it makes the rest of the month tight.",
                                             details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + notes,
                                             newDailyAllowance: daily, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
@@ -107,6 +122,10 @@ enum Affordability {
                                         newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
         }
 
+        if !tracksPay {
+            return AffordabilityVerdict(level: .notYet, headline: "Stabilis can’t tell yet.", details: ["No Net transfers are recorded, so there’s no received money to go by. Record one when pay reaches your personal account."] + ifBooked.note,
+                                        newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: amount / Double(monthsAway + 1), fitsIfBookedPays: ifBooked.month)
+        }
         let running = target.map { headroom(at: $0, in: forecast) } ?? 0
         if running >= amount - halfCent {
             return AffordabilityVerdict(level: running >= amount * 1.5 ? .comfortable : .tight, headline: "Yes, from money you’ve already received.",

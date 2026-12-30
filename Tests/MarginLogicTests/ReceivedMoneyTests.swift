@@ -17,15 +17,15 @@ private let planned = 6000.0
 /// The numbers the app works out together (`MoneyFacts`), from the same pure pieces.
 private struct Facts {
     var carry: NetCarry.Carry, forecast: [ForecastMonth], safe: SafeToSpend, coverage: PlanCoverage
-    init(_ entries: [LedgerEntry], booked: [BookedJobInfo] = [], assigned: [NetAssigned] = [], setAside: [String: Double] = [:], rate: Double = 0, now: Date, count: Int = 6) {
+    init(_ entries: [LedgerEntry], booked: [BookedJobInfo] = [], assigned: [NetAssigned] = [], setAside: [String: Double] = [:], rate: Double = 0, balances: [String: Double] = [:], moved: [NetAssigned] = [], now: Date, count: Int = 6) {
         let key = utc.monthKey(for: now), end = utc.endOfDay(for: now), start = utc.startOfMonth(for: now)
-        carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: assigned, taxLineName: "Tax reserve", setAside: setAside, now: now, calendar: utc)
+        carry = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: assigned, taxLineName: "Tax reserve", setAside: setAside, balances: balances, moved: moved, now: now, calendar: utc)
         let mine = assigned.filter { $0.month == key }, cover = min(500, setAside[key] ?? 0)
-        let spokenFor = Affordability.spokenFor(entries: entries, lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, paidAhead: carry.paidAhead, now: now, calendar: utc)
+        let spokenFor = Affordability.spokenFor(entries: entries, lines: plan, assigned: mine.map { ($0.target, $0.kind, $0.amount) }, taxLineName: "Tax reserve", taxFromGross: cover, held: carry.held, paidAhead: carry.paidAhead, now: now, calendar: utc)
         forecast = CashFlowForecast.months(entries: entries, booked: booked, plannedMonthly: planned, now: now, count: count, carriedIn: carry.money, paidAhead: carry.paidAheadTotal,
                                            taxLine: 500, setAsideByMonth: setAside, setAsideRate: rate, spokenFor: spokenFor, calendar: utc)
         let received = entries.filter { $0.isNet && $0.date >= start && $0.date < end }.total
-        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money, unspent: carry.unspent,
+        let funding = FlexibleFunding.of(flexible: 2000, planned: planned - cover - carry.paidAheadTotal, inHand: received + carry.money - spokenFor.saved, unspent: carry.unspent,
                                          assigned: mine.filter { $0.kind == "flexible" }.reduce(0) { $0 + $1.amount })
         safe = SafeToSpend.compute(entries: entries, lines: plan, funding: funding, now: now, calendar: utc)
         coverage = PlanCoverage.compute(months: forecast, lines: plan, taxLineName: "Tax reserve", paidAhead: carry.paidAhead, now: now, calendar: utc)
@@ -40,7 +40,7 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
     for back in 0..<180 {
         let day = utc.date(byAdding: .day, value: -back, to: now)!
         if Int.random(in: 0..<18, using: &dice) == 0 { entries.append(net(Double(Int.random(in: 500...9000, using: &dice)), day)) }
-        if Int.random(in: 0..<4, using: &dice) == 0 { entries.append(spend(Double(Int.random(in: 5...400, using: &dice)), ["Food", "Fun", "Gone"].randomElement(using: &dice)!, day)) }
+        if Int.random(in: 0..<4, using: &dice) == 0 { entries.append(spend(Double(Int.random(in: 5...400, using: &dice)), ["Food", "Fun", "Gone", "Car fund", "Tax reserve"].randomElement(using: &dice)!, day)) }
         if utc.component(.day, from: day) == 3 { entries.append(spend(3000, "Mortgage", day)) }
         if Int.random(in: 0..<45, using: &dice) == 0 {
             let kind = [("Mortgage", "bill"), ("Car fund", "fund"), ("Peace", "extra"), (NetAllocator.flexibleName, "flexible")].randomElement(using: &dice)!
@@ -76,10 +76,16 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
             let facts = Facts(entries, assigned: assigned, now: now)
             // Follow the money itself: what's in the account when December starts, spending taking it out day by day (never below
             // zero: anything more was paid some other way), and savings leaving at the end of their month.
-            var balance = 0.0
+            var balance = 0.0, fund = 0.0
             for month in stride(from: -7, through: -1, by: 1).map({ utc.date(byAdding: .month, value: $0, to: start)! }) {
                 let mine = entries.filter { utc.isSameMonth($0.date, month) }.sorted { ($0.date, $0.isNet ? 0 : 1) < ($1.date, $1.isNet ? 0 : 1) }
-                for entry in mine { balance = entry.isNet ? balance + entry.amount : max(0, balance - entry.amount) }
+                // What was assigned to the car fund this month can pay for it from the start of the month.
+                let toFund = min(balance + mine.filter(\.isNet).total, assigned.filter { $0.month == utc.monthKey(for: month) && $0.kind == "fund" }.reduce(0) { $0 + $1.amount })
+                fund += toFund
+                for entry in mine {
+                    let own = entry.category == "Car fund" ? min(fund, entry.amount) : 0; fund -= own
+                    balance = entry.isNet ? balance + entry.amount : max(0, balance - entry.amount + own)
+                }
                 balance = max(0, balance - assigned.filter { $0.month == utc.monthKey(for: month) && ["fund", "extra"].contains($0.kind) }.reduce(0) { $0 + $1.amount })
             }
             #expect(facts.carry.money >= 0 && facts.carry.money + facts.carry.unspent <= balance + 0.02)
@@ -102,6 +108,68 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
             #expect(abs(max(0, before.forecast[1].covered) - after.forecast[0].covered) < 0.02, "\(before.forecast[1].covered) \(after.forecast[0].covered)")
             #expect(abs(before.forecast[2].covered - after.forecast[1].covered) < 0.02)
         }
+    }
+
+    @Test func aRepairTheFundCannotCoverIsMoneyGone() {
+        // $20,000 on November 5; a $14,000 repair on the 20th.
+        func november(_ category: String, _ balances: [String: Double] = [:], assigned: [NetAssigned] = []) -> Facts {
+            Facts([net(20_000, d(2026, 11, 5)), spend(14_000, category, d(2026, 11, 20))], assigned: assigned, balances: balances, now: d(2026, 12, 2))
+        }
+        // $6,000 is left, and November's plan needed it, less the $500 it put in the fund itself.
+        #expect(november("Car fund").carry.money == 500)
+        #expect(november("Tax reserve").carry.money == 500)
+        #expect(november("Car fund", ["Car fund": 14_000]).carry.money == 14_000)         // saved long ago: the fund paid
+        #expect(november("Car fund", ["Car fund": 5000]).carry.money == 5500)             // the fund paid $5,000 of it
+        // Put in the fund the same month, it's counted once.
+        #expect(november("Car fund", ["Car fund": 14_000], assigned: [NetAssigned(month: "2026-11", target: "Car fund", kind: "fund", amount: 14_000)]).carry.money == 500)
+        // The same within the month: no verdict or coverage from money that's gone.
+        let now = d(2026, 12, 20), entries = [net(20_000, d(2026, 12, 2)), spend(14_000, "Car fund", d(2026, 12, 10))]
+        let gone = Facts(entries, now: now), covered = Facts(entries, balances: ["Car fund": 14_000], now: now)
+        #expect(gone.afford(2000, d(2027, 2, 10), now: now).level == .notYet)
+        #expect(gone.coverage.nextMonth == d(2027, 1, 1, 0) && gone.coverage.covered == 500)
+        #expect(covered.afford(2000, d(2027, 2, 10), now: now).level != .notYet)
+        // Refunded, it's back.
+        #expect(Facts([net(20_000, d(2026, 11, 5)), spend(14_000, "Car fund", d(2026, 11, 20)), spend(-14_000, "Car fund", d(2026, 11, 25))], now: d(2026, 12, 2)).carry.money == 14_000)
+    }
+
+    @Test func aFundPaysOutOnlyWhatWasPutIn() {
+        // $500 a month goes in from the plan; $6,000 arrives every month from July. In November a $2,000 repair: four months' worth.
+        let pay = (7...11).map { net(6000, d(2026, $0, 2)) }
+        #expect(Facts(pay, now: d(2026, 11, 3)).carry.held["Car fund"] == 2000)
+        let repaired = Facts(pay + [spend(2300, "Car fund", d(2026, 11, 20))], now: d(2026, 12, 1))
+        #expect(repaired.carry.held["Car fund"] == 200 && repaired.carry.money == 0)
+        // Twice, it's empty the second time. Last month's leftover moved in helps once.
+        let twice = Facts(pay + [net(9000, d(2026, 11, 3)), spend(2500, "Car fund", d(2026, 11, 10)), spend(2500, "Car fund", d(2026, 11, 20))], now: d(2026, 12, 1))
+        #expect(twice.carry.money == 6500 && twice.carry.held["Car fund"] == 0)
+        let topped = Facts(pay + [net(9000, d(2026, 11, 3)), spend(5000, "Car fund", d(2026, 11, 20))], moved: [NetAssigned(month: "2026-11", target: "Car fund", kind: "rollover", amount: 1000)], now: d(2026, 12, 1))
+        #expect(topped.carry.money == 7500)
+        // The balance on screen already includes what was assigned, so that isn't added again.
+        let assigned = [NetAssigned(month: "2026-11", target: "Car fund", kind: "fund", amount: 1000)]
+        #expect(Facts([net(6000, d(2026, 11, 2))], assigned: assigned, balances: ["Car fund": 1500], now: d(2026, 11, 20)).carry.held["Car fund"] == 500)
+    }
+
+    @Test func moneySavedBeyondThePlanIsNotHereForIt() {
+        // $6,000 in for a $6,000 plan, then $2,000 of it sent to savings by hand.
+        let now = d(2026, 12, 22), facts = Facts([net(6000, d(2026, 12, 2))], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now)
+        #expect(facts.forecast[0].stillNeeded == 2000 && facts.forecast[0].cumulative == -2000)
+        #expect(facts.safe.flexibleHere == 0 && facts.safe.awaitingPay == 2000)
+        // From a surplus it takes nothing from the plan.
+        let extra = Facts([net(8000, d(2026, 12, 2))], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now)
+        #expect(extra.forecast[0].stillNeeded == 0 && extra.forecast[0].cumulative == 0 && extra.safe.flexibleHere == 2000)
+    }
+
+    @Test func payStillToComeDoesNotMoveAPrepaidBillToTheWrongMonth() {
+        // January's mortgage paid December 28; the only Net recorded is dated January 15.
+        let facts = Facts([net(5000, d(2027, 1, 15)), spend(3000, "Mortgage", d(2026, 12, 28))], now: d(2026, 12, 29))
+        #expect(facts.carry.paidAhead.isEmpty && facts.forecast[0].planned == 6000)
+    }
+
+    @Test func thousandsOfEntriesStayQuick() {
+        var entries: [LedgerEntry] = []
+        for back in 0..<800 { let day = utc.date(byAdding: .day, value: -back, to: d(2026, 12, 20))!; if back % 10 == 0 { entries.append(net(2000, day)) }; for n in 0..<25 { entries.append(spend(Double(n), ["Food", "Fun", "Mortgage", "Car fund"][n % 4], day)) } }
+        let start = Date(); _ = NetCarry.carry(nets: entries.filter(\.isNet).map { ($0.date, $0.amount) }, entries: entries, lines: plan, assigned: [], taxLineName: "Tax reserve", now: d(2026, 12, 20), calendar: utc)
+        let took = Date().timeIntervalSince(start); print("carry over \(entries.count) entries: \(took)s")
+        #expect(took < 2)
     }
 
     // Judgment call 1 of the December 29 audit, by example.

@@ -127,8 +127,8 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
     private func entry(_ category: String, _ amount: Double, _ date: Date = d(2026, 12, 5)) -> LedgerEntry { LedgerEntry(date: date, amount: amount, category: category, isIncome: false, ledgerScope: "personal") }
     private let lines = [PlanLine(name: "Mortgage", monthlyLimit: 3150, isFlexible: false, dueDay: 3), PlanLine(name: "Groceries", monthlyLimit: 1850, isFlexible: true),
                          PlanLine(name: "Car repairs", monthlyLimit: 150, isFlexible: false, isFund: true), PlanLine(name: "Tax reserve", monthlyLimit: 850, isFlexible: false)]
-    private func spokenFor(_ entries: [LedgerEntry], _ assigned: [(target: String, kind: String, amount: Double)] = [], taxFromGross: Double = 0) -> Double {
-        Affordability.spokenFor(entries: entries, lines: lines, assigned: assigned, taxLineName: "tax reserve", taxFromGross: taxFromGross, now: d(2026, 12, 20), calendar: utc).now
+    private func spokenFor(_ entries: [LedgerEntry], _ assigned: [(target: String, kind: String, amount: Double)] = [], taxFromGross: Double = 0, held: [String: Double] = [:]) -> Double {
+        Affordability.spokenFor(entries: entries, lines: lines, assigned: assigned, taxLineName: "tax reserve", taxFromGross: taxFromGross, held: held, now: d(2026, 12, 20), calendar: utc).now
     }
 
     @Test func countsOverspendingAndNetSentBeyondThePlan() {
@@ -136,7 +136,9 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(spokenFor([entry("Mortgage", 3150), entry("Groceries", 3000)]) == 1150)
         #expect(spokenFor([entry("Mortgage", 3200), entry("Old category", 40)]) == 90)
         #expect(spokenFor([entry("Groceries", 3000, d(2026, 11, 30))]) == 0)                      // last month's
-        #expect(spokenFor([entry("Car repairs", 1800), entry("Tax reserve", 5000)]) == 0)         // paid from their own balances
+        let repairs = [entry("Car repairs", 1800), entry("Tax reserve", 5000)]
+        #expect(spokenFor(repairs, held: ["Car repairs": 1800, "Tax reserve": 5000]) == 0)        // paid from their own balances
+        #expect(spokenFor(repairs) == 1650 + 4150)                                                // nothing saved: past this month's plan, it came from Net
         #expect(spokenFor([], [("Peace Number", "extra", 2000), ("Car repairs", "fund", 150)]) == 2000)
         #expect(spokenFor([], [("Car repairs", "fund", 400), ("Mortgage", "bill", 3150)]) == 250)
         // The tax line was assigned from Net, then a job's Gross covered it too: that Net is saved, not free.

@@ -353,6 +353,14 @@ private let lines = [PlanLine(name: "Groceries", monthlyLimit: 600, isFlexible: 
         #expect(v.fitsInMonth.map { !calendar.isSameMonth($0, now) } ?? true)
     }
 
+    @Test func withoutAnyNetItSaysSoRatherThanJudging() {
+        let plan = SafeToSpend.make(limit: 900, spentBeforeToday: 0, spentToday: 0, now: now, calendar: calendar)
+        let small = Affordability.evaluate(amount: 5, in: now, now: now, safe: plan, forecast: forecast(received: 0), tracksPay: false, calendar: calendar)
+        #expect(small.level == .tight && small.headline == "It fits your plan.")
+        let later = Affordability.evaluate(amount: 5, in: day(2026, 12, 5), now: now, safe: plan, forecast: forecast(received: 0), tracksPay: false, calendar: calendar)
+        #expect(later.level == .notYet && later.details[0].contains("No Net transfers"))
+    }
+
     @Test func purchaseUsingMostOfTheMonthIsTight() {
         #expect(Affordability.evaluate(amount: 450, in: now, now: now, safe: safe, forecast: forecast(), calendar: calendar).level == .tight)
     }

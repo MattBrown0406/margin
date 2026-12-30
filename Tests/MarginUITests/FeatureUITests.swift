@@ -32,7 +32,12 @@ final class FeatureUITests: XCTestCase {
         return element
     }
     /// At large text sizes a field sits under its label, and both count as the field here: tap its lower right.
-    private func focus(_ field: XCUIElement) { reach(field); field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.78)).tap() }
+    private func focus(_ field: XCUIElement) {
+        reach(field)
+        // Behind the keyboard it still counts as tappable.
+        if app.keyboards.firstMatch.exists, field.frame.maxY > app.keyboards.firstMatch.frame.minY - 50 { hideKeyboard(); reach(field) }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.78)).tap()
+    }
     private func enter(_ text: String, in field: XCUIElement) { focus(field); field.typeText(text) }
     private func replace(_ field: XCUIElement, with text: String) {
         focus(field)
@@ -57,7 +62,12 @@ final class FeatureUITests: XCTestCase {
         let button = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier == ''", label)).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 5), "no “\(label)” to confirm", file: file, line: line); button.tap()
     }
-    private func hideKeyboard() { if app.keyboards.firstMatch.exists { app.buttons["Done"].firstMatch.tap() } }
+    /// The Done just above the keyboard, not one in the navigation bar.
+    private func hideKeyboard() {
+        guard app.keyboards.firstMatch.exists else { return }
+        app.buttons.matching(identifier: "Done").allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }?.tap()
+        _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 3)
+    }
     private func openAdd() { tab("Add"); XCTAssertTrue(app.textFields["Merchant or description"].waitForExistence(timeout: 5)) }
 
     func testAddASplitPurchaseThenEditAndDeleteIt() {
@@ -194,7 +204,10 @@ final class FeatureUITests: XCTestCase {
         reach(app.buttons["leanPlan"]).tap()
         see("more. If work is slow, here’s what could wait.")
         reach(app.buttons["addWaiting"]).tap()
-        let line = button(containing: "Fun money ·"); XCTAssertTrue(line.waitForExistence(timeout: 5)); line.tap()
+        let line = button(containing: "Fun money ·")
+        // A long menu scrolls at large text sizes.
+        for _ in 0..<5 where !line.waitForExistence(timeout: 2) || !line.isHittable { app.collectionViews.element(boundBy: app.collectionViews.count - 1).swipeUp() }
+        XCTAssertTrue(line.exists); line.tap()
         see("Nothing changes until"); shot("lean-plan")
         reach(app.buttons["applyLean"], up: true).tap()
         confirm("Use these amounts")
@@ -213,7 +226,7 @@ final class FeatureUITests: XCTestCase {
         XCTAssertFalse(coverage.label.contains("4,800")); XCTAssertTrue(booked.label.contains("Booked, not received yet")); XCTAssertTrue(booked.label.contains("$4,800"))
         shot("forecast-received-only"); app.swipeUp(); shot("forecast-months")
         tab("Today"); app.buttons.containing(NSPredicate(format: "label CONTAINS 'Can I afford it?'")).firstMatch.tap()
-        let amount = app.textFields["Amount"]; XCTAssertTrue(amount.waitForExistence(timeout: 5)); enter("150", in: amount)
+        let amount = app.textFields["Amount"]; XCTAssertTrue(amount.waitForExistence(timeout: 5)); enter("150", in: amount); hideKeyboard()
         see("Not yet. The pay for it hasn’t arrived."); see("Booked, not received yet"); app.swipeUp(velocity: .slow); shot("afford-not-yet")
     }
 

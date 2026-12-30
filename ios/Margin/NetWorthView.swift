@@ -195,16 +195,21 @@ private struct AssetEditView: View {
         if Double(trimmed) == 0 { return 0 }
         return Double(moneyInput: trimmed)
     }
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if let asset, asset.modelContext == nil || asset.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         TextField("Name (e.g. Savings, 401(k), Home)", text: $name)
         Picker("Type", selection: $kind) { Text("Cash & savings").tag("cash"); Text("Investments & retirement").tag("investment"); Text("Home or property").tag("property"); Text("Vehicle").tag("vehicle"); Text("Other").tag("other") }
         LabeledContent("Value") { TextField("0", text: $value).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
-    }.numberPadDone().navigationTitle(asset == nil ? "Add asset" : asset!.name)
+    }.numberPadDone().navigationTitle(asset?.name ?? "Add asset")
      .onAppear { if let asset { name = asset.name; kind = asset.kind; value = String(format: "%.2f", asset.value) } }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
             Button("Save") {
+                if let asset, asset.modelContext == nil || asset.isDeleted { dismiss(); return }
                 guard let amount else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespaces)
                 if let asset { asset.name = trimmed; asset.kind = kind; asset.value = amount } else { context.insert(Asset(name: trimmed, kind: kind, value: amount)) }

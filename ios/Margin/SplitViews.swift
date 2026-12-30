@@ -29,7 +29,7 @@ struct SplitEditor: View {
                 }.id("split-\(row.id)")
             }
             if let message { Text(message).font(.caption).foregroundStyle(Color.marginCoral) }
-            if let unused { Button { draft.rows.append(.init(category: unused)) } label: { Label("Add another category", systemImage: "plus.circle") }.buttonStyle(.borderless) }
+            if let unused { Button { draft.rows.append(.init(category: unused)) } label: { Label("Add another category", systemImage: "plus.circle").fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.borderless) }
             Button("Don’t split") { draft.rows = [] }.buttonStyle(.borderless)
                 // Forms don't scroll a field this far down all the way above the number pad by themselves.
                 .task(id: typing) {

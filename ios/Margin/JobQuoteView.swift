@@ -136,12 +136,17 @@ private struct JobHoursEditor: View {
         self.job = job
         _text = State(initialValue: job.workHours.map { $0.formatted(.number.grouping(.never)) } ?? "")
     }
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
+        if job.modelContext == nil || job.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View {
         NavigationStack { Form {
             Text(job.title)
             TextField("Actual hours worked", text: $text).keyboardType(.decimalPad)
             if let error { Text(error).foregroundStyle(.red) }
             Button("Save hours") {
+                guard job.modelContext != nil, !job.isDeleted else { dismiss(); return }
                 let original = job.workHours
                 job.workHours = text.isEmpty ? nil : Double(moneyInput: text)
                 do { try context.save(); dismiss() } catch { job.workHours = original; self.error = error.localizedDescription }

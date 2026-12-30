@@ -77,6 +77,15 @@ import Testing
         #expect(try all(BudgetCategory.self).map(\.name) == ["Dining"])
         #expect(try !tidy())
     }
+    @Test func earlierAssignmentsFollowTheEntriesTheyPaidFor() throws {
+        let gym = line("Gym", 60, kind: .fixed), rent = line("Rent", 900, kind: .fixed), dining = line("Dining")
+        let last = assign(60, "Gym", .bill, monthsAgo: 1)
+        BudgetEditor.delete(gym, movingTo: rent, in: context); try context.save()
+        #expect(last.target == "Rent" && last.kind == "bill")
+        let older = assign(900, "Rent", .bill, monthsAgo: 2)
+        BudgetEditor.delete(rent, movingTo: dining, in: context); try context.save()
+        #expect(older.target == NetAllocator.flexibleName && older.kind == "flexible" && last.target == NetAllocator.flexibleName)
+    }
     @Test func deletingWithoutAMoveLeavesEntriesReadable() throws {
         let gym = line("Gym", 60, kind: .fixed); _ = line("Dining")
         let entry = tx(60, "Gym"), this = assign(60, "Gym", .planned), last = assign(60, "Gym", .planned, monthsAgo: 1)

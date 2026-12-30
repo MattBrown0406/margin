@@ -102,8 +102,13 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
         } else {
             for item in all(PauseItem.self, context) where item.category == name { item.category = nil }
         }
-        // Net assigned to it this month follows its entries if it can, and otherwise is free to assign again. Earlier
-        // months stay as they were recorded.
+        // Net assigned to it in earlier months follows the entries it paid for, or both would count as money used.
+        if let destination, !line.isFund, !destination.isFund {
+            for allocation in all(NetAllocation.self, context) where !isThisMonth(allocation) && [AllocationTarget.Kind.bill.rawValue, AllocationTarget.Kind.planned.rawValue].contains(allocation.kind) && allocation.target == name {
+                if destination.isFlexible { allocation.target = NetAllocator.flexibleName; allocation.kind = AllocationTarget.Kind.flexible.rawValue } else { allocation.target = destination.name }
+            }
+        }
+        // Net assigned to it this month follows its entries if it can, and otherwise is free to assign again.
         for allocation in all(NetAllocation.self, context) where isThisMonth(allocation) && namesLine(allocation) && AllocationKinds.isFromNet(allocation.kind) && allocation.target == name {
             if goalKeepsIt { continue }
             guard let destination else { context.delete(allocation); continue }

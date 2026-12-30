@@ -326,13 +326,13 @@ struct PlanView: View {
                 }.marginCard()
             }
             // Computed once: MoneyFacts walks every transaction.
-            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
+            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, saved = facts.forecast.first?.saved ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
             HStack(spacing: 10) {
                 PlanSummary(label: "NET INCOME", value: netIn, dark: true)
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
-                PlanSummary(label: "LEFT", value: netIn - plannedFromNet, dark: false)
+                PlanSummary(label: "LEFT", value: netIn - saved - plannedFromNet, dark: false)
             }
-            let notes = [netIn > netIncome + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
+            let notes = [saved > 0.005 ? "Left is after \(saved.money) you saved beyond the plan." : nil, netIn > netIncome + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
                          facts.taxFromGrossThisMonth > 0.005 ? "Planned is after \(facts.taxFromGrossThisMonth.money) of tax set aside from job payments." : nil,
                          facts.carry.paidAheadTotal > 0.005 ? "Planned leaves out \(facts.carry.paidAheadTotal.money) of this month’s bills you paid last month." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }
@@ -467,7 +467,11 @@ struct RecordNetTransferView: View {
         return transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.date >= from && !($0.jobID.map(grossJobIDs.contains) ?? false) }
     }
 
-    var body: some View { NavigationStack { Form {
+    /// iCloud can take this record away while the sheet is open; reading it then could crash.
+    var body: some View {
+        if grossEntry.modelContext == nil || grossEntry.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
+    }
+    private var form: some View { NavigationStack { Form {
         Section("Intervention") { LabeledContent("Job", value: grossEntry.title); LabeledContent("Gross received", value: grossEntry.amount.money) }
         if !unlinkedTransfers.isEmpty {
             Section {
@@ -481,6 +485,7 @@ struct RecordNetTransferView: View {
             Section("Actual personal transfer") { TextField("Net amount", text: $amount).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $date, displayedComponents: .date) }
         }
         Section { Button(existing == nil ? "Record Net transfer" : "Link transfer") {
+            guard grossEntry.modelContext != nil, !grossEntry.isDeleted else { dismiss(); return }
             if grossEntry.jobID == nil { grossEntry.jobID = UUID() }
             if let existing {
                 // A standalone transfer may have been marked as a booking's payment; that mark follows it to the job.
