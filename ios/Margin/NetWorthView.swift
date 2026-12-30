@@ -42,13 +42,13 @@ struct NetWorthView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(missingBalances ? "KNOWN NET WORTH" : "NET WORTH").font(.caption.bold()).foregroundStyle(.secondary)
                     Text((assetsTotal - debtsTotal).money).font(.system(size: 40, weight: .bold, design: .rounded)).foregroundStyle(assetsTotal - debtsTotal < 0 ? Color.marginCoral : .primary)
-                    if !missingBalances, let change = monthChange { Text("\(change >= 0 ? "Up" : "Down") \(abs(change).money) since \(previousSnapshot?.monthStart.formatted(.dateTime.month(.wide)) ?? "last month")").font(.subheadline).foregroundStyle(change >= 0 ? Color.green : Color.marginCoral) }
+                    if !missingBalances, let change = monthChange { Text("\(change >= 0 ? "Up" : "Down") \(abs(change).money) since \(previousSnapshot?.month.formatted(.dateTime.month(.wide)) ?? "last month")").font(.subheadline).foregroundStyle(change >= 0 ? Color.green : Color.marginCoral) }
                 }.padding(.vertical, 4)
                 HStack { ReportMetric(label: "OWN", value: assetsTotal); ReportMetric(label: "OWE", value: debtsTotal) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             // Plain values read here, in the body: a Chart reading the stored snapshots inside its own closure isn't
             // tracked by SwiftUI, so an updated snapshot (this month's, after an edit) would leave a stale point.
-            let trend = snapshots.suffix(24).map { (month: $0.monthStart, value: $0.netWorth) }
+            let trend = snapshots.suffix(24).map { (month: $0.month, value: $0.netWorth) }
             if trend.count > 1 {
                 Section("Trend") {
                     Chart(trend, id: \.month) { point in

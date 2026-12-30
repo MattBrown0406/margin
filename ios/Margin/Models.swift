@@ -338,7 +338,7 @@ enum StarterBudget {
 @Model final class NetWorthSnapshot {
     var id: UUID = UUID()
     var monthStart: Date = Date.distantPast
-    /// "2026-10", the month in every time zone (`monthStart` is only for charting).
+    /// "2026-10", the month in every time zone (`monthStart` is only for sorting; show `month`).
     var monthKey: String = ""
     var assets: Double = 0
     var debts: Double = 0
@@ -349,6 +349,7 @@ enum StarterBudget {
         self.assets = assets; self.debts = debts; self.updatedAt = .now
     }
     var netWorth: Double { assets - debts }
+    var month: Date { Calendar.current.startOfMonth(key: monthKey) ?? monthStart }
 }
 
 /// Part of the month's Net assigned to a plan line. One assignment (`batchID`) can be undone as a whole.

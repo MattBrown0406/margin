@@ -270,6 +270,14 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
 }
 
 @Suite struct AuditTravelTests {
+    @Test func aSavedMonthIsShownAsThatMonthAfterFlyingWest() {
+        let ny = zone("America/New_York"), la = zone("America/Los_Angeles")
+        let key = ny.monthKey(for: d(2026, 12, 3, in: ny))
+        #expect(la.monthKey(for: ny.startOfMonth(for: d(2026, 12, 3, in: ny))) == "2026-11")     // why the saved date can't be shown
+        #expect(la.startOfMonth(key: key).map(la.monthKey(for:)) == "2026-12")
+        #expect(la.startOfMonth(key: "") == nil)
+    }
+
     @Test func anEveningEntryKeepsItsDayInEveryTimeZone() {
         let la = zone("America/Los_Angeles")
         let dinner = la.entryDate(for: d(2026, 12, 31, 22, in: la))

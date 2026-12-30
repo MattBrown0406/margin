@@ -48,6 +48,11 @@ extension Calendar {
         let parts = dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
     }
+    /// The start of a month saved as "2026-10", here: a saved "midnight on the 1st" is the month before further west.
+    func startOfMonth(key: String) -> Date? {
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        return parts.count == 2 ? date(from: DateComponents(year: parts[0], month: parts[1], day: 1)) : nil
+    }
     /// "2026-10-05": a day that reads the same in every time zone.
     func dayKey(for date: Date) -> String { monthKey(for: date) + String(format: "-%02d", component(.day, from: date)) }
 }
