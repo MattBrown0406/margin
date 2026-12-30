@@ -251,6 +251,25 @@ import Testing
         #expect(coat.details == ["It’s \(50.0.money) more than your flexible budget has left.", "Also, \(400.0.money) of December’s plan is still waiting for pay."])
     }
 
+    /// Pay is expected on the 20th: only a bill due earlier than that is due before it.
+    @Test func assignNetSaysWhichBillsComeBeforeTheNextPay() {
+        for (due, before) in [(10, true), (19, true), (20, false), (25, false), (31, false)] {
+            let plan = [PlanLine(name: "Phone", monthlyLimit: 90, isFlexible: false, dueDay: due), PlanLine(name: "Food", monthlyLimit: 500, isFlexible: true)]
+            let lines = NetAllocator.suggest(amount: 590, targets: NetAllocator.targets(lines: plan, taxLineName: "Tax reserve", assigned: [:]), now: rD(2026, 12, 5),
+                                             nextIncome: rD(2026, 12, 20), surplusTarget: nil, calendar: rc)
+            let reason = lines.first { $0.name == "Phone" }?.reason ?? ""
+            #expect(reason.hasPrefix("Due the \(due.ordinalString)") && reason.contains("before your next expected job pays") == before, "\(due): \(reason)")
+        }
+    }
+
+    /// $100 of the plan waits for pay, but a $400 repair took the rest: more pay wouldn't make $450 of the $600 left fit, though it would $150.
+    @Test func affordBlamesPayOnlyWhenPayWouldHelp() {
+        let safe = SafeToSpend(safeToday: 0, dailyAllowance: 0, spentToday: 0, flexibleLeft: 600, flexibleLimit: 600, daysLeft: 10, fundedLeft: 100, awaitingPay: 100, beyondPlan: 400)
+        func headline(_ amount: Double) -> String { Affordability.evaluate(amount: amount, in: rD(2026, 12, 10), now: rD(2026, 12, 10), safe: safe, forecast: [], calendar: rc).headline }
+        #expect(headline(150) == "Not yet. The pay for it hasn’t arrived.")
+        #expect(headline(450) == "Not this month. That money has gone elsewhere.")
+    }
+
     /// Rosa moves $120 a month into a boiler fund at her bank and never assigns it, so the app shows $0 while counting the plan's amount.
     /// In December she adds $200 more and types what's there, $560: only this month's $320 came from this month's Net.
     @Test func aTypedBalanceDoesntTakeEarlierMonthsFromThisOne() {

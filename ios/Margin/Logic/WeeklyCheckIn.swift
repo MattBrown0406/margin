@@ -27,8 +27,11 @@ struct WeekSummary: Equatable {
 
     var headline: String {
         if count == 0 { return "No personal spending recorded this week." }
-        if spent <= 0.005 { return "More came back in refunds than went out this week." }
-        if notNecessaryCount == 0 { return "You spent \(spent.money) this week." }
+        if spent < -0.005 { return "More came back in refunds than went out this week." }
+        if spent <= 0.005 { return "As much came back in refunds as went out this week." }
+        if notNecessaryCount == 0 || notNecessary <= 0.005 { return "You spent \(spent.money) this week." }
+        // A refund of something necessary can leave less than the nice-to-haves came to.
+        if notNecessary > spent + 0.005 { return "You spent \(spent.money) this week after refunds, with \(notNecessary.money) going to things that were nice to have." }
         return "You spent \(spent.money) this week, \(notNecessary.money) of it on things that were nice to have."
     }
     var note: String {

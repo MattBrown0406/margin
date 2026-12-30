@@ -281,6 +281,16 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
 @Suite struct WeeklyCheckInTests {
     private func buy(_ amount: Double, _ category: String, _ day: Date, necessary: Bool = true, scope: String = "personal") -> WeekSummary.Purchase { .init(entry: spend(amount, category, day, scope: scope), necessary: necessary) }
 
+    @Test func theHeadlineAddsUp() {
+        let week = WeeklyCheckIn.week(containing: d(2026, 12, 9), calendar: utc), day = d(2026, 12, 8)
+        func headline(_ all: [WeekSummary.Purchase]) -> String { WeeklyCheckIn.summary(purchases: all, byCategory: all.map(\.entry), pauses: [], week: week, now: d(2026, 12, 20), calendar: utc).headline }
+        #expect(headline([buy(60, "Food", day), buy(-60, "Food", day)]) == "As much came back in refunds as went out this week.")
+        #expect(headline([buy(60, "Food", day), buy(-80, "Food", day)]) == "More came back in refunds than went out this week.")
+        // $50 of treats, and $30 back for last week's groceries: $50 can't be part of $20.
+        #expect(headline([buy(50, "Fun", day, necessary: false), buy(-30, "Food", day)]) == "You spent \(20.0.money) this week after refunds, with \(50.0.money) going to things that were nice to have.")
+        #expect(headline([buy(50, "Food", day), buy(20, "Fun", day, necessary: false), buy(-20, "Fun", day, necessary: false)]) == "You spent \(50.0.money) this week.")
+    }
+
     @Test func addsUpOneWeekOfPersonalSpending() {
         let week = WeeklyCheckIn.week(containing: d(2026, 12, 9), calendar: utc)      // Sun Dec 6 – Sat Dec 12
         #expect(week.start == d(2026, 12, 6, 0)); #expect(week.end == d(2026, 12, 13, 0))

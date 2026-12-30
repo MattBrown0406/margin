@@ -416,7 +416,8 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         let no = facts.afford(900, now, now: now); #expect(!(no.headline + no.details.joined()).contains("arrived") && !no.details.joined().contains("waiting for pay"))
         let part = Facts([net(5000, d(2026, 12, 2)), bill], now: now)
         #expect(part.safe.awaitingPay == 1000 && part.safe.beyondPlan == 1200 && part.safe.reason("December’s plan") == "\(1000.money) of December’s plan is still waiting for pay and \(1200.money) has gone past it")
-        #expect(part.afford(900, now, now: now).headline == "Not yet. The pay for it hasn’t arrived.")
+        // With that $1,000 in, $800 would be here, as above.
+        #expect(part.afford(700, now, now: now).headline == "Not yet. The pay for it hasn’t arrived." && part.afford(900, now, now: now).headline == "Not this month. That money has gone elsewhere.")
         // Extra moved to savings isn't pay that's still to come either.
         let saver = Facts([pay], assigned: [NetAssigned(month: "2026-12", target: "Peace", kind: "extra", amount: 2000)], now: now).safe
         #expect(saver.awaitingPay == 0 && saver.beyondPlan == 2000)

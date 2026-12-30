@@ -65,7 +65,7 @@ enum NetAllocator {
             guard slice > 0.005 else { continue }
             left = ((left - slice) * 100).rounded() / 100
             var shown = target; shown.dueDay = target.dueDay.map { min($0, monthDays) }
-            lines.append(AllocationLine(name: target.name, kind: target.kind, amount: slice, reason: reason(for: shown, today: today, nextIncome: nextIncomeDay.flatMap { _ in nextIncome })))
+            lines.append(AllocationLine(name: target.name, kind: target.kind, amount: slice, reason: reason(for: shown, today: today, nextIncome: nextIncomeDay.flatMap { due(target) < $0 ? nextIncome : nil })))
         }
         if left > 0.005, let surplus = surplusTarget, !surplus.isEmpty {
             lines.append(AllocationLine(name: surplus, kind: .extra, amount: left, reason: "Everything in the plan is covered; the rest goes to \(surplus)."))
