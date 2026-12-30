@@ -108,7 +108,7 @@ enum NetCarry {
     struct Carry: Equatable {
         /// Still here and not assigned.
         var money = 0.0
-        /// What last month's plan left unspent, as far as recorded spending shows. It isn't in `money`, since not every purchase
+        /// What last month's flexible lines left unspent, as far as recorded spending shows. It isn't in `money`, since not every purchase
         /// may be recorded and it's offered for a fund, but it can pay for this month's first days (`FlexibleFunding`).
         var unspent = 0.0
         /// This month's bills already paid in the last days of the month before, by category: the money is gone, but this
@@ -172,7 +172,9 @@ enum NetCarry {
 
             // Never more than what's unassigned, however the month went.
             let left = min(surplus + lateLeft, max(0, before + late - allGiven))
-            let unspent = max(0, before + late - used - left)
+            // Only what the flexible lines left: a bill or a fund with nothing recorded was most likely still paid.
+            let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - max(0, spent[NetAllocator.flexibleName] ?? 0, promised[NetAllocator.flexibleName] ?? 0)
+            let unspent = max(0, min(before + late - used - left, everyday))
             carry = Carry(money: (left * 100).rounded() / 100, unspent: (unspent * 100).rounded() / 100, paidAhead: spokenFor.paidAhead)
             month = next
         }

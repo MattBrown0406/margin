@@ -85,8 +85,8 @@ enum Affordability {
                                                           here > halfCent ? "Received money covers \(here.money) of flexible spending so far." : "Received money goes to the rest of the plan first."] + ifBooked.note,
                                                 newDailyAllowance: nil, fitsInMonth: nil, suggestedMonthlySetAside: nil, fitsIfBookedPays: ifBooked.month)
                 }
-                let left = max(0, safe.flexibleLeft - amount), daily = left / Double(max(1, safe.daysLeft))
-                let comfortable = amount <= safe.flexibleLeft * 0.5 && missing == 0 && tracksPay
+                let left = max(0, here - amount), daily = left / Double(max(1, safe.daysLeft))
+                let comfortable = amount <= here * 0.5 && missing == 0 && tracksPay
                 let notes = !tracksPay ? ["No Net transfers are recorded, so this goes by your plan alone."]
                     : missing > 0 ? ["\(missing.money) of \(name(now))’s plan is still waiting for pay. This stays within what has arrived."] : []
                 return AffordabilityVerdict(level: comfortable ? .comfortable : .tight,
@@ -94,7 +94,7 @@ enum Affordability {
                                             details: ["Leaves \(left.money) flexible for the next \(safe.daysLeft) days, about \(daily.money) a day."] + notes,
                                             newDailyAllowance: daily, fitsInMonth: nil, suggestedMonthlySetAside: nil)
             }
-            let shortfall = amount - safe.flexibleLeft
+            let shortfall = amount - here
             // Received beyond this month's plan, as far as the later months it already covers don't need it.
             let beyondPlan = target.map { headroom(at: $0, in: forecast) } ?? 0
             if beyondPlan >= shortfall - halfCent {

@@ -9,8 +9,9 @@ struct MoneyFacts {
     let planned: Double
     /// The part of a typical month's tax line that has come from Gross over the last year. A note only: no plan counts on it.
     let usualTaxFromGross: Double
-    /// This month's plan less the tax already set aside from Gross that has been received.
+    /// This month's plan less the tax already set aside from received Gross and the bills already paid last month.
     let plannedFromNetThisMonth: Double
+    let taxFromGrossThisMonth: Double
     /// Received money against the plan, with booked work beside it.
     let forecast: [ForecastMonth]
     /// Net from earlier months that's still here, and this month's bills already paid last month.
@@ -43,11 +44,12 @@ struct MoneyFacts {
         // 12. Counted from the earliest entry of any kind, so a lone recent job isn't treated as every month's income.
         let monthsOnRecord = entries.filter { $0.date >= yearAgo }.map(\.date).min().map { min(12, max(1, calendar.monthsBetween($0, now) + 1)) } ?? 12
         usualTaxFromGross = min(taxLine, rate * yearGrosses.total / Double(monthsOnRecord))
-        plannedFromNetThisMonth = max(0, planned - min(taxLine, byMonth[calendar.monthKey(for: now)] ?? 0))
+        taxFromGrossThisMonth = min(taxLine, byMonth[calendar.monthKey(for: now)] ?? 0)
         let expected = BookedJob.expectedIncome(bookedJobs, entries: entries)
         carry = NetAssignment.carry(transactions: transactions, categories: categories, allocations: allocations, settings: settings, now: now)
         let spokenFor = Affordability.spokenFor(entries: entries, lines: lines, assigned: NetAssignment.assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) },
-                                                taxLineName: taxLineName, taxFromGross: min(taxLine, byMonth[calendar.monthKey(for: now)] ?? 0), paidAhead: carry.paidAhead, now: now)
+                                                taxLineName: taxLineName, taxFromGross: taxFromGrossThisMonth, paidAhead: carry.paidAhead, now: now)
+        plannedFromNetThisMonth = max(0, planned - taxFromGrossThisMonth - carry.paidAheadTotal)
         forecast = CashFlowForecast.months(entries: entries, booked: expected, plannedMonthly: planned, now: now, count: months,
                                            carriedIn: carry.money, paycheck: NetAssignment.paycheck(settings), paidAhead: carry.paidAheadTotal, taxLine: taxLine, setAsideByMonth: byMonth, setAsideRate: rate, spokenFor: spokenFor)
         coverage = PlanCoverage.compute(months: forecast, lines: lines, taxLineName: taxLineName, paidAhead: carry.paidAhead, now: now)
@@ -72,10 +74,11 @@ struct MoneyField: View {
 
 /// The planning tools, reachable from Today.
 struct MoneyToolsCard: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Money tools").font(.headline)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: textSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
                 tool("Steady paycheck", "calendar.badge.clock") { SteadyPaycheckView() }
                 tool("Taxes", "percent") { TaxPlannerView() }
                 tool("Debt payoff", "creditcard.fill") { DebtPayoffView() }
@@ -87,7 +90,7 @@ struct MoneyToolsCard: View {
     }
     private func tool<Destination: View>(_ title: String, _ icon: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavigationLink { destination() } label: {
-            HStack(spacing: 8) { Image(systemName: icon).frame(width: 22); Text(title).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8); Spacer(minLength: 0) }
+            HStack(spacing: 8) { Image(systemName: icon).frame(width: 22); Text(title).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading); Spacer(minLength: 0) }
                 .padding(12).frame(maxWidth: .infinity).background(Color.marginLime.opacity(0.35), in: RoundedRectangle(cornerRadius: 13))
         }.buttonStyle(.plain)
     }
@@ -255,6 +258,8 @@ struct AssignNetView: View {
         // The plan line's own spelling, so a "Tax Reserve" line still matches a "Tax reserve" setting.
         let taxLine = categories.first { $0.name.caseInsensitiveCompare(taxLineSetting) == .orderedSame }?.name ?? taxLineSetting
         assigned[taxLine, default: 0] += NetAssignment.taxSetAside(transactions: transactions, allocations: allocations)[key] ?? 0
+        // Bills for this month already paid last month don't need any of this month's Net.
+        for (name, amount) in NetAssignment.carry(transactions: transactions, categories: categories, allocations: allocations, settings: settings).paidAhead { assigned[name, default: 0] += amount }
         let entries = transactions.ledgerEntries
         var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)

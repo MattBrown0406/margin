@@ -64,12 +64,12 @@ import Testing
     }
 
     @Test func leftoverRollsOverOnceAndNeverFundsTwoThings() throws {
-        // October: $6,000 in, $4,500 spent. $1,500 of the plan is unspent and can pay for November's first days, or go to a fund.
+        // October: $6,000 in, $4,500 spent. $500 of the flexible money is unspent and can pay for November's first days, or go to a fund.
         income(6000, "net", date(10, 5)); spend(3000, "Mortgage", date(10, 3)); spend(1500, "Food", date(10, 20))
         let first = date(11, 1)
-        #expect(try facts(first).carry.money == 0 && facts(first).carry.unspent == 1500)
-        #expect(try facts(first).funding == FlexibleFunding(limit: 0, awaitingPay: 4500))
-        income(4500, "net", first)
+        #expect(try facts(first).carry.money == 0 && facts(first).carry.unspent == 500)
+        #expect(try facts(first).funding == FlexibleFunding(limit: 0, awaitingPay: 5500))
+        income(5500, "net", first)
         #expect(try facts(first).funding == FlexibleFunding(limit: 2000, awaitingPay: 0))
         context.insert(NetAllocation(batchID: UUID(), date: first, monthStart: date(10, 1), target: "Car fund", kind: AllocationKinds.rollover, amount: 500))
         #expect(try facts(first).funding == FlexibleFunding(limit: 1500, awaitingPay: 500))
@@ -82,6 +82,13 @@ import Testing
         #expect(spoken.safeToday == 0 && spoken.awaitingPay == 5900 && spoken.isHeldBack)
         let shown = WidgetSnapshot.load(from: UserDefaults(suiteName: WidgetSnapshot.appGroup))?.safeToSpend(at: .now)
         #expect(shown == nil || shown == spoken)      // no App Group in an unsigned test run
+    }
+
+    @Test func aBillPaidLastMonthIsLeftOutOfThePlanEverywhere() throws {
+        income(6000, "net", date(10, 5)); spend(3000, "Mortgage", date(10, 3)); spend(3000, "Mortgage", date(10, 30))
+        let facts = try facts(date(11, 1))
+        #expect(facts.carry.paidAhead == ["Mortgage": 3000])
+        #expect(facts.plannedFromNetThisMonth == 3000 && facts.forecast[0].planned == 3000)
     }
 
     @Test func withNoPayRecordedThePlanStandsAlone() throws {

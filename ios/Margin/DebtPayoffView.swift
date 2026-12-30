@@ -61,7 +61,7 @@ private struct DebtPayoffList: View {
     }
     /// The plan's debt line, followed if the person renames it.
     private var planLine: BudgetCategory? {
-        let name = lineChanges.history().current(BudgetEditor.debtLineName, renamesOnly: true)
+        let name = lineChanges.history().lineNow(for: BudgetEditor.debtLineName, live: Set(categories.map(\.name)), renamesOnly: true)
         return categories.first { $0.name == name }
     }
 

@@ -162,7 +162,7 @@ struct BookedCard: View {
         let booked = CashFlowForecast.booked(months)
         if booked > 0.005 {
             // Only a month that's covered with everything before it covered too.
-            let through = months.prefix { $0.cumulativeIfPaid >= -0.005 }.last
+            let through = months.allSatisfy({ $0.planned <= 0 }) ? nil : months.prefix { $0.cumulativeIfPaid >= -0.005 }.last
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) { Text("Booked, not received yet").font(.subheadline); Spacer(); Text(booked.money).font(.subheadline.bold()) }
                 Text(through.map { "If it all pays on time, your plan would be covered through \($0.monthStart.formatted(.dateTime.month(.wide)))." } ?? "It isn’t counted above.").font(.caption).foregroundStyle(.secondary)

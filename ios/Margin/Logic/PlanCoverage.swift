@@ -14,7 +14,7 @@ struct PlanCoverage: Equatable {
     /// - Parameter lines: the plan, for when in a month its money is needed: a line with a due day on that day, flexible lines
     ///   evenly, and anything else by the last day.
     static func compute(months: [ForecastMonth], lines: [PlanLine], taxLineName: String, paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> PlanCoverage {
-        guard let last = months.last else { return PlanCoverage() }
+        guard let last = months.last, lines.contains(where: { $0.monthlyLimit > 0 }) else { return PlanCoverage() }
         func lastDay(of month: Date) -> Date { calendar.date(byAdding: DateComponents(month: 1, day: -1), to: month) ?? month }
         guard let short = CashFlowForecast.firstUncovered(months) else { return PlanCoverage(through: lastDay(of: last.monthStart)) }
         let isFirst = short.monthStart == months.first?.monthStart

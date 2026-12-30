@@ -80,7 +80,7 @@ struct TransactionEditView: View {
                 }
             }
         }
-    }.numberPadDone().navigationTitle("Edit entry")
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry")
      .onAppear(perform: load)
      .onChange(of: scope) {
         guard loaded else { return }

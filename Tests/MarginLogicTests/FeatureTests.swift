@@ -118,6 +118,14 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         // The newest of two changes to one name wins, in either order.
         #expect(LineHistory([change("A", "New", 9), change("a", "Old", 3)]).current("A") == "New")
         #expect(LineHistory([change("a", "Old", 3), change("A", "New", 9)]).current("A") == "New")
+        // Two devices renamed Fuel differently; iCloud kept the older rename's name. Both devices' entries find it.
+        let conflict = LineHistory([change("Fuel", "Gas", 11), change("Fuel", "Petrol", 10)])
+        for name in ["Fuel", "Gas", "gas"] { #expect(conflict.correction(for: name, live: ["Petrol", "Rent"]) == "Petrol") }
+        for name in ["Fuel", "Petrol"] { #expect(conflict.correction(for: name, live: ["Gas", "Rent"]) == "Gas") }
+        #expect(conflict.correction(for: "Gas", live: ["Fuel", "Rent"]) == nil)            // the renamed line hasn't synced yet: wait
+        #expect(LineHistory([change("Fuel", "Gas", 11), change("Fuel", "Petrol", 10), change("Petrol", "Car", 12)]).correction(for: "Gas", live: ["Car"]) == "Car")
+        #expect(LineHistory([change("Fuel", "Gas", 1), change("Gas", nil, removed: true, 2)]).correction(for: "Gas", live: ["Rent"]) == nil)     // deleted, name kept
+        #expect(conflict.correction(for: "Gym", live: ["Petrol"]) == nil)
         #expect(LineHistory([LineChangeInfo(kind: .goal, from: "Trip", to: "Rome", at: d(2026, 1, 1))]).isEmpty)
     }
     @Test func lateEntriesFindTheirLine() {

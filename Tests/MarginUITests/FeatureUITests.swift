@@ -8,7 +8,9 @@ final class FeatureUITests: XCTestCase {
 
     private func launch(_ extra: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments = ["-marginUITest"] + extra
+        // TEST_RUNNER_LARGE_TEXT=1 runs any of these at a large accessibility text size.
+        let large = ProcessInfo.processInfo.environment["LARGE_TEXT"] == "1"
+        app.launchArguments = ["-marginUITest"] + extra + (large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] : [])
         addUIInterruptionMonitor(withDescription: "Notifications") { alert in
             for label in ["Allow", "Don’t Allow"] where alert.buttons[label].exists { alert.buttons[label].tap(); return true }
             return false
@@ -29,15 +31,22 @@ final class FeatureUITests: XCTestCase {
         XCTAssertTrue(element.waitForExistence(timeout: 3) && element.isHittable, "can’t reach \(element)", file: file, line: line)
         return element
     }
+    /// At large text sizes a field sits under its label, and both count as the field here: tap its lower right.
+    private func focus(_ field: XCUIElement) { reach(field); field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.78)).tap() }
+    private func enter(_ text: String, in field: XCUIElement) { focus(field); field.typeText(text) }
     private func replace(_ field: XCUIElement, with text: String) {
-        reach(field)
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        focus(field)
         if let old = field.value as? String, !old.isEmpty, old != field.placeholderValue { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 1)) }
         field.typeText(text)
     }
     private func text(containing part: String) -> XCUIElement { app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", part)).firstMatch }
     private func button(containing part: String) -> XCUIElement { app.buttons.containing(NSPredicate(format: "label CONTAINS %@", part)).firstMatch }
-    private func see(_ part: String, file: StaticString = #filePath, line: UInt = #line) { XCTAssertTrue(text(containing: part).waitForExistence(timeout: 5) || button(containing: part).exists, "“\(part)” isn’t on screen", file: file, line: line) }
+    /// On screen, or a little further down (large text pushes things there).
+    private func see(_ part: String, file: StaticString = #filePath, line: UInt = #line) {
+        var found = text(containing: part).waitForExistence(timeout: 5) || button(containing: part).exists
+        for _ in 0..<4 where !found { app.swipeUp(velocity: .slow); found = text(containing: part).exists || button(containing: part).exists }
+        XCTAssertTrue(found, "“\(part)” isn’t on screen", file: file, line: line)
+    }
     private func pick(_ picker: XCUIElement, _ choice: String) {
         reach(picker).tap()
         let option = app.buttons[choice].firstMatch
@@ -54,13 +63,16 @@ final class FeatureUITests: XCTestCase {
     func testAddASplitPurchaseThenEditAndDeleteIt() {
         launch()
         openAdd()
-        app.textFields["Merchant or description"].tap(); app.textFields["Merchant or description"].typeText("Costco")
-        app.textFields["Amount"].tap(); app.textFields["Amount"].typeText("100"); hideKeyboard()
+        enter("Costco", in: app.textFields["Merchant or description"])
+        enter("100", in: app.textFields["Amount"]); hideKeyboard()
         reach(app.buttons["splitPurchase"]).tap()
         let part = app.textFields["splitAmount"].firstMatch
-        reach(part).tap(); part.typeText("100")
+        enter("100", in: part)
         see("Leave some for")
-        XCTAssertFalse(app.buttons["Save entry"].isEnabled); shot("split-too-much")
+        XCTAssertFalse(app.buttons["Save entry"].exists && app.buttons["Save entry"].isEnabled); shot("split-too-much")
+        // The field being typed in stays in view above the keyboard.
+        _ = part.waitForExistence(timeout: 1)
+        XCTAssertLessThanOrEqual(part.frame.maxY, app.keyboards.firstMatch.frame.minY)
         hideKeyboard()
         replace(part, with: "39.99")
         see("$60.01")
@@ -87,7 +99,7 @@ final class FeatureUITests: XCTestCase {
         app.buttons["addLine"].tap()
         let name = app.textFields["lineName"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap(); name.typeText("groceries")
+        enter("groceries", in: name)
         see("You already have"); XCTAssertFalse(app.buttons["Save"].isEnabled)
         replace(name, with: "Kids camp"); replace(app.textFields["lineAmount"], with: "125")
         shot("line-add"); app.buttons["Save"].tap()
@@ -99,7 +111,7 @@ final class FeatureUITests: XCTestCase {
         replace(name, with: "Food at home"); app.buttons["Save"].tap()
         XCTAssertTrue(app.buttons["line-Food at home"].waitForExistence(timeout: 5))
         tab("Activity"); see("Food at home")
-        openAdd(); app.textFields["Merchant or description"].tap(); app.textFields["Merchant or description"].typeText("Safeway")
+        openAdd(); enter("Safeway", in: app.textFields["Merchant or description"])
         XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS 'Food at home'")).firstMatch.waitForExistence(timeout: 5), "the remembered merchant follows the rename")
         app.buttons["Cancel"].tap()
 
@@ -123,9 +135,9 @@ final class FeatureUITests: XCTestCase {
         reach(app.buttons["goals"]).tap()
         reach(app.buttons["addGoal"]).tap()
         let name = app.textFields["goalName"]; XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.tap(); name.typeText("Italy"); replace(app.textFields["goalTarget"], with: "4000"); shot("goal-add"); app.buttons["Save"].tap()
+        enter("Italy", in: name); replace(app.textFields["goalTarget"], with: "4000"); shot("goal-add"); app.buttons["Save"].tap()
         reach(app.buttons["Update or edit Italy"]).tap()
-        let add = app.textFields["goalAdd"]; XCTAssertTrue(add.waitForExistence(timeout: 5)); add.tap(); add.typeText("250"); app.buttons["Save"].tap()
+        let add = app.textFields["goalAdd"]; XCTAssertTrue(add.waitForExistence(timeout: 5)); enter("250", in: add); app.buttons["Save"].tap()
         see("$250 saved of $4,000"); shot("goals")
         reach(app.buttons["Update or edit Italy"]).tap(); reach(app.buttons["deleteGoal"]).tap()
         confirm("Delete goal")
@@ -137,7 +149,7 @@ final class FeatureUITests: XCTestCase {
         reach(app.buttons["pauseCard"]).tap()
         app.buttons["parkSomething"].tap()
         let title = app.textFields["pauseTitle"]; XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap(); title.typeText("Espresso machine"); app.textFields["pauseAmount"].tap(); app.textFields["pauseAmount"].typeText("240"); shot("pause-add")
+        enter("Espresso machine", in: title); enter("240", in: app.textFields["pauseAmount"]); shot("pause-add")
         app.buttons["Park it"].tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         if springboard.buttons["Allow"].waitForExistence(timeout: 5) { springboard.buttons["Allow"].tap() }
@@ -167,9 +179,9 @@ final class FeatureUITests: XCTestCase {
         tab("Reports"); reach(app.buttons["mileage"]).tap()
         XCTAssertTrue(app.buttons["logDrive"].waitForExistence(timeout: 5)); app.buttons["logDrive"].tap()
         let miles = app.textFields["tripMiles"]; XCTAssertTrue(miles.waitForExistence(timeout: 5))
-        miles.tap(); miles.typeText("50"); app.switches["roundTrip"].firstMatch.switches.firstMatch.tap()
+        enter("50", in: miles); app.switches["roundTrip"].firstMatch.switches.firstMatch.tap()
         see("100 miles at")
-        let purpose = app.textFields["tripPurpose"]; reach(purpose).tap(); purpose.typeText("Client visit")
+        let purpose = app.textFields["tripPurpose"]; enter("Client visit", in: purpose)
         shot("trip-add"); app.buttons["Save"].tap()
         see("Client visit"); see("100 business miles"); shot("mileage")
         button(containing: "Client visit").tap(); XCTAssertTrue(miles.waitForExistence(timeout: 5)); XCTAssertEqual(miles.value as? String, "50.00")
@@ -201,8 +213,8 @@ final class FeatureUITests: XCTestCase {
         XCTAssertFalse(coverage.label.contains("4,800")); XCTAssertTrue(booked.label.contains("Booked, not received yet")); XCTAssertTrue(booked.label.contains("$4,800"))
         shot("forecast-received-only"); app.swipeUp(); shot("forecast-months")
         tab("Today"); app.buttons.containing(NSPredicate(format: "label CONTAINS 'Can I afford it?'")).firstMatch.tap()
-        let amount = app.textFields["Amount"]; XCTAssertTrue(amount.waitForExistence(timeout: 5)); amount.tap(); amount.typeText("150")
-        see("Not yet. The pay for it hasn’t arrived."); see("Booked, not received yet"); hideKeyboard(); shot("afford-not-yet")
+        let amount = app.textFields["Amount"]; XCTAssertTrue(amount.waitForExistence(timeout: 5)); enter("150", in: amount)
+        see("Not yet. The pay for it hasn’t arrived."); see("Booked, not received yet"); app.swipeUp(velocity: .slow); shot("afford-not-yet")
     }
 
     func testWeeklyCheckInChangesAnAnswer() {
@@ -213,10 +225,9 @@ final class FeatureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Safeway: nice to have"].waitForExistence(timeout: 5))
     }
 
-    /// Every main screen, for looking at (light, dark and large text are chosen by the launch arguments and simulator).
+    /// Every main screen, for looking at.
     func testScreens() {
-        let environment = ProcessInfo.processInfo.environment
-        launch(["-readyPause"] + (environment["LARGE_TEXT"] == "1" ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] : []))
+        launch(["-readyPause"])
         shot("today"); app.swipeUp(); shot("today-2"); app.swipeUp(); shot("today-3"); app.swipeUp(); shot("today-4")
         for _ in 0..<4 { app.swipeDown() }
         app.buttons["Settings"].tap(); XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5)); app.swipeUp(); shot("settings"); app.swipeUp(); shot("settings-2")

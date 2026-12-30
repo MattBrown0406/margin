@@ -14,10 +14,13 @@ struct LineChangeInfo: Equatable {
 
 struct LineHistory: Equatable {
     private var byName: [String: LineChangeInfo] = [:]
+    /// Every change, including the ones another device's newer change to the same name set aside.
+    private var all: [LineChangeInfo] = []
 
     /// The newest change to a name wins if two devices each recorded one.
     init(_ changes: [LineChangeInfo], kind: LineChangeInfo.Kind = .line) {
         for change in changes where change.kind == kind {
+            all.append(change)
             let key = change.from.lowercased()
             if let known = byName[key], (known.at, known.to ?? "") >= (change.at, change.to ?? "") { continue }
             byName[key] = change
@@ -40,9 +43,25 @@ struct LineHistory: Equatable {
 
     /// The live line an entry with this category belongs to, when its own name is no longer a line. Nil when there's
     /// nothing to correct.
-    func correction(for category: String, live: Set<String>) -> String? {
-        guard !live.contains(category), change(of: category) != nil, let now = current(category), now != category else { return nil }
-        return live.contains(now) ? now : live.first { $0.caseInsensitiveCompare(now) == .orderedSame }
+    func correction(for category: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
+        guard !live.contains(category), let now = lineNow(for: category, live: live, renamesOnly: renamesOnly), now != category else { return nil }
+        return now
+    }
+
+    /// The live line a name leads to. Two devices can rename one line differently before they sync: iCloud keeps one of the
+    /// names, not always the newer one, so when the newest change leads to no line, the other device's name is tried.
+    func lineNow(for name: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
+        func find(_ name: String) -> String? { live.contains(name) ? name : live.first { $0.caseInsensitiveCompare(name) == .orderedSame } }
+        func same(_ a: String?, _ b: String) -> Bool { a?.caseInsensitiveCompare(b) == .orderedSame }
+        if let change = change(of: name) {
+            guard let now = current(name, renamesOnly: renamesOnly) else { return nil }     // deleted: entries keep its name
+            if let line = find(now) { return line }
+            if change.removed { return nil }
+        } else if let line = find(name) { return line }
+        // The names this one was changed from, and what else each of those was changed to.
+        let origins = [name] + all.filter { !$0.removed && same($0.to, name) }.map(\.from)
+        let others = all.filter { change in !change.removed && origins.contains { same(change.from, $0) } && !same(change.to, name) }
+        return others.sorted { ($0.at, $0.to ?? "") > ($1.at, $1.to ?? "") }.lazy.compactMap { $0.to.flatMap { self.current($0, renamesOnly: renamesOnly) }.flatMap(find) }.first
     }
 }
 
@@ -143,7 +162,7 @@ enum BudgetDuplicates {
             guard !copy.addedByHand, starters.contains(own), let change = history.change(of: own) else { groups[own, default: []].append(copy); continue }
             if change.removed { gone.insert(copy.id); continue }
             // Only when the renamed line is really here: until then this may be that very line, its new name still on the way.
-            guard let now = history.current(own)?.lowercased(), now != own, live.contains(now) else { groups[own, default: []].append(copy); continue }
+            guard let now = history.lineNow(for: own, live: live.subtracting([own])), now != own else { groups[own, default: []].append(copy); continue }
             groups[now, default: []].append(copy)
         }
         for (name, group) in groups where group.count > 1 {

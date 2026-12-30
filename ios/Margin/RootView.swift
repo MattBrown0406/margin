@@ -52,7 +52,7 @@ struct RootView: View {
             }
             .sheet(isPresented: $showAdd) { AddEntryView(transactions: transactions) }
             .task { seedAndMigrateIfNeeded(); await bank.autoSync() }
-            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count]) {
+            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, Set(categories.map(\.name)).hashValue]) {
                 removeSyncDuplicates()
             }
     }
@@ -229,10 +229,10 @@ struct TodayView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text("SAFE TO SPEND TODAY").font(.caption.bold()).foregroundStyle(.white.opacity(0.65)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white) }
                     Text(safe.safeToday.money).font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                    Text(safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
+                    Text(safe.isHeldBack ? "what your pay covers so far" : safe.spentToday > 0 ? "\(safe.spentToday.money) of today’s \(safe.dailyAllowance.money) already spent" : "from your personal plan — not business revenue").foregroundStyle(.white.opacity(0.75))
                     Divider().overlay(.white.opacity(0.2))
                     HStack { Label("\(safe.daysLeft) days left", systemImage: "calendar"); Spacer(); Text("\(safe.flexibleHere.money) flexible") }.font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible. This is what your pay covers so far; \(safe.awaitingPay.money) of this month’s plan is still waiting for pay.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
+                    if safe.isHeldBack { Text("Your plan has \(safe.flexibleLeft.money) flexible, but \(safe.awaitingPay.money) of this month’s plan is still waiting for pay, and bills come first.").font(.caption).foregroundStyle(.white.opacity(0.75)).accessibilityIdentifier("awaitingPay") }
                 }.padding(22).background(Color.marginInk, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 }.buttonStyle(.plain).accessibilityIdentifier("safeToSpendDetails").accessibilityHint("Shows changes since yesterday")
                 Button { showAfford = true } label: {
@@ -326,14 +326,15 @@ struct PlanView: View {
                 }.marginCard()
             }
             // Computed once: MoneyFacts walks every transaction.
-            let facts = facts, carriedIn = facts.forecast.first?.carriedIn ?? 0, netIn = netIncome + carriedIn, plannedFromNet = facts.plannedFromNetThisMonth
+            let facts = facts, carriedIn = facts.carry.money, netIn = facts.forecast.first?.inHand ?? 0, plannedFromNet = facts.plannedFromNetThisMonth
             HStack(spacing: 10) {
                 PlanSummary(label: "NET INCOME", value: netIn, dark: true)
                 PlanSummary(label: "PLANNED", value: plannedFromNet, dark: false)
                 PlanSummary(label: "LEFT", value: netIn - plannedFromNet, dark: false)
             }
-            let notes = [carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
-                         planned - plannedFromNet > 0.005 ? "Planned is after \((planned - plannedFromNet).money) of tax set aside from job payments." : nil].compactMap { $0 }
+            let notes = [netIn > netIncome + carriedIn + 0.005 ? "Net is this month’s paycheck from your income buffer." : carriedIn > 0.005 ? "Net includes \(carriedIn.money) still here from earlier months." : nil,
+                         facts.taxFromGrossThisMonth > 0.005 ? "Planned is after \(facts.taxFromGrossThisMonth.money) of tax set aside from job payments." : nil,
+                         facts.carry.paidAheadTotal > 0.005 ? "Planned leaves out \(facts.carry.paidAheadTotal.money) of this month’s bills you paid last month." : nil].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: " ")).font(.caption).foregroundStyle(.secondary) }
             if !categories.isEmpty {
                 NavigationLink { BudgetEditorView() } label: { Label("Edit budget", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity) }.buttonStyle(.bordered).tint(.marginInk).accessibilityIdentifier("editBudget")
@@ -502,7 +503,7 @@ struct RecordNetTransferView: View {
 
 struct PlanSummary: View {
     let label: String; let value: Double; let dark: Bool
-    var body: some View { VStack(alignment: .leading, spacing: 5) { Text(label).font(.caption2.bold()).opacity(0.65); Text(value.money).font(.headline.bold()) }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(dark ? Color.marginInk : Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(dark ? Color.white : Color.marginInk) }
+    var body: some View { VStack(alignment: .leading, spacing: 5) { Text(label).font(.caption2.bold()).opacity(0.65).lineLimit(1).minimumScaleFactor(0.6); Text(value.money).font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.5) }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(dark ? Color.marginInk : Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 16)).foregroundStyle(dark ? Color.white : Color.marginInk) }
 }
 
 struct BudgetLineRow: View {
@@ -676,7 +677,7 @@ struct TransactionRow: View {
     var body: some View { HStack(spacing: 13) {
         Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle())
         VStack(alignment: .leading) { Text(tx.title).font(.subheadline.bold()); Text(detail).font(.caption).foregroundStyle(.secondary) }
-        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).foregroundStyle(tx.isIncome ? .green : .primary)
+        Spacer(); Text(amountPrefix + abs(tx.amount).moneyExact).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1).foregroundStyle(tx.isIncome ? .green : .primary)
     }.padding(.vertical, 5) }
 }
 
@@ -735,7 +736,7 @@ struct AddEntryView: View {
             Section("Net transfer — optional") { Text("Leave this blank if the money has not moved into your personal account yet.").font(.caption).foregroundStyle(.secondary); TextField("Amount transferred personal", text: $net).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $netDate, displayedComponents: .date) }
         }
         Section { Button("Save entry") { saveEntry() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
-    }.numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         .onAppear {
             if let prefill, title.isEmpty, amount.isEmpty {
                 title = prefill.title; amount = String(format: "%.2f", prefill.amount)

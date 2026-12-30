@@ -52,7 +52,8 @@ struct SafeToSpend: Equatable {
     static func make(limit: Double, spentBeforeToday: Double, spentToday: Double, funding: FlexibleFunding? = nil, now: Date, calendar: Calendar = .current) -> SafeToSpend {
         let daysInMonth = calendar.range(of: .day, in: .month, for: now)?.count ?? 30
         let daysLeft = max(1, daysInMonth - calendar.component(.day, from: now) + 1)
-        let allowance = max(0, (limit - spentBeforeToday) / Double(daysLeft))
+        // Like everything else here, never more than received money pays for.
+        let allowance = max(0, min((limit - spentBeforeToday) / Double(daysLeft), funding.map { $0.limit - spentBeforeToday } ?? .infinity))
         let flexibleLeft = max(0, limit - spentBeforeToday - spentToday)
         let funded = funding.map { max(0, $0.limit - spentBeforeToday - spentToday) } ?? .infinity
         // Never more than what's actually left (a refund today can push allowance − spentToday above it), or here.

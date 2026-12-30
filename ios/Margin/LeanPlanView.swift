@@ -48,11 +48,11 @@ struct LeanPlanView: View {
                     if booked > 0.005 {
                         Text("Booked, not received yet: \(booked.money) by the end of \(monthName(short.monthStart)). \(short.cumulativeIfPaid >= -0.005 ? "If it pays on time, nothing needs to wait." : "It isn’t counted here.")").font(.subheadline).foregroundStyle(.secondary)
                     }
-                } else if facts.tracksPay {
+                } else if facts.tracksPay, facts.planned > 0 {
                     Label("What you’ve received covers your plan for the next six months.", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
                     Text("Nothing needs trimming. You can still mark what could wait, so it’s ready if you need it.").font(.subheadline).foregroundStyle(.secondary)
                 } else {
-                    Label("Record a Net transfer to see how far it goes.", systemImage: "calendar").font(.headline)
+                    Label(facts.planned > 0 ? "Record a Net transfer to see how far it goes." : "Add a budget to see how far your pay goes.", systemImage: "calendar").font(.headline)
                     Text("Until then you can mark what could wait, so it’s ready if you need it.").font(.subheadline).foregroundStyle(.secondary)
                 }
             }

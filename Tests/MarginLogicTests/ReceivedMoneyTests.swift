@@ -152,14 +152,32 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
         #expect(short.awaitingPay == 1100 && short.flexibleHere == 900 && short.flexibleLeft == 2000 && short.safeToday == 200)
         let little = Facts([net(4050, d(2026, 12, 2))], now: now).safe
         #expect(little.flexibleHere == 50 && little.safeToday == 50 && little.isHeldBack)
+        #expect(little.dailyAllowance == 50)      // not the $200 on paper
         // Nothing recorded to go by: the plan alone, as before.
         #expect(SafeToSpend.compute(entries: [], lines: plan, now: now, calendar: utc).safeToday == 200)
         // Assigned to everyday spending by hand, it's there whatever else is waiting.
         #expect(Facts([net(2000, d(2026, 12, 2))], assigned: [NetAssigned(month: "2026-12", target: NetAllocator.flexibleName, kind: "flexible", amount: 1500)], now: now).safe.flexibleHere == 1500)
         // What last month's plan really left can pay for the first days of this one; spent, it can't.
         let november = [net(6000, d(2026, 11, 2)), spend(3000, "Mortgage", d(2026, 11, 3))]
-        #expect(Facts(november + [spend(1000, "Food", d(2026, 11, 9))], now: d(2026, 12, 1)).carry.unspent == 2000)
+        #expect(Facts(november + [spend(1000, "Food", d(2026, 11, 9))], now: d(2026, 12, 1)).carry.unspent == 1000)      // of $2,000 flexible
+        // Only pay is recorded, no spending: the bills in the plan were most likely paid, so only flexible money might be left.
+        #expect(Facts([net(6000, d(2026, 11, 2))], now: d(2026, 12, 1)).carry.unspent == 2000)
         #expect(Facts(november + [spend(3000, "Food", d(2026, 11, 9))], now: d(2026, 12, 1)).safe.safeToday == 0)
+    }
+
+    @Test func theVerdictQuotesOnlyMoneyThatIsHere() {
+        // $900 of $2,000 flexible is here, 10 days left.
+        let now = d(2026, 12, 22), facts = Facts([net(4900, d(2026, 12, 2))], now: now)
+        let small = facts.afford(500, now, now: now), big = facts.afford(3000, now, now: now)
+        #expect(small.level == .tight && small.newDailyAllowance == 40)
+        #expect(small.details.first?.contains(400.money) == true)
+        #expect(big.level == .notYet && big.details.first?.contains(2100.money) == true)
+    }
+
+    @Test func noBudgetIsNotCalledCovered() {
+        let months = CashFlowForecast.months(entries: [net(4900, d(2026, 12, 2))], booked: [], plannedMonthly: 0, now: d(2026, 12, 22), calendar: utc)
+        let coverage = PlanCoverage.compute(months: months, lines: [], taxLineName: "", now: d(2026, 12, 22), calendar: utc)
+        #expect(coverage.through == nil && coverage.headline(now: d(2026, 12, 22), calendar: utc) == "Add a budget to see how far your pay goes.")
     }
 
     @Test func theWidgetKeepsTheLimitAsDaysPassAndReadsOldSnapshots() throws {

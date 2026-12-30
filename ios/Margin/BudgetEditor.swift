@@ -186,10 +186,7 @@ extension BudgetCategory { var kind: LineKind { isFund ? .fund : isFlexible ? .e
             if let name = item.category, let now = history.correction(for: name, live: live) { item.category = now; changed = true }
         }
         // Renames only: where a deleted line's assignments belong was settled when it was deleted.
-        func renamed(_ name: String) -> String? {
-            guard !live.contains(name), history.change(of: name) != nil, let now = history.current(name, renamesOnly: true), live.contains(now) else { return nil }
-            return now
-        }
+        func renamed(_ name: String) -> String? { history.correction(for: name, live: live, renamesOnly: true) }
         for allocation in all(NetAllocation.self, context) where namesLine(allocation) {
             if let now = renamed(allocation.target) { allocation.target = now; changed = true }
         }

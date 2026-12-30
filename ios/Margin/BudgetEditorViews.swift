@@ -178,7 +178,7 @@ struct LineEditView: View {
             if group == Self.newGroupTag { TextField("New group’s name", text: $newGroup).accessibilityIdentifier("newGroup") }
         }
         if !isTaxLine {
-            Section { Toggle("Can wait in a lean month", isOn: $canWait) } footer: { Text("If a month runs short, the lean-month plan suggests trimming this line. Nothing changes until you say so.") }
+            Section { Toggle("Can wait in a lean month", isOn: $canWait) } footer: { Text("If pay is slow, the lean-month plan suggests trimming this line. Nothing changes until you say so.") }
         }
         Section("Icon") { IconPicker(icon: $icon) }
         if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -340,8 +340,8 @@ struct GoalEditView: View {
     private var nameProblem: String? {
         if let problem = BudgetNames.problem(name, others: goals.filter { $0.id != goal?.id }.map(\.name)) { return problem.message }
         let new = BudgetNames.clean(name)
-        // A goal on its own can't take a line's name by renaming; a new goal with a fund's name joins that fund.
-        if let goal, !same(goal.name, new), categories.contains(where: { $0.id != fund?.id && same($0.name, new) }) { return "You have a budget line called “\(new)”. Choose another name." }
+        // A goal can't take a line's name, except that a new goal with a fund's name joins that fund.
+        if goal.map({ !same($0.name, new) }) ?? true, categories.contains(where: { $0.id != fund?.id && same($0.name, new) && !(goal == nil && $0.isFund) }) { return "You have a budget line called “\(new)”. Choose another name." }
         return nil
     }
     private var canSave: Bool { nameProblem == nil && amountOrZero(added) != nil && amountOrZero(saved) != nil && Double(moneyInput: target) != nil }

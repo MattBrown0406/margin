@@ -56,10 +56,11 @@ private struct BankReviewCache: Codable {
         guard let file, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Self.self, from: data), saved.owner == owner else { return nil }
         return saved
     }
-    func save() {
-        guard var file = Self.file, let data = try? JSONEncoder().encode(self) else { return }
-        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    /// False when it couldn't be written (before the phone's first unlock after a restart, for one).
+    @discardableResult func save() -> Bool {
+        guard var file = Self.file, let data = try? JSONEncoder().encode(self), (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return false }
         var values = URLResourceValues(); values.isExcludedFromBackup = true; try? file.setResourceValues(values)
+        return true
     }
     static func delete() { if let file { try? FileManager.default.removeItem(at: file) } }
 }
@@ -101,9 +102,9 @@ private struct BankReviewCache: Codable {
         }
         saveReview()
     }
-    private func saveReview() {
-        guard keepsReview, let owner = SessionTokenStore().userID() else { return }
-        BankReviewCache(owner: owner, transactions: reviewTransactions, needLogin: needLogin).save()
+    @discardableResult private func saveReview() -> Bool {
+        guard keepsReview, let owner = SessionTokenStore().userID() else { return false }
+        return BankReviewCache(owner: owner, transactions: reviewTransactions, needLogin: needLogin).save()
     }
     /// Starts over for whoever is signed in now, with what was waiting for them on this device.
     private func startSession() {
@@ -168,7 +169,8 @@ private struct BankReviewCache: Codable {
             }
             // Balances and sync times changed, and a failed bank may have been marked as needing its login.
             if !latest.isEmpty, let fresh = try? await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, isCurrent() { received(fresh) }
-            if allWorked, isCurrent() { store.set(Date.now, forKey: Self.lastSuccessKey) }
+            // Results that couldn't be kept don't count as a sync, so the next chance to look isn't skipped.
+            if allWorked, isCurrent(), saveReview() { store.set(Date.now, forKey: Self.lastSuccessKey) }
         } catch { /* offline, asleep or signed out: try again another time */ }
     }
 
@@ -280,7 +282,7 @@ struct BankAccountsView: View {
                 }
                 ForEach(model.connections) { connection in
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack { Image(systemName: "building.columns.fill"); Text(connection.institutionName).font(.headline); Spacer(); Menu { Button("Disconnect", role: .destructive) { pendingDisconnect = connection } } label: { Image(systemName: "ellipsis") } }
+                        HStack { Image(systemName: "building.columns.fill"); Text(connection.institutionName).font(.headline); Spacer(); Menu { Button("Disconnect", role: .destructive) { pendingDisconnect = connection } } label: { Image(systemName: "ellipsis").padding(6) }.accessibilityLabel("More for \(connection.institutionName)") }
                         if connection.requiresAttention {
                             HStack { Label("Bank login needs attention", systemImage: "exclamationmark.triangle.fill").font(.subheadline.bold()).foregroundStyle(.orange); Spacer(); Button("Reconnect") { Task { await model.beginLink(repairing: connection) } }.buttonStyle(.bordered).disabled(model.isWorking) }
                         }
@@ -366,7 +368,7 @@ struct BankAccountsView: View {
                 if let error = model.errorMessage { Text(error).font(.subheadline).foregroundStyle(.red).marginCard() }
                 if model.isWorking { ProgressView().frame(maxWidth: .infinity) }
             }.padding()
-        }.background(Color.marginCream.ignoresSafeArea()).task { await model.load() }
+        }.keepsSplitFieldInView().background(Color.marginCream.ignoresSafeArea()).task { await model.load() }
         #if canImport(LinkKit)
         .sheet(isPresented: Binding(get: { model.linkToken != nil }, set: { if !$0 { model.cancelLink() } })) {
             if let token = model.linkToken { PlaidLinkPresenter(linkToken: token) { publicToken, institution in Task { await model.completeLink(publicToken: publicToken, institutionName: institution) } } onExit: { message in model.cancelLink(); if let message { model.errorMessage = message } } }
@@ -399,8 +401,8 @@ struct BankAccountsView: View {
             let line: String
             switch plaidCategory { case "FOOD_AND_DRINK": line = "Groceries"; case "TRANSPORTATION": line = "Fuel"; case "RENT_AND_UTILITIES": line = "Utilities"; case "MEDICAL": line = "Health"; case "ENTERTAINMENT": line = "Fun money"; default: line = "Personal" }
             // The starter line, or whatever it's been renamed to (or its entries moved to) since.
-            let history = lineChanges.history()
-            guess = history.current(line) ?? history.current("Personal") ?? line
+            let history = lineChanges.history(), live = Set(options)
+            guess = history.lineNow(for: line, live: live) ?? history.lineNow(for: "Personal", live: live) ?? line
         }
         return options.contains(guess) ? guess : (options.first ?? guess)
     }
