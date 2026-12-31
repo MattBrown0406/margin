@@ -110,7 +110,7 @@ enum Affordability {
     ///   - safe, forecast: built with this month's `FlexibleFunding` and `spokenFor`.
     ///   - tracksPay: false for someone who has never recorded Net, who has only the plan to go by.
     static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .current) -> AffordabilityVerdict {
-        let name: (Date) -> String = { $0.formatted(.dateTime.month(.wide)) }
+        let name: (Date) -> String = { calendar.text($0, .dateTime.month(.wide)) }
         let monthsAway = calendar.monthsBetween(now, month), currentStart = calendar.startOfMonth(for: now)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
         let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast)

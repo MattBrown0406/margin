@@ -365,3 +365,19 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(ScheduleC.report(entries: [job], year: 2026, calendar: zone("America/New_York")).grossReceipts == 9000)
     }
 }
+
+@Suite struct AuditWordingTests {
+    /// Months and days are named in the calendar's own zone. One of these two zones is always on a different day from
+    /// wherever the test runs, so text made in the device's zone fails on any machine.
+    @Test(arguments: ["Pacific/Honolulu", "Pacific/Kiritimati"]) func datesAreNamedInTheCalendarsZone(id: String) {
+        let calendar = zone(id), first = d(2027, 1, 1, 0, in: calendar), last = d(2027, 1, 31, 23, in: calendar)
+        #expect(calendar.text(first, .dateTime.month(.wide)) == calendar.text(last, .dateTime.month(.wide)))
+        #expect(calendar.text(first, .dateTime.month(.wide)) != calendar.text(d(2026, 12, 31, 23, in: calendar), .dateTime.month(.wide)))
+        let january = calendar.text(d(2027, 1, 15, in: calendar), .dateTime.month(.wide))
+        let coverage = PlanCoverage(nextMonth: first, needed: 500, covered: 100, planned: 600)
+        #expect(coverage.headline(now: d(2027, 1, 20, in: calendar), calendar: calendar) == "You’ve received \(100.0.money) of the \(600.0.money) \(january) needs.")
+        let due = ReminderSchedule.plan(bills: [(name: "Rent", dueDay: 1, amount: 900, paidThisMonth: false)], leftToAssign: 0, nextTaxDue: nil, includeBills: true, includeNet: false, includeTaxes: false,
+                                        now: d(2026, 12, 20, in: calendar), calendar: calendar).first
+        #expect(due?.title == "Rent is due \(calendar.text(d(2027, 1, 1, in: calendar), .dateTime.weekday(.wide)))")
+    }
+}

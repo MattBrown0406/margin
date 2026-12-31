@@ -41,7 +41,7 @@ struct PlanCoverage: Equatable {
     }
 
     private func name(_ month: Date, _ now: Date, _ calendar: Calendar) -> String {
-        calendar.component(.year, from: month) == calendar.component(.year, from: now) ? month.formatted(.dateTime.month(.wide)) : month.formatted(.dateTime.month(.wide).year())
+        calendar.component(.year, from: month) == calendar.component(.year, from: now) ? calendar.text(month, .dateTime.month(.wide)) : calendar.text(month, .dateTime.month(.wide).year())
     }
     func headline(now: Date, calendar: Calendar = .current) -> String {
         guard let through else {
@@ -50,7 +50,7 @@ struct PlanCoverage: Equatable {
             return "You’ve received \(covered.money) of the \(planned.money) \(name(nextMonth, now, calendar)) needs."
         }
         let endsMonth = !calendar.isSameMonth(through, calendar.date(byAdding: .day, value: 1, to: through) ?? through)
-        return "What you’ve received covers your plan through \(endsMonth ? name(through, now, calendar) : through.formatted(.dateTime.month(.wide).day()))."
+        return "What you’ve received covers your plan through \(endsMonth ? name(through, now, calendar) : calendar.text(through, .dateTime.month(.wide).day()))."
     }
     /// What comes after that, without booked work.
     func detail(now: Date, calendar: Calendar = .current) -> String? {

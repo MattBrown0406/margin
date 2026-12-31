@@ -36,6 +36,12 @@ extension Calendar {
     func isSameMonth(_ a: Date, _ b: Date) -> Bool { isDate(a, equalTo: b, toGranularity: .month) }
     /// Months from the start of `from`'s month to the start of `to`'s month (negative if earlier).
     func monthsBetween(_ from: Date, _ to: Date) -> Int { dateComponents([.month], from: startOfMonth(for: from), to: startOfMonth(for: to)).month ?? 0 }
+    /// A date's words ("December", "Jan 3") in this calendar's time zone. `formatted` alone uses the device's, where
+    /// midnight on the 1st can be the month before.
+    func text(_ date: Date, _ style: Date.FormatStyle) -> String {
+        var style = style; style.timeZone = timeZone
+        return date.formatted(style)
+    }
     /// The first moment of the next day: "today or earlier" for entries stored at a time of day (bank imports are noon).
     func endOfDay(for date: Date) -> Date { dateInterval(of: .day, for: date)?.end ?? date }
     /// How a day the person picked is stored: around noon, so it's still that day (and month, and tax year) once the

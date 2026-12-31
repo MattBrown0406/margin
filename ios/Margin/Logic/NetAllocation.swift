@@ -65,7 +65,7 @@ enum NetAllocator {
             guard slice > 0.005 else { continue }
             left = ((left - slice) * 100).rounded() / 100
             var shown = target; shown.dueDay = target.dueDay.map { min($0, monthDays) }
-            lines.append(AllocationLine(name: target.name, kind: target.kind, amount: slice, reason: reason(for: shown, today: today, nextIncome: nextIncomeDay.flatMap { due(target) < $0 ? nextIncome : nil })))
+            lines.append(AllocationLine(name: target.name, kind: target.kind, amount: slice, reason: reason(for: shown, today: today, nextIncome: nextIncomeDay.flatMap { due(target) < $0 ? nextIncome : nil }, calendar: calendar)))
         }
         if left > 0.005, let surplus = surplusTarget, !surplus.isEmpty {
             lines.append(AllocationLine(name: surplus, kind: .extra, amount: left, reason: "Everything in the plan is covered; the rest goes to \(surplus)."))
@@ -73,13 +73,13 @@ enum NetAllocator {
         return lines
     }
 
-    private static func reason(for target: AllocationTarget, today: Int, nextIncome: Date?) -> String {
+    private static func reason(for target: AllocationTarget, today: Int, nextIncome: Date?, calendar: Calendar) -> String {
         switch target.kind {
         case .bill:
             guard let day = target.dueDay else { return "Bill" }
             if target.spent >= target.monthlyAmount - 0.005 { return "Paid this month; this covers it" }
             if day < today { return "Was due the \(day.ordinalString)" }
-            if let nextIncome { return "Due the \(day.ordinalString), before your next expected job pays (\(nextIncome.formatted(.dateTime.month(.abbreviated).day())))" }
+            if let nextIncome { return "Due the \(day.ordinalString), before your next expected job pays (\(calendar.text(nextIncome, .dateTime.month(.abbreviated).day())))" }
             return "Due the \(day.ordinalString)"
         case .tax: return "This month’s tax set-aside"
         case .fund: return "This month’s contribution"

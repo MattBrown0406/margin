@@ -84,7 +84,7 @@ enum ReminderSchedule {
                     let fire = at9(remindDay, calendar: calendar)
                     guard fire > now, fire <= until else { continue }
                     if paidEarly.contains(bill.name), calendar.monthsBetween(now, month) == 1 { continue }
-                    plans.append(ReminderPlan(id: "bill|\(bill.name)|\(calendar.monthKey(for: due))", date: fire, title: "\(bill.name) is due \(due.formatted(.dateTime.weekday(.wide)))",
+                    plans.append(ReminderPlan(id: "bill|\(bill.name)|\(calendar.monthKey(for: due))", date: fire, title: "\(bill.name) is due \(calendar.text(due, .dateTime.weekday(.wide)))",
                                               body: "\(bill.amount.money) is planned for it, due the \(calendar.component(.day, from: due).ordinalString)."))
                 }
                 guard let next = calendar.date(byAdding: .month, value: 1, to: month) else { break }
@@ -101,7 +101,7 @@ enum ReminderSchedule {
         if includeTaxes, let due = nextTaxDue, due.amount >= 1, let weekBefore = calendar.date(byAdding: .day, value: -7, to: due.date) {
             let fire = at9(weekBefore, calendar: calendar)
             if fire > now {
-                plans.append(ReminderPlan(id: "tax|\(calendar.monthKey(for: due.date))", date: fire, title: "Q\(due.quarter) estimated tax due \(due.date.formatted(.dateTime.month(.abbreviated).day()))",
+                plans.append(ReminderPlan(id: "tax|\(calendar.monthKey(for: due.date))", date: fire, title: "Q\(due.quarter) estimated tax due \(calendar.text(due.date, .dateTime.month(.abbreviated).day()))",
                                           body: "About \(due.amount.money) is due. Record the payment in Stabilis once it's made."))
             }
         }
