@@ -49,14 +49,16 @@ export async function retryPendingAppleRevocations({ store, appleTokens, now = (
 
 // apple/appleTokens/assistant are optional: without them their routes answer 503 (or, for appleTokens,
 // Apple token exchange/revocation is skipped) and everything else works. `now` is injectable for tests.
-export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, askLimiter = createAskLimiter(), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now() }) {
+export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, askLimiter = createAskLimiter(), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now(), checkEveryMs = 15_000 }) {
+  // Anyone can ask these, and each reads the whole data file: once in a while is enough.
+  const everySoOften = work => { let last = null, at = -Infinity; return () => { const time = performance.now(); if (!last || time - at >= checkEveryMs) { at = time; last = work(); } return last; }; };
+  const problemNow = everySoOften(() => store.problem()), hasAppleTokens = everySoOften(() => store.hasAppleTokens().catch(() => false));
   const nowS = () => Math.floor(now() / 1000);
   const warn = (message, error) => console.warn(`${message}: ${error?.message || 'unknown error'}`);
   // Revokes the Item at Plaid (tolerating Items Plaid already forgot) before dropping it locally,
   // so a failed revoke never leaves a billed Item we can no longer reach.
   const disconnect = async (userId, itemId) => {
-    const accessToken = await store.getAccessToken(userId, itemId);
-    try { await plaid.remove(accessToken); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
+    try { await plaid.remove(await store.getAccessToken(userId, itemId)); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
     await store.removeItem(userId, itemId);
   };
   const handle = async (req, res) => {
@@ -64,12 +66,12 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
       const url = URL.parse(req.url || '/', 'http://localhost');
       if (!url) return json(res, 404, { error: 'Not found' });
       const { pathname, searchParams } = url;
-      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const appleRevocation = Boolean(appleTokens?.configured) || Boolean(config.appleCredentialsProblem) || await store.hasAppleTokens().catch(() => false), page = privacyPolicyHtml({ appleRevocation }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const appleRevocation = Boolean(appleTokens?.configured) || Boolean(config.appleCredentialsProblem) || await hasAppleTokens(), page = privacyPolicyHtml({ appleRevocation }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
       if (req.method === 'GET' && pathname === '/health') {
-        // Without its saved connections the service can do nothing else, so it isn't healthy. The reason stays in the log.
-        const problem = await store.problem();
-        if (problem) console.warn(`Not healthy: ${problem}`);
-        return json(res, problem ? 503 : 200, { ok: !problem, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? (appleTokens.rejected ? 'rejected' : 'on') : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
+        // Without its saved connections the service can do nothing else, so it's down (503, and Render keeps the last deploy). The reason stays in the log.
+        const problem = await problemNow();
+        if (problem) console.warn(`Not healthy: ${problem.reason}`);
+        return json(res, problem?.fatal ? 503 : 200, { ok: !problem, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? (appleTokens.rejected ? 'rejected' : 'on') : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
       }
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
         if (!apple || !config.appleBundleId || !config.jwtSecret || config.jwtSecret.length < 32) throw httpError(503, 'Sign in with Apple is not configured');

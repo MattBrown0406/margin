@@ -27,6 +27,7 @@ const writableKey = key => { if (typeof key !== 'string' || !key || key in Objec
 const storedFields = t => ({ transaction_id: t.transaction_id, account_id: t.account_id, merchant_name: t.merchant_name ?? null, name: t.name ?? null, amount: t.amount, iso_currency_code: t.iso_currency_code ?? undefined, unofficial_currency_code: t.unofficial_currency_code ?? undefined, date: t.date, authorized_date: t.authorized_date ?? null, pending: Boolean(t.pending), personal_finance_category: t.personal_finance_category?.primary ? { primary: t.personal_finance_category.primary } : null });
 const newUser = () => ({ items: {}, transactions: {} });
 const generationOf = (data, userId) => { const value = own(data.sessionGenerations, userId); return Number.isSafeInteger(value) && value >= 0 ? value : 0; };
+const notFound = () => Object.assign(new Error('Bank connection not found'), { status: 404, code: 'CONNECTION_NOT_FOUND' });
 const deletingError = () => Object.assign(new Error('Account is being deleted'), { status: 409 });
 // Pending Apple revocations are matched by their encrypted record (random IV), never by user.
 const sameRevocation = (a, b) => a?.token?.iv === b?.token?.iv && a?.token?.data === b?.token?.data;
@@ -58,6 +59,9 @@ export class FileStore {
       const handle = await fs.open(temp, 'w', 0o600);
       try { await handle.writeFile(JSON.stringify(data, null, 2)); await handle.sync(); } finally { await handle.close(); }
       await fs.rename(temp, this.file);
+      // The new name too, or a power cut could bring the old file back. Not every file system allows it.
+      const folder = await fs.open(path.dirname(this.file)).catch(() => null);
+      if (folder) try { await folder.sync(); } catch { /* the file itself is safe */ } finally { await folder.close().catch(() => {}); }
       this.writeError = null;
     } catch (error) { this.writeError = error; await fs.rm(temp, { force: true }).catch(() => {}); throw error; }
   }
@@ -69,11 +73,13 @@ export class FileStore {
     return saved.length > 0 && !saved.some(opens);
   }
   seal(value, data) { if (this.wrongKey(data)) throw Object.assign(new Error('Bank connections are temporarily unavailable'), { status: 503 }); return encryptToken(value, this.key); }
-  // Why the service can't do its work, or null.
+  // What's wrong, or null. `fatal`: nothing works until someone fixes it. (Failed writes aren't: saved banks and sign-in still do.)
   async problem() {
-    let data; try { data = await this.read(); } catch (error) { return `the data file could not be read (${error?.code || 'not valid JSON'})`; }
-    if (this.writeError) return `the data file could not be written (${this.writeError.code || 'unknown error'})`;
-    return this.wrongKey(data) ? 'TOKEN_ENCRYPTION_KEY is not the key the saved bank connections were encrypted with; put the old one back' : null;
+    let data; try { data = await this.read(); } catch (error) { return { fatal: true, reason: `the data file could not be read (${error?.code || 'not valid JSON'})` }; }
+    if (this.wrongKey(data)) return { fatal: true, reason: 'TOKEN_ENCRYPTION_KEY is not the key the saved bank connections and Apple tokens were encrypted with; put the old one back' };
+    // There may be room again since the last write failed; nobody may be saving anything to find out.
+    if (this.writeError) await this.update(() => {}).catch(() => {});
+    return this.writeError ? { fatal: false, reason: `the data file could not be written (${this.writeError.code || 'unknown error'})` } : null;
   }
   async hasAppleTokens() { const data = await this.read(); return data.pendingAppleRevocations.length > 0 || Object.values(data.users || {}).some(user => user?.appleRefreshToken); }
   update(work) { const next = this.queue.then(async () => { const data = await this.read(); const result = await work(data); await this.write(data); return result; }); this.queue = next.catch(() => {}); return next; }
@@ -81,11 +87,20 @@ export class FileStore {
   // ended (401) or while the account is being deleted (409), so a link racing deletion is never stored.
   async saveItem(userId, item, sessionGen, { maxItems = Infinity } = {}) { return this.update(data => { if (!isCurrentSession(sessionGen, generationOf(data, userId))) throw sessionEnded(); if (own(data.users, userId)?.deleting) throw deletingError(); if (Object.keys(own(data.users, userId)?.items || {}).length >= maxItems && !own(own(data.users, userId)?.items, item.itemId)) throw Object.assign(new Error(`You can connect up to ${maxItems} banks. Disconnect one to add another.`), { status: 409 }); if (!own(data.users, userId)) data.users[writableKey(userId)] = newUser(); data.users[userId].items[writableKey(item.itemId)] = { institutionName: item.institutionName, cursor: null, accounts: item.accounts || [], token: this.seal(item.accessToken, data), linkedAt: new Date().toISOString() }; return data.users[userId].items[item.itemId]; }); }
   async getUser(userId) { const data = await this.read(); return own(data.users, userId) || { items: {}, transactions: {} }; }
-  async getAccessToken(userId, itemId) { const user = await this.getUser(userId), item = own(user.items, itemId); if (!item) throw Object.assign(new Error('Bank connection not found'), { status: 404 }); return decryptToken(item.token, this.key); }
+  async getAccessToken(userId, itemId) { const user = await this.getUser(userId), item = own(user.items, itemId); if (!item) throw notFound();
+    try { return decryptToken(item.token, this.key); }
+    catch {
+      if (this.wrongKey(await this.read())) throw Object.assign(new Error('Bank connections are temporarily unavailable'), { status: 503 });
+      // The key is right for the others: this one was saved under an older key, and nothing can open it. Like a bank Plaid no
+      // longer knows, it can only be disconnected and connected again.
+      console.warn(`The token of bank connection ${itemId} can't be opened with TOKEN_ENCRYPTION_KEY; if it's still in the Plaid dashboard, remove it there`);
+      throw Object.assign(new Error('Unreadable token'), { status: 409, plaid: true, code: 'INVALID_ACCESS_TOKEN' });
+    }
+  }
   async applySync(userId, itemId, result) {
     return this.update(data => {
       const user = own(data.users, userId), item = own(user?.items, itemId);
-      if (!item) throw Object.assign(new Error('Bank connection not found'), { status: 404 });
+      if (!item) throw notFound();
       const transactions = () => Object.values(user.transactions).filter(t => t.margin_item_id === itemId);
       if ('startCursor' in result && (item.cursor ?? null) !== (result.startCursor ?? null)) {
         return { added: 0, modified: 0, removed: 0, hasMore: 'paginationStart' in item, accounts: item.accounts, transactions: transactions() };

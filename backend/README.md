@@ -87,7 +87,7 @@ npm test
    - `MARGIN_JWT_SECRET`: at least 32 random characters
    - `MARGIN_JWT_ISSUER`: your trusted authentication issuer
    - `MARGIN_JWT_AUDIENCE`: the bank API audience (for example `margin-bank-api`)
-   - `TOKEN_ENCRYPTION_KEY`: `openssl rand -hex 32`. Keep a copy: saved bank connections open only with it, and with another one the service reports itself unhealthy and saves nothing new. If it is lost for good, delete the data file and connect the banks again (then remove the old Items in the Plaid dashboard)
+   - `TOKEN_ENCRYPTION_KEY`: `openssl rand -hex 32`. Keep a copy: saved bank connections open only with it, and with another one the service reports itself unhealthy and saves nothing new. If it is lost for good, start over: point `DATA_FILE` at a new file name on the same disk and change `MARGIN_JWT_SECRET` in the same deploy (sessions that were signed out are listed in the old file), sign in and connect the banks again, then remove the old Items in the Plaid dashboard
 3. Provide `PLAID_CLIENT_ID` and the environment-specific `PLAID_SECRET` through the deployment platform's encrypted secret store.
    - `APPLE_BUNDLE_ID`: the iOS bundle identifier (required in production)
    - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`: a Sign in with Apple key (.p8 PEM, which must be a P-256 EC key; however its line breaks survived being pasted), so account deletion revokes the user's Apple tokens (App Store guideline 5.1.1(v)); set all three or none. A mistake here turns revocation off and is reported in the log and by `/health`; it doesn't stop the service

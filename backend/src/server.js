@@ -10,7 +10,7 @@ if (config.appleCredentialsProblem) console.error(`Sign in with Apple tokens wil
 const store = new FileStore(config.dataFile, config.encryptionKey);
 await store.recoverAfterRestart().catch(error => console.warn(`Data file could not be normalised: ${error?.message || 'unknown error'}`));
 const problem = await store.problem();
-if (problem) console.error(`NOT HEALTHY: ${problem}`);
+if (problem) console.error(`NOT HEALTHY: ${problem.reason}`);
 const plaid = new PlaidClient(config);
 const apple = new AppleIdentityVerifier({ bundleId: config.appleBundleId });
 const appleTokens = new AppleTokenClient({ bundleId: config.appleBundleId, teamId: config.appleTeamId, keyId: config.appleKeyId, privateKey: config.applePrivateKey });

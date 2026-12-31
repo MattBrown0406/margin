@@ -249,7 +249,7 @@ private struct BankReviewCache: Codable {
         await work {
             // Not found: another device disconnected it, or did here and the reply was lost. Either way it's gone.
             do { _ = try await api.request("/v1/plaid/connections/\(connection.itemId)", method: "DELETE", as: Result.self) }
-            catch let error as MarginAPIError where error.status == 404 {}
+            catch let error as MarginAPIError where error.code == "CONNECTION_NOT_FOUND" {}
             let accountIDs = Set(connection.accounts.map(\.id))
             self.disconnected.insert(connection.itemId)
             self.reviewTransactions.removeAll { $0.itemId == connection.itemId || accountIDs.contains($0.accountId) }; self.received(self.connections)

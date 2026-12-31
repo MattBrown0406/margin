@@ -386,7 +386,7 @@ test('unusable Apple credentials turn revocation off and are reported, but never
 
 test('health reports the Apple credentials and an unreadable data file', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-health-')), file = path.join(dir, 'data.json');
-  const server = createApp({ config: { plaidEnv: 'sandbox', jwtSecret: secret, appleCredentialsProblem: 'APPLE_PRIVATE_KEY is wrong' }, plaid: {}, store: new FileStore(file, encryptionKey) });
+  const server = createApp({ config: { plaidEnv: 'sandbox', jwtSecret: secret, appleCredentialsProblem: 'APPLE_PRIVATE_KEY is wrong' }, plaid: {}, store: new FileStore(file, encryptionKey), checkEveryMs: 0 });
   server.listen(0); await once(server, 'listening');
   const health = async () => { const r = await fetch(`http://127.0.0.1:${server.address().port}/health`); return [r.status, await r.json()]; };
   try {
@@ -561,7 +561,8 @@ test('a changed encryption key is unhealthy, saves nothing new, and hurts nothin
     assert.equal(await wrong.problem(), null, 'nothing saved yet: any key will do');
     await f.store.saveItem('matt', { itemId: 'i1', accessToken: 'access-1', institutionName: 'Bank' });
     assert.equal(await f.store.problem(), null);
-    assert.match(await wrong.problem(), /TOKEN_ENCRYPTION_KEY/);
+    const problem = await wrong.problem();
+    assert.equal(problem.fatal, true); assert.match(problem.reason, /TOKEN_ENCRYPTION_KEY/);
     const before = await fs.readFile(f.store.file, 'utf8');
     await assert.rejects(wrong.saveItem('matt', { itemId: 'i2', accessToken: 'access-2', institutionName: 'Bank' }), { status: 503 });
     await assert.rejects(wrong.saveAppleRefreshToken('matt', 'refresh'), { status: 503 });
@@ -570,13 +571,40 @@ test('a changed encryption key is unhealthy, saves nothing new, and hurts nothin
   } finally { await f.close(); }
 });
 
+test('a bank saved under an older key can still be disconnected, and the account deleted', async () => {
+  const f = await fixture(), old = new FileStore(f.store.file, 'cd'.repeat(32));
+  try {
+    for (const id of ['i1', 'i2']) await old.saveItem('matt', { itemId: id, accessToken: `access-${id}`, institutionName: 'Bank' });
+    // As an older version of the service saved them after its key was changed.
+    const data = JSON.parse(await fs.readFile(f.store.file, 'utf8'));
+    data.users.other = { items: { i3: { ...data.users.matt.items.i1, token: f.store.seal('access-3', { users: {}, pendingAppleRevocations: [] }) } }, transactions: {} };
+    await fs.writeFile(f.store.file, JSON.stringify(data));
+    assert.equal(await f.store.problem(), null);
+    const logs = [];
+    await quietly(async () => {
+      const sync = await f.post('/v1/plaid/sync', { itemId: 'i1' });
+      assert.equal(sync.status, 409); assert.match(sync.data.error, /Disconnect it and connect again/);
+      assert.equal((await f.call('/v1/plaid/connections/i1', { method: 'DELETE' })).status, 200);
+      assert.equal((await f.call('/v1/account', { method: 'DELETE' })).status, 200);
+    }, logs);
+    assert.ok(logs.some(line => line.includes('i2')), 'the log names what to remove in the Plaid dashboard');
+    assert.deepEqual(Object.keys((await f.readDisk()).users), ['other']);
+    const missing = await f.call('/v1/plaid/connections/nope', { method: 'DELETE', auth: f.session('other') });
+    assert.deepEqual([missing.status, missing.data.code], [404, 'CONNECTION_NOT_FOUND']);
+  } finally { await f.close(); }
+});
+
 test('a failed write is unhealthy until one works, and leaves no copy of the data behind', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-write-')), store = new FileStore(path.join(dir, 'data.json'), encryptionKey), rename = fs.rename;
   try {
     await store.revokeSessions('matt');
     fs.rename = async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
-    try { await assert.rejects(store.revokeSessions('matt')); } finally { fs.rename = rename; }
-    assert.match(await store.problem(), /could not be written \(ENOSPC\)/);
+    try {
+      await assert.rejects(store.revokeSessions('matt'));
+      assert.deepEqual(await store.problem(), { fatal: false, reason: 'the data file could not be written (ENOSPC)' });
+    } finally { fs.rename = rename; }
+    assert.equal(await store.problem(), null, 'checking again finds there is room');
+    assert.equal(await store.sessionGeneration('matt'), 1);
     assert.deepEqual(await fs.readdir(dir), ['data.json']);
     await fs.writeFile(path.join(dir, 'data.json.99999.tmp'), 'half');
     await store.recoverAfterRestart();
