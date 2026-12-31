@@ -210,10 +210,17 @@ extension NetCarry {
         /// `own` and `typedAt` as `records` was worked out by, if another device's edits have been added to them since (`adding`).
         var ownThen: [String: Double]?
         var typedThen: [String: Date]?
-        /// This month's plan before its first edit and after this one, and how many purchases it had. Another device can tell by these
-        /// whether everything that goes with the edit has arrived.
-        var planFirst: [String: String] = [:], planNow: [String: String] = [:]
-        var purchases = 0
+        /// This month's plan before its first edit and after each since, by the edit's name in `steps`, and what each line had spent this month
+        /// by the last. Another device can tell by these whether everything that goes with an edit has arrived.
+        var plans: [Plan] = []
+        var spent: [String: Double] = [:]
+
+        struct Plan: Codable, Equatable {
+            struct Line: Codable, Equatable { var name: String, kind: String, amount: Double }
+            var edit: String
+            /// By the line's id.
+            var lines: [String: Line]
+        }
 
         struct Step: Codable, Equatable {
             /// The edits that led here: the last one, and any after it that changed none of this. "" is the beginning.
@@ -223,13 +230,30 @@ extension NetCarry {
             var typedAt: [String: Date] = [:]
         }
         /// Whether this month's plan here is what these edits, none of which knew of the others, came to together: each line as the one that
-        /// changed it left it. Otherwise part of them is still on its way.
-        static func haveArrived(_ edits: [Checkpoint], plan: [String: String], purchases: Int) -> Bool {
-            guard edits.allSatisfy({ !$0.planNow.isEmpty && $0.purchases <= purchases }) else { return false }
-            return Set(edits.flatMap { $0.planNow.keys } + edits.flatMap { $0.planFirst.keys } + plan.keys).allSatisfy { name in
-                let changed = edits.filter { $0.planNow[name] != $0.planFirst[name] }
-                return (changed.isEmpty ? edits : changed).contains { $0.planNow[name] == plan[name] }
+        /// changed it, since the last edit they all had, left it. Otherwise part of them is still on its way.
+        static func haveArrived(_ edits: [Checkpoint], plan here: [String: Plan.Line]) -> Bool {
+            var changes: [(was: [String: Plan.Line], now: [String: Plan.Line])] = []
+            for (index, edit) in edits.enumerated() {
+                let others = edits.indices.filter { $0 != index }.map { edits[$0].edits }
+                guard let now = edit.plans.last, now.edit == edit.steps.last?.edits.last, let was = edit.plans.last(where: { plan in others.allSatisfy { $0.contains(plan.edit) } }) else { return false }
+                changes.append((was.lines, now.lines))
             }
+            return Set(changes.flatMap { Array($0.now.keys) + Array($0.was.keys) }).allSatisfy { id in
+                let left = changes.compactMap { change in change.now[id].map { (was: change.was[id], now: $0) } }, deleted = changes.contains { $0.was[id] != nil && $0.now[id] == nil }
+                // (One of two copies of a line is dropped without an edit.)
+                guard let line = here[id] else { return deleted || left.allSatisfy { gone in here.values.contains { $0.name == gone.now.name } } }
+                func isAsLeft<Value: Equatable>(_ value: KeyPath<Plan.Line, Value>) -> Bool {
+                    let changed = left.filter { $0.was?[keyPath: value] != $0.now[keyPath: value] }
+                    return (changed.isEmpty ? left : changed).contains { $0.now[keyPath: value] == line[keyPath: value] }
+                }
+                return !deleted && isAsLeft(\.name) && isAsLeft(\.kind) && isAsLeft(\.amount)
+            }
+        }
+        /// Notes this month's plan after an edit. (Two devices' edits, put together, are one that both know by the same name.)
+        mutating func note(_ lines: [String: Plan.Line], after edit: String?) {
+            guard let edit, plans.last?.edit != edit else { return }
+            plans.append(Plan(edit: edit, lines: lines))
+            while plans.count > Self.stepsKept { plans.remove(at: 1) }
         }
         static let stepsKept = 32
         private var edits: Set<String> { Set(steps.flatMap(\.edits) + dropped) }
@@ -251,6 +275,7 @@ extension NetCarry {
             let theirBase = newest(other.steps, known: mine), myBase = newest(steps, known: theirs)
             let base = theirBase > 0 ? other.steps[theirBase] : myBase > 0 ? steps[myBase] : !Set(dropped).isDisjoint(with: other.dropped) && other.steps.count > 1 ? other.steps[1] : other.steps[0]
             var both = combined(with: other, since: base); both.dropped += other.dropped.filter { !mine.contains($0) }
+            both.plans += other.plans.filter { plan in !both.plans.contains { $0.edit == plan.edit } }
             for step in other.steps {
                 if let index = both.steps.firstIndex(where: { !Set($0.edits).isDisjoint(with: step.edits) }) { both.steps[index].edits += step.edits.filter { !mine.contains($0) } } else if !dropped.contains(where: step.edits.contains) { both.steps.append(step) }
             }
@@ -355,6 +380,6 @@ extension NetCarry.Checkpoint {
         lines = try c.value(.lines, lines); counts = try c.decodeIfPresent([String: Int].self, forKey: .counts); steps = try c.value(.steps, steps); dropped = try c.value(.dropped, dropped)
         own = try c.value(.own, own); typedAt = try c.value(.typedAt, typedAt); fundPaid = try c.value(.fundPaid, fundPaid); paidNow = try c.value(.paidNow, paidNow)
         ownThen = try c.decodeIfPresent([String: Double].self, forKey: .ownThen); typedThen = try c.decodeIfPresent([String: Date].self, forKey: .typedThen)
-        planFirst = try c.value(.planFirst, planFirst); planNow = try c.value(.planNow, planNow); purchases = try c.value(.purchases, purchases)
+        plans = try c.value(.plans, plans); spent = try c.value(.spent, spent)
     }
 }

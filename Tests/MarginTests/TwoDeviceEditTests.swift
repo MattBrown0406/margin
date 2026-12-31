@@ -244,11 +244,12 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
     private static func assigned(_ x: Dev) -> [String: Double] { Dictionary(x.all(NetAllocation.self).filter { $0.monthKey == Calendar.books.monthKey(for: .now) }.map { ("\($0.target) \($0.kind)", $0.amount) }, uniquingKeysWith: +) }
 
     /// A phone that gets both devices' edits before one of the lines, its new amount or a purchase takes nothing from what was assigned to it.
-    @Test(arguments: ["Rent", "Food", "Gym", "purchase"]) func whatHasNotArrivedKeepsItsNet(late: String) throws {
+    @Test(arguments: ["Rent", "Food", "Gym", "purchase"], [false, true]) func whatHasNotArrivedKeepsItsNet(late: String, editedBefore: Bool) throws {
         var r = Rng2(s: 0x1234567); let a = try Dev(), b = try Dev(), c = try Dev(); try Self.setUp(a, &r)
         for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) }
         a.context.insert(Transaction(title: "Repair", amount: 1700, date: .now, category: "Rent", ledgerScope: "personal"))
         Self.give(a, "Rent", "planned", 1700); Self.give(a, NetAllocator.flexibleName, "flexible", 1100)
+        if editedBefore { try Self.apply(.amount("Gym", 150), a) }
         var base = try Self.sync(a, b, Base())
         try Self.apply(.amount("Gym", 250), a); Self.give(a, "Gym", "planned", 250); try Self.apply(.amount("Pet", 70), b)
         for _ in 1...2 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
@@ -256,13 +257,33 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         _ = try Self.sync(a, c, Base())
         switch late {
         case "purchase": c.context.delete(c.all(Transaction.self).first { $0.title == "Repair" }!)
-        case "Gym": c.line("Gym")!.monthlyLimit = 100
+        case "Gym": c.line("Gym")!.monthlyLimit = editedBefore ? 150 : 100
         default: c.context.delete(c.line(late)!)
         }
         try c.context.save(); let then = Self.snapshot(c)
         try c.tidy(); #expect(Self.assigned(c) == whole)
         _ = try Self.sync(a, c, then); try c.tidy(); try a.tidy()
         #expect(Self.assigned(c) == whole && Self.assigned(a) == whole)
+    }
+    /// What was done before or after the two edits doesn't keep the Net both moved from being put right.
+    @Test(arguments: ["plain", "a purchase deleted", "the same line", "back to the first amount", "renamed", "another edit first"]) func netBothMovedIsPutRight(how: String) throws {
+        var r = Rng2(s: 0x1234567); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) }
+        for (name, amount) in [("Food", 200.0), ("Rent", 5)] { a.context.insert(Transaction(title: name, amount: amount, date: .now, category: name, ledgerScope: "personal")) }
+        Self.give(a, NetAllocator.flexibleName, "flexible", 1100); if how == "back to the first amount" { try Self.apply(.amount("Gym", 150), a) }
+        for device in [b, one] { _ = try Self.sync(a, device, Base()) }; var base = Self.snapshot(a)
+        var onA = [Op.kind("Food", .fixed)], onB = [Op.kind("Fun", .fixed)]
+        switch how {
+        case "the same line": onB = [.amount("Food", 700)]
+        case "back to the first amount": onA.append(.amount("Gym", 100))
+        case "renamed": onA.append(.rename("Gym", "Club")); onB.append(.amount("Gym", 120))
+        default: break
+        }
+        for op in onA { try Self.apply(op, a); try Self.apply(op, one) }; for op in onB { try Self.apply(op, b); try Self.apply(op, one) }
+        if how == "a purchase deleted" { for device in [b, one] { device.context.delete(device.all(Transaction.self).first { $0.title == "Rent" }!) } }
+        if how == "another edit first" { base = try Self.sync(a, b, base); for device in [a, one] { try Self.apply(.amount("Pet", 90), device) } }
+        for _ in 1...3 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
+        let left = [a, b, one].map { NetAssignment.leftToAssign(in: $0.context) }; #expect(abs(left[0] - left[2]) < 0.02 && abs(left[1] - left[2]) < 0.02, "\(how): \(left) \(Self.assigned(a)) \(Self.assigned(one))")
     }
     /// The same edit on both moves the same Net once.
     @Test(arguments: [Op.kind("Food", .fixed), .kind("Food", .fund), .delete("Food", nil)]) func theSameEditOnBothMovesNetOnce(op: Op) throws {
@@ -287,8 +308,8 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
     /// What an earlier version saved is still read when a later one keeps more.
     @Test func aMonthSavedWithFewerFieldsIsStillRead() throws {
         let old = #"{"month":"2026-11","state":{"carry":{"money":12.5}},"steps":[{"edits":[""],"state":{}}]}"#
-        let point = try JSONDecoder().decode(NetCarry.Checkpoint.self, from: Data(old.utf8)); #expect(point.state.carry.money == 12.5 && point.steps.count == 1 && point.planNow.isEmpty)
-        var full = point; full.dropped = ["x"]; full.planNow = ["Rent": "fixed 1"]; full.purchases = 3; full.state.gone = ["Car": "2026-10"]; full.state.carry.paysThisMonth = ["Car": 1]; full.ownThen = ["Car": 2]; full.typedThen = ["Car": Date(timeIntervalSince1970: 5)]
+        let point = try JSONDecoder().decode(NetCarry.Checkpoint.self, from: Data(old.utf8)); #expect(point.state.carry.money == 12.5 && point.steps.count == 1 && point.plans.isEmpty)
+        var full = point; full.dropped = ["x"]; full.plans = [.init(edit: "", lines: ["1": .init(name: "Rent", kind: "fixed", amount: 1)])]; full.spent = ["1": 3]; full.state.gone = ["Car": "2026-10"]; full.state.carry.paysThisMonth = ["Car": 1]; full.ownThen = ["Car": 2]; full.typedThen = ["Car": Date(timeIntervalSince1970: 5)]
         #expect(try JSONDecoder().decode(NetCarry.Checkpoint.self, from: JSONEncoder().encode(full)) == full)
     }
 }

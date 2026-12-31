@@ -70,7 +70,7 @@ struct RootView: View {
             }
             .sheet(isPresented: $showAdd) { AddEntryView(transactions: transactions) }
             .task { seedAndMigrateIfNeeded(); await bank.autoSync() }
-            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, Set(categories.map(\.name)).hashValue]) {
+            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, Set(categories.map { "\($0.name) \($0.kind) \($0.monthlyLimit)" }).hashValue]) {
                 removeSyncDuplicates()
             }
     }
@@ -567,14 +567,14 @@ struct ActivityView: View {
     @Query private var allocations: [NetAllocation]
     let transactions: [Transaction]
     @State private var search = ""; @State private var scope = "all"
-    @State private var editing: Transaction?
+    @State private var editing: Transaction?; @State private var problem: String?
     var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.splitParts.contains { $0.category.localizedCaseInsensitiveContains(search) }) } }
     var body: some View {
         List {
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented).listRowBackground(Color.clear)
             ForEach(filtered) { tx in Button { editing = tx } label: { TransactionRow(tx: tx).contentShape(Rectangle()) }.buttonStyle(.plain).listRowBackground(Color.clear) }
                 .onDelete(perform: delete)
-        }.scrollContentBackground(.hidden).background(Color.marginCream).sheet(item: $editing) { TransactionEditView(tx: $0) }.numberPadDone().navigationTitle("Activity").searchable(text: $search, prompt: "Search entries")
+        }.scrollContentBackground(.hidden).background(Color.marginCream).sheet(item: $editing) { TransactionEditView(tx: $0) }.saveProblem($problem).numberPadDone().navigationTitle("Activity").searchable(text: $search, prompt: "Search entries")
     }
     /// Deleting a bank import also skips it, so the next sync doesn't offer it again.
     private func delete(at offsets: IndexSet) {
@@ -632,7 +632,7 @@ struct ActivityView: View {
         let kept = orphaned.filter { $0.kind == AllocationKinds.grossTax }.reduce(0) { $0 + $1.amount }
         if kept > 0 { FinanceSettings.current(in: context).taxReserveAdjustment += kept }
         orphaned.forEach(context.delete)
-        removed.forEach(context.delete); try? context.save()
+        removed.forEach(context.delete); problem = BudgetEditor.saveProblem(context)
     }
 }
 

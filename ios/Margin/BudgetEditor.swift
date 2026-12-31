@@ -113,6 +113,7 @@ extension BudgetCategory {
         func change() { edits(); freeWhatDoesNotFit(since: planned, in: context, now: now) }
         guard !isEditing, all(BudgetCategory.self, context).contains(where: { $0.createdAt < month }) || all(LineChange.self, context).contains(where: { $0.pastPlansJSON != nil || $0.checkpointJSON != nil }) else { return change() }
         isEditing = true; defer { isEditing = false }
+        _ = freeWhatBothMoved(all(LineChange.self, context), in: context, now: now)     // after this edit, nobody can tell
         struct Was { var name: String, isFund: Bool }
         let (before, points, ended) = facts(context, now), key = Calendar.books.monthKey(for: now)
         // Part of the budget is still on its way from iCloud: what the other device worked out stands, and this edit is applied to it.
@@ -122,7 +123,8 @@ extension BudgetCategory {
         // What each edit did is kept apart from how the month began, for when another device edits it as well.
         var steps = [NetCarry.Checkpoint.Step(edits: [""], state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)]
         if let known = points.last(where: { $0.month == key }), !known.steps.isEmpty { steps = known.steps.map { var step = $0; step.state = step.state.adding(state, since: known.state); return step } }
-        let planFirst = points.last { $0.month == key }.map(\.planFirst) ?? thisMonthsPlan(context)
+        var noted = points.last { $0.month == key && !$0.plans.isEmpty } ?? NetCarry.Checkpoint(month: key, state: state)
+        noted.note(thisMonthsPlan(context), after: noted.steps.last?.edits.last ?? "")
         change()
         let (after, _, endedNow) = facts(context, now), lines = all(BudgetCategory.self, context), history = all(LineChange.self, context).history()
         var begun = NetCarry.Checkpoint(month: key, state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)
@@ -148,13 +150,18 @@ extension BudgetCategory {
         for record in records where record.fromName == key || !kept.contains(where: { $0.month == record.fromName }) { context.delete(record) }
         for point in kept where point.month == key || !points.contains(point) {
             for record in records where record.fromName == point.month { context.delete(record) }
-            var point = point; if point.month == key { point.planFirst = planFirst; point.planNow = thisMonthsPlan(context); point.purchases = purchasesThisMonth(context, now) }
+            var point = point
+            if point.month == key {
+                point.plans = noted.plans; point.note(thisMonthsPlan(context), after: point.steps.last?.edits.last)
+                point.spent = Dictionary(lines.map { ($0.id.uuidString, spentThisMonth([$0.name], context, now)) }, uniquingKeysWith: max).filter { $0.value > 0 }
+            }
             let record = LineChange(kind: .month, from: point.month, to: nil, removed: false); record.checkpoint = point; context.insert(record)
         }
     }
     private static var isEditing = false
-    private static func thisMonthsPlan(_ context: ModelContext) -> [String: String] { Dictionary(all(BudgetCategory.self, context).map { ($0.name, "\($0.kind) \($0.monthlyLimit)") }, uniquingKeysWith: max) }
-    private static func purchasesThisMonth(_ context: ModelContext, _ now: Date) -> Int { all(Transaction.self, context).filter { !$0.isIncome && $0.ledgerScope == "personal" && Calendar.books.isSameMonth($0.date, now) }.count }
+    private static func thisMonthsPlan(_ context: ModelContext) -> [String: NetCarry.Checkpoint.Plan.Line] {
+        Dictionary(all(BudgetCategory.self, context).map { ($0.id.uuidString, .init(name: $0.name, kind: "\($0.kind)", amount: $0.monthlyLimit)) }, uniquingKeysWith: { a, _ in a })
+    }
     /// What the lines Net is assigned to without a fund holding it need this month, by the plan or by what was spent if that's more: each bill,
     /// and the everyday lines together.
     private static func needs(_ context: ModelContext, _ now: Date) -> (bills: [UUID: Double], everyday: Double) {
@@ -532,8 +539,9 @@ extension BudgetCategory {
         let key = Calendar.books.monthKey(for: now), edits = changes.filter { !$0.isDeleted && $0.kind == LineChangeInfo.Kind.month.rawValue && $0.fromName == key }
         guard edits.count > 1, let last = edits.map(\.changedAt).max() else { return false }
         let points = edits.compactMap(\.checkpoint), apart = points.indices.filter { a in !points.indices.contains { b in b != a && points[b].knows(points[a]) && (b < a || !points[a].knows(points[b])) } }.map { points[$0] }
-        // A line, its amount or a purchase that isn't here yet would look like one that needs nothing.
-        guard apart.count > 1, NetCarry.Checkpoint.haveArrived(apart, plan: thisMonthsPlan(context), purchases: purchasesThisMonth(context, now)) else { return false }
+        // A line or an amount that isn't here yet would look like one that needs nothing. A purchase that isn't was known to the edit.
+        guard apart.count > 1, NetCarry.Checkpoint.haveArrived(apart, plan: thisMonthsPlan(context)) else { return false }
+        func known(_ line: BudgetCategory) -> Double { apart.compactMap { $0.spent[line.id.uuidString] }.max() ?? 0 }
         let lines = all(BudgetCategory.self, context), needed = needs(context, now), names = Set(lines.map(\.name))
         var mine = all(NetAllocation.self, context).filter { isThisMonth($0) && !$0.isDeleted && $0.date <= last }, changed = false
         // Both made the same edit, and each moved the same Net. (Every device keeps the same one.)
@@ -545,10 +553,10 @@ extension BudgetCategory {
             let more = allocations.reduce(0) { $0 + $1.amount } - need
             if more > 0.005 { free(more, from: allocations, in: context); changed = true }
         }
-        fit(mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }, to: needed.everyday)
+        fit(mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }, to: max(needed.everyday, lines.filter(\.isFlexible).reduce(0) { $0 + known($1) }))
         for line in lines {
-            if let need = needed.bills[line.id] { fit(mine.filter { paidForALine($0) && $0.target == line.name }, to: need) }
-            else if line.isFund { fit(mine.filter { $0.paidOut && $0.target == line.name }, to: spentThisMonth([line.name], context, now)) }
+            if let need = needed.bills[line.id] { fit(mine.filter { paidForALine($0) && $0.target == line.name }, to: max(need, known(line))) }
+            else if line.isFund { fit(mine.filter { $0.paidOut && $0.target == line.name }, to: max(spentThisMonth([line.name], context, now), known(line))) }
         }
         fit(mine.filter { paidForALine($0) && !names.contains($0.target) }, to: 0)
         return changed

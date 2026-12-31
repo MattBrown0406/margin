@@ -272,7 +272,7 @@ struct RolloverCard: View {
     @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var lineChanges: [LineChange]
     let transactions: [Transaction]; let categories: [BudgetCategory]
-    @State private var fundName = ""
+    @State private var fundName = ""; @State private var problem: String?
 
     private var previousMonth: Date { Calendar.books.date(byAdding: .month, value: -1, to: Calendar.books.startOfMonth(for: .now)) ?? .now }
     private var previousKey: String { Calendar.books.monthKey(for: previousMonth) }
@@ -316,11 +316,11 @@ struct RolloverCard: View {
                         let target = funds.contains(fundName) ? fundName : funds.contains(settings.surplusTarget) ? settings.surplusTarget : funds[0]
                         addToFundOrGoal(target, amount: amount, categories: categories, goals: goals)
                         context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: previousMonth, target: target, kind: "rollover", amount: amount))
-                        settings.lastRolloverMonthKey = previousKey; try? context.save()
+                        settings.lastRolloverMonthKey = previousKey; problem = BudgetEditor.saveProblem(context)
                     }.buttonStyle(.borderedProminent).tint(.marginInk)
                     Button("Not now") { settings.lastRolloverMonthKey = previousKey; try? context.save() }.buttonStyle(.bordered)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).marginCard()
+            }.frame(maxWidth: .infinity, alignment: .leading).marginCard().saveProblem($problem)
             .onAppear { if !funds.contains(fundName) { fundName = funds.contains(settings.surplusTarget) ? settings.surplusTarget : funds[0] } }
         }
     }
@@ -355,7 +355,7 @@ struct AssignNetView: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     /// What an undo couldn't give back, for the alert.
-    @State private var stillAssigned: String?
+    @State private var stillAssigned: String?; @State private var problem: String?
     /// Amounts the person typed over the suggestion, by line id.
     @State private var overrides: [String: String] = [:]
 
@@ -449,7 +449,7 @@ struct AssignNetView: View {
                 }
             }
         }
-        .numberPadDone().navigationTitle("Assign Net")
+        .numberPadDone().navigationTitle("Assign Net").saveProblem($problem)
         .alert("Some of it stays assigned", isPresented: Binding(get: { stillAssigned != nil }, set: { if !$0 { stillAssigned = nil } })) { Button("OK") {} } message: { Text(stillAssigned ?? "") }
         .task { _ = FinanceSettings.current(in: context) }
     }
@@ -464,15 +464,15 @@ struct AssignNetView: View {
             default: break   // the tax reserve is worked out from these records
             }
         }
-        overrides = [:]
-        try? context.save()
+        problem = BudgetEditor.saveProblem(context)
+        if problem == nil { overrides = [:] }
     }
 
     private func undo(_ batch: [NetAllocation]) {
         let spent = BudgetEditor.undo(batch, in: context)
         overrides = [:]
-        try? context.save()
-        guard !spent.isEmpty else { return }
+        problem = BudgetEditor.saveProblem(context)
+        guard problem == nil, !spent.isEmpty else { return }
         let list = spent.sorted { $0.key < $1.key }.map { "\($0.value.moneyExact) in \($0.key)" }.formatted(.list(type: .and))
         stillAssigned = "\(list) stays assigned, because the balance there is lower than what was put in: it looks spent. If it’s still there, correct the balance first, then undo again."
     }
