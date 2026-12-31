@@ -86,6 +86,9 @@ struct SplitDraft: Equatable {
         rows = parts.dropFirst().map { Row(category: $0.category, amount: String(format: "%d.%02d", abs($0.cents) / 100, abs($0.cents) % 100)) }
     }
 
+    /// The same split, however its rows were made.
+    func isSame(as other: SplitDraft) -> Bool { rows.map(\.category) == other.rows.map(\.category) && rows.map(\.amount) == other.rows.map(\.amount) }
+
     func problem(total: Double, main: String, locale: Locale = .current) -> Problem? {
         var seen: Set<String> = [main], used = 0
         for row in rows {

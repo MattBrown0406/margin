@@ -35,7 +35,9 @@ extension BudgetCategory {
     /// Saves everything or nothing, so a failure can't leave half a rename behind.
     static func save(_ context: ModelContext) throws { do { try context.save() } catch { context.rollback(); throw error } }
     /// The same for a form: what went wrong, or nil. If it couldn't be saved nothing is kept, and the form stays open to say so.
-    static func saveProblem(_ context: ModelContext) -> String? { do { try save(context); return nil } catch { return error.localizedDescription } }
+    static func saveProblem(_ context: ModelContext) -> String? { do { try save(context); return nil } catch { return tryAgain } }
+    /// (The system's own words for it are only codes.)
+    static let tryAgain = "Nothing was changed. Check that this device has free storage, then try again."
 
     static func usesLine(_ tx: Transaction, _ name: String) -> Bool {
         !tx.isIncome && tx.ledgerScope == "personal" && (tx.category == name || PurchaseSplit.categories(tx.splitsJSON, scope: "personal").contains(name))
@@ -117,9 +119,9 @@ extension BudgetCategory {
         if let last = points.last(where: { $0.month <= key }), isArriving(last, before, context) { return change() }
         let state = NetCarry.start(before, checkpoints: points, ended: ended, now: now)
         let was = Dictionary(all(BudgetCategory.self, context).map { ($0.id, Was(name: $0.name, isFund: $0.isFund)) }, uniquingKeysWith: { a, _ in a })
-        // What this device's edits did is told apart from how the month began, for when another device edited it as well.
-        var base = NetCarry.Checkpoint.Base(state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)
-        if let known = points.last(where: { $0.month == key }), let first = known.base { base = first; base.state = first.state.adding(state, since: known.state) }
+        // What each edit did is kept apart from how the month began, for when another device edits it as well.
+        var steps = [NetCarry.Checkpoint.Step(edits: [""], state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)]
+        if let known = points.last(where: { $0.month == key }), !known.steps.isEmpty { steps = known.steps.map { var step = $0; step.state = step.state.adding(state, since: known.state); return step } }
         change()
         let (after, _, endedNow) = facts(context, now), lines = all(BudgetCategory.self, context), history = all(LineChange.self, context).history()
         var begun = NetCarry.Checkpoint(month: key, state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)
@@ -141,7 +143,7 @@ extension BudgetCategory {
             line.fundBalance = ((max(0, held - max(0, begun.state.fromNet[line.name] ?? 0))) * 100).rounded() / 100; line.fundBalanceDate = nil; line.fundPaid = [:]
         }
         let start = NetCarry.start(after, checkpoints: points.filter { $0.month < key } + [begun], ended: endedNow, now: now)
-        let kept = NetCarry.keeping(start, base: base, in: points, after, ended: endedNow, now: now), records = all(LineChange.self, context).filter { $0.kind == LineChangeInfo.Kind.month.rawValue }
+        let kept = NetCarry.keeping(start, steps: steps, in: points, after, ended: endedNow, now: now), records = all(LineChange.self, context).filter { $0.kind == LineChangeInfo.Kind.month.rawValue }
         for record in records where record.fromName == key || !kept.contains(where: { $0.month == record.fromName }) { context.delete(record) }
         for point in kept where point.month == key || !points.contains(point) {
             for record in records where record.fromName == point.month { context.delete(record) }

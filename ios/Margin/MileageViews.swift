@@ -107,6 +107,16 @@ struct TripEditView: View {
     @State private var purpose = ""; @State private var destination = ""; @State private var jobID: UUID?
     @State private var saved = false
     @State private var loaded = false; @State private var error: String?
+    /// What the drive had when the sheet opened.
+    @State private var shown: Fields?
+
+    private struct Fields: Equatable {
+        var date: Date, miles: String, roundTrip: Bool, purpose: String, destination: String, jobID: UUID?
+        init(_ trip: MileageTrip) {
+            date = trip.date; roundTrip = trip.isRoundTrip; purpose = trip.purpose; destination = trip.destination; jobID = trip.jobID
+            miles = String(format: "%.2f", trip.isRoundTrip ? trip.miles / 2 : trip.miles)
+        }
+    }
 
     private var total: Double? { MileageLog.miles(miles).map { MileageLog.total(oneWay: $0, roundTrip: roundTrip) } }
     private var reason: String { purpose.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -145,10 +155,21 @@ struct TripEditView: View {
         guard !loaded else { return }
         loaded = true
         guard let trip else { return }
-        date = trip.date; roundTrip = trip.isRoundTrip; purpose = trip.purpose; destination = trip.destination; jobID = trip.jobID
-        miles = String(format: "%.2f", trip.isRoundTrip ? trip.miles / 2 : trip.miles)
+        let now = Fields(trip); shown = now
+        date = now.date; miles = now.miles; roundTrip = now.roundTrip; purpose = now.purpose; destination = now.destination; jobID = now.jobID
+    }
+    /// What the person left alone takes what the drive has now: another device may have changed it while this was open.
+    private func takeNewer() {
+        guard let trip, trip.modelContext != nil, !trip.isDeleted, let shown, case let now = Fields(trip), now != shown else { return }
+        if date == shown.date { date = now.date }
+        if miles == shown.miles, roundTrip == shown.roundTrip { miles = now.miles; roundTrip = now.roundTrip }      // one distance
+        if purpose == shown.purpose { purpose = now.purpose }
+        if destination == shown.destination { destination = now.destination }
+        if jobID == shown.jobID { jobID = now.jobID }
+        self.shown = now
     }
     private func save() {
+        takeNewer()
         guard let total, !reason.isEmpty, !saved else { return }     // a second tap while the sheet closes
         let place = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trip {
@@ -156,6 +177,6 @@ struct TripEditView: View {
             if date != trip.date { trip.date = Calendar.books.entryDate(for: date) }
             trip.miles = total; trip.isRoundTrip = roundTrip; trip.purpose = reason; trip.destination = place; trip.jobID = jobID
         } else { context.insert(MileageTrip(date: date, miles: total, isRoundTrip: roundTrip, purpose: reason, destination: place, jobID: jobID)) }
-        do { try BudgetEditor.save(context); saved = true; dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); saved = true; dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }

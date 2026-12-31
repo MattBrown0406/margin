@@ -250,6 +250,7 @@ struct BookJobView: View {
             if gross == shown.gross { gross = String(format: "%.2f", job.expectedGross) }
             if net == shown.net { net = String(format: "%.2f", job.expectedNet) }
             if date == shown.date { date = job.expectedDate }
+            self.shown = (job.title, String(format: "%.2f", job.expectedGross), String(format: "%.2f", job.expectedNet), job.expectedDate)
         }
         guard let job, job.modelContext != nil, !job.isDeleted, let grossValue = Double(moneyInput: gross), let netValue = planningNumber(net) else { return }
         job.title = title.trimmingCharacters(in: .whitespaces); job.expectedGross = grossValue; job.expectedNet = netValue

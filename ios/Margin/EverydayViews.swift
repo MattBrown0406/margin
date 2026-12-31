@@ -53,9 +53,10 @@ struct TransactionEditView: View {
     private var netOverAssigned: Double? {
         guard tx.incomeKind == "net", tx.ledgerScope == "personal", let value else { return nil }
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
-        let entries = transactions.filter { $0.id != tx.id }.ledgerEntries, nets = NetAssignment.personalNets(entries) + [(date: date, amount: value)]
-        let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carry(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList)).money
+        let entries = transactions.filter { $0.id != tx.id }.ledgerEntries, nets = NetAssignment.personalNets(entries) + [(date: date, amount: value)], settings = FinanceSettings.pick(settingsList)
+        let carry = NetAssignment.carry(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings)
+        let available = NetAssignment.monthNet(nets) + carry.money
+            - NetAssignment.spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: .now).notAssigned
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
@@ -96,6 +97,7 @@ struct TransactionEditView: View {
         }
     }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry").saveProblem($problem)
      .onAppear(perform: load)
+     .onChange(of: Fields(tx)) { if loaded { takeNewer() } }     // its category may have a new name, which is the one to pick from now
      .onChange(of: scope) {
         guard loaded else { return }
         // The other ledger has its own categories, so the split starts over (and comes back if they switch back).
@@ -124,7 +126,7 @@ struct TransactionEditView: View {
         if date == shown.date { date = now.date }
         if essential == shown.essential { essential = now.essential }
         // Where it's filed is one choice: the ledger, its category and the split.
-        if scope == shown.scope, category == shown.category, split == shownSplit { scope = now.scope; category = now.category; split = SplitDraft(parts: now.parts); shownSplit = split }
+        if scope == shown.scope, category == shown.category, split.isSame(as: shownSplit) { scope = now.scope; category = now.category; split = SplitDraft(parts: now.parts); shownSplit = split }
         self.shown = now
     }
 

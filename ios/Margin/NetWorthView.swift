@@ -214,6 +214,7 @@ private struct AssetEditView: View {
                     if name == shown.name { name = asset.name }
                     if kind == shown.kind { kind = asset.kind }
                     if value == shown.value { value = String(format: "%.2f", asset.value) }
+                    self.shown = (asset.name, asset.kind, String(format: "%.2f", asset.value))
                 }
                 guard let amount else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespaces)

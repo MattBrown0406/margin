@@ -127,7 +127,7 @@ struct LeanPlanView: View {
         save()
     }
     private func clear(_ line: BudgetCategory) { line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
-    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" } }
+    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" } }
 }
 
 /// Today, once a lean stretch is over: a reminder that some lines are still trimmed.

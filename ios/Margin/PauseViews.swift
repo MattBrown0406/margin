@@ -122,7 +122,7 @@ struct PauseListView: View {
     }
     private func delete(_ offsets: IndexSet, from list: [PauseItem]) { offsets.map { list[$0] }.forEach(context.delete); save() }
     private func save() {
-        do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
         Task { await Reminders.reschedule(context: context) }
     }
 }
@@ -133,6 +133,8 @@ private struct PauseEditView: View {
     @Query private var categories: [BudgetCategory]
     @State private var title = ""; @State private var amount = ""; @State private var category: String?
     @State private var error: String?
+    /// What the item had when the sheet opened.
+    @State private var shown: (title: String, amount: String, category: String?)?
 
     private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool { !name.isEmpty && Double(moneyInput: amount) != nil }
@@ -153,11 +155,12 @@ private struct PauseEditView: View {
         if let error { Text(error).foregroundStyle(.red) }
         if let item { Section { Button("Remove from the list", role: .destructive) { context.delete(item); save() } } }
     }.numberPadDone().navigationTitle(item == nil ? "Park something" : "Edit").navigationBarTitleDisplayMode(.inline)
-     .onAppear { if let item, title.isEmpty { title = item.title; amount = String(format: "%.2f", item.amount); category = item.category } }
+     .onAppear { if let item, shown == nil { title = item.title; amount = String(format: "%.2f", item.amount); category = item.category; shown = (title, amount, category) } }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
             Button(item == nil ? "Park it" : "Save") {
+                takeNewer()
                 guard let value = Double(moneyInput: amount) else { return }
                 if let item { item.title = name; item.amount = value; item.category = category } else { context.insert(PauseItem(title: name, amount: value, category: category)) }
                 save()
@@ -165,8 +168,17 @@ private struct PauseEditView: View {
         }
      } } }
 
+    /// What the person left alone takes what the item has now: another device may have changed it while this was open.
+    private func takeNewer() {
+        guard let item, item.modelContext != nil, !item.isDeleted, let shown else { return }
+        let now = (title: item.title, amount: String(format: "%.2f", item.amount), category: item.category)
+        if title == shown.title { title = now.title }
+        if amount == shown.amount { amount = now.amount }
+        if category == shown.category { category = now.category }
+        self.shown = now
+    }
     private func save() {
-        do { try BudgetEditor.save(context) } catch { self.error = "That wasn’t saved: \(error.localizedDescription)"; return }
+        do { try BudgetEditor.save(context) } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)"; return }
         let context = context, isNew = item == nil
         Task { @MainActor in
             // Asked for the first time something is parked; declining only means no reminder.

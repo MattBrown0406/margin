@@ -188,8 +188,9 @@ extension NetCarry {
         var lines: [String] = []
         /// `Records.counts` right after the edit.
         var counts: [String: Int]?
-        /// How the month began before it was edited at all on this device: `state` less what the edits did.
-        var base: Base?
+        /// How the month began before it was edited, and by each edit since: `state` and the rest, as the edit left them. What two devices
+        /// both have is told apart by these from what only one of them did.
+        var steps: [Step] = []
         /// `Records.own` right after the edit, and when each balance had been typed.
         var own: [String: Double] = [:]
         var typedAt: [String: Date] = [:]
@@ -200,14 +201,34 @@ extension NetCarry {
         var ownThen: [String: Double]?
         var typedThen: [String: Date]?
 
-        struct Base: Codable, Equatable {
+        struct Step: Codable, Equatable {
+            /// The edits that led here: the last one, and any after it that changed none of this. "" is the beginning.
+            var edits: [String]
             var state: State
             var own: [String: Double] = [:]
             var typedAt: [String: Date] = [:]
         }
-        /// Two devices edited the plan in the same month, neither knowing of the other's edits: what both did.
+        static let stepsKept = 16
+        private var edits: Set<String> { Set(steps.flatMap(\.edits)) }
+        /// Notes an edit that led to what's here now.
+        mutating func step(_ edit: String) {
+            let now = Step(edits: [edit], state: state, own: own, typedAt: typedAt)
+            if let last = steps.last, last.state == now.state, last.own == now.own, last.typedAt == now.typedAt { steps[steps.count - 1].edits.append(edit) } else { steps.append(now) }
+            if steps.count > Self.stepsKept { steps.remove(at: 1) }
+        }
+        /// Two devices edited the plan in the same month, neither knowing of the other's last edit: what both did.
         func adding(_ other: Checkpoint) -> Checkpoint {
-            guard let base = other.base else { return self }
+            let mine = edits, theirs = other.edits
+            guard let last = other.steps.last?.edits.last, !mine.contains(last), let base = other.steps.last(where: { !mine.isDisjoint(with: $0.edits) }) else { return self }
+            guard let own = steps.last?.edits.last, !theirs.contains(own) else { return other }     // made from this one
+            var both = combined(with: other, since: base)
+            for step in other.steps {
+                if let index = both.steps.firstIndex(where: { !Set($0.edits).isDisjoint(with: step.edits) }) { both.steps[index].edits += step.edits.filter { !mine.contains($0) } } else { both.steps.append(step) }
+            }
+            both.step([own, last].sorted().joined(separator: "+"))      // the same on every device that has both
+            return both
+        }
+        private func combined(with other: Checkpoint, since base: Step) -> Checkpoint {
             var both = self; both.ownThen = ownThen ?? own; both.typedThen = typedThen ?? typedAt; both.state = state.adding(edits: other.state, since: base.state)
             for name in Set(base.own.keys).union(other.own.keys) {
                 guard let now = other.own[name] else { both.own[name] = nil; both.typedAt[name] = nil; continue }
@@ -258,13 +279,13 @@ extension NetCarry {
     /// How many edits (of a month each) are followed one by one.
     static let checkpointsKept = 24
     /// The checkpoints with this month's in place, right after the edit. `state` is how the month began, by the plan as it is now.
-    /// - Parameter base: how it began before the edit.
-    static func keeping(_ state: State, base: Checkpoint.Base? = nil, in checkpoints: [Checkpoint], _ records: Records, ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> [Checkpoint] {
+    /// - Parameter steps: how it began before the edit, and by the edits before it.
+    static func keeping(_ state: State, steps: [Checkpoint.Step] = [], in checkpoints: [Checkpoint], _ records: Records, ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> [Checkpoint] {
         let key = calendar.monthKey(for: now), before = checkpoints.filter { $0.month < key }.sorted { $0.month < $1.month }
         var point = Checkpoint(month: key, state: state, own: records.own(taxLineName: records.taxLineName), typedAt: records.balancesAt)
         point.fundPaid = records.fundPaid.mapValues { $0.filter { $0.key < key } }.filter { !$0.value.isEmpty }; point.paidNow = records.fundPaid.compactMapValues { $0[key] }
         point.plan = records.plan(before: key, ended: ended); point.totals = records.totals(before: key, calendar: calendar); point.lines = records.lines.map(\.name)
-        point.counts = records.counts(before: key, calendar: calendar); point.base = base
+        point.counts = records.counts(before: key, calendar: calendar); point.steps = steps; point.step(String(UUID().uuidString.prefix(12)))
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)      // before any are left out
         point.records = earlier(point, records, from: latest(before, records, ended, now, calendar, asStep: true), ended, calendar)
         var kept = before + [point]

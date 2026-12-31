@@ -286,7 +286,7 @@ struct LineEditView: View {
             saved.groupName = chosenGroup
             BudgetEditor.apply(PlanOrder.placingLast(saved.id, in: lines.map(\.place)), to: lines)
         }
-        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }
 
@@ -472,6 +472,6 @@ struct GoalEditView: View {
             fund.fundTarget = item.target
         }
         if moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
-        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }

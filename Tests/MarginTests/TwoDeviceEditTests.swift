@@ -152,6 +152,48 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         #expect(truths.contains { abs(Self.total($0) - Self.total(onlyA)) < 0.02 }, "\(name): \(Self.total(onlyA)) not \(truths.map(Self.total))")
         #expect(truths.contains { Self.close($0, onlyA) }, "\(name): \(onlyA) not \(truths)")
     }
+    /// Edits both devices know of already count once, when each then makes one of its own.
+    nonisolated private static let after: [(name: String, first: [Op], a: [Op], b: [Op])] = [
+        ("a balance typed", [.typed("Home", 2000)], [.amount("Food", 700)], [.amount("Fun", 200)]),
+        ("a fund deleted", [.delete("Home", nil)], [.amount("Food", 700)], [.amount("Fun", 200)]),
+        ("a fund deleted into another", [.delete("Home", "Pet")], [.amount("Food", 700)], [.amount("Fun", 200)]),
+        ("a fund made a bill", [.kind("Home", .fixed)], [.amount("Food", 700)], [.typed("Pet", 50)]),
+        ("a new fund with a balance", [.add("Vacation", 100, .fund), .typed("Vacation", 900)], [.amount("Food", 700)], [.delete("Pet", nil)]),
+        ("an amount", [.amount("Rent", 1400)], [.delete("Home", nil)], [.delete("Pet", nil)]),
+        ("an amount and a balance", [.amount("Trip", 429), .typed("Car", 23)], [.amount("Rent", 1200)], [.kind("Home", .fixed)]),
+    ]
+    @Test(arguments: after.indices, [false, true]) func editsBothKnowCountOnce(index: Int, bFirst: Bool) throws {
+        let (name, first, onA, onB) = Self.after[index]; var r = Rng2(s: 0x1234567)
+        try Self.inTurns(name, [(first, []), bFirst ? (onB, onA) : (onA, onB), ([.amount("Gym", 90)], [.amount("Fun", 210)]), ([.typed("Car", 700)], [.typed("Trip", 20)])], &r)
+    }
+    @Test func randomEditsInTurns() throws {
+        for seed in 1...30 {
+            var r = Rng2(s: UInt64(seed * 1000 + 7) &* 0x9E3779B97F4A7C15 | 1), rounds: [([Op], [Op])] = [], a = ["Rent", "Food", "Car", "Trip"], b = ["Gym", "Fun", "Home", "Pet"]
+            for turn in 0..<4 {
+                func some(_ names: [String], _ tag: String) -> [Op] { Self.ops(names, tag + "\(turn) ", &r, 1) }
+                let onA = some(a, "A"), onB = some(b, "B"); rounds.append((onA, onB))
+                for op in onA + onB { switch op {
+                    case let .delete(name, _): a.removeAll { $0 == name }; b.removeAll { $0 == name }
+                    case let .rename(name, new): a = a.map { $0 == name ? new : $0 }; b = b.map { $0 == name ? new : $0 }
+                    default: break
+                } }
+            }
+            try Self.inTurns("seed \(seed): \(rounds)", rounds, &r)
+        }
+    }
+    /// In each round both edit without knowing of the other's edits of it, and then they sync.
+    private static func inTurns(_ name: String, _ rounds: [([Op], [Op])], _ r: inout Rng2) throws {
+        let a = try Dev(), b = try Dev(), one = try Dev(); try setUp(a, &r); for device in [b, one] { _ = try sync(a, device, Base()) }
+        var base = snapshot(a)
+        for (turn, (onA, onB)) in rounds.enumerated() {
+            for op in onA { try apply(op, a); try apply(op, one) }; for op in onB { try apply(op, b); try apply(op, one) }
+            for _ in 1...2 { base = try sync(a, b, base); try a.tidy(); try b.tidy() }
+            base = try sync(a, b, base)
+            let onlyA = try a.carry(), onlyB = try b.carry(), truth = try one.carry()
+            #expect(close(onlyA, onlyB) && close(onlyA, truth), "\(name), round \(turn + 1): \(onlyA) and \(onlyB) not \(truth)")
+            let left = [a, one].map { NetAssignment.leftToAssign(in: $0.context) }; #expect(abs(left[0] - left[1]) < 0.02, "\(name), round \(turn + 1): left \(left)")
+        }
+    }
     /// Different lines on each, at random. Once both know everything, one more edit changes nothing either.
     @Test(arguments: 1...3) func randomEditsToDifferentLines(count: Int) throws {
         for seed in 1...20 {
