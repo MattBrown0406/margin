@@ -277,8 +277,10 @@ struct LineEditView: View {
                 }
             }
             if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
-            if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
-            if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
+            if kind == .fund {
+                let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
+                BudgetEditor.balanceTyped(saved, was: held.map { $0 + recorded }, in: context)
+            }
         }
         let saved: BudgetCategory = made
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]
@@ -466,12 +468,12 @@ struct GoalEditView: View {
         }
         item.saved = total; item.target = goalTarget; item.targetDate = date; item.icon = icon
         // Keep the same-named sinking fund (the Peace Number) in step: they are one pot of money.
+        let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
         for fund in categories where fund.isFund && same(fund.name, new) {
             let held = fund.fundBalance
-            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held, in: context) }
+            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held + recorded, in: context) }
             fund.fundTarget = item.target
         }
-        if moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
         do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }

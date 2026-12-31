@@ -114,13 +114,14 @@ extension NetCarry {
         /// A pot's balance shows all that's in it: nothing the plan put there is still in the account, and what came back to it this month is there.
         mutating func allIsShown(in name: String, refunded: Double) {
             if refunded > 0 { carry.held[name, default: 0] += refunded; inPots += refunded }
+            carry.stillShown[name] = nil
             guard let unmoved = carry.unmoved[name], unmoved > 0 else { return }
             let from = min(unmoved, max(0, account)); carry.unmoved[name] = 0; account -= from; inPots += from
         }
         /// A line has a new name.
         mutating func rename(_ name: String, to new: String) {
             guard name != new else { return }
-            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: new) }
+            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.stillShown, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: new) }
             kept = kept.map { $0 == name ? new : $0 }; if taxLine == name { taxLine = new }
             if let month = gone.removeValue(forKey: name) { gone[new] = max(month, gone[new] ?? month) }
         }
@@ -132,7 +133,7 @@ extension NetCarry {
             if let month { gone[name] = month }
             switch end {
             case .pot(let other):
-                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: other) }
+                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.stillShown, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: other) }
                 if kept.contains(name), !kept.contains(other) { kept.append(other) }
             case .free, .kept:
                 let freed = max(0, min(held, fromNet[name] ?? 0, end == .free ? .infinity : carry.unmoved[name] ?? 0))
@@ -140,7 +141,7 @@ extension NetCarry {
                 // (What the plan had for it and nothing moved is in the account already.)
                 let there = min(held, max(0, carry.unmoved[name] ?? 0)); inPots -= held - there; account += freed - there
                 carry.paidWithin += max(0, potPaid[name] ?? 0)      // a refund of what it paid for comes back to Net
-                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: nil) }
+                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.stillShown, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: nil) }
             }
             kept.removeAll { $0 == name }; balance()
         }
@@ -176,7 +177,7 @@ extension NetCarry {
             for path in [\State.carry.money, \.carry.unspent, \.carry.paidOver, \.carry.paidWithin, \.account, \.inPots] {
                 state[keyPath: path] = abs(self[keyPath: path] - then[keyPath: path]) < 0.005 ? now[keyPath: path] : max(0, self[keyPath: path] + now[keyPath: path] - then[keyPath: path])
             }
-            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] {
+            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.stillShown, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] {
                 for name in Set(now[keyPath: path].keys).union(then[keyPath: path].keys) {
                     let change = (now[keyPath: path][name] ?? 0) - (then[keyPath: path][name] ?? 0)
                     guard abs(change) > 0.005 else { continue }
@@ -300,13 +301,16 @@ extension NetCarry {
         }
         private func combined(with other: Checkpoint, since base: Step) -> Checkpoint {
             var both = self; both.ownThen = ownThen ?? own; both.typedThen = typedThen ?? typedAt; both.state = state.adding(edits: other.state, since: base.state)
-            let bothEnded = base.own.keys.contains { own[$0] == nil && other.own[$0] == nil }
-            for name in Set(base.own.keys).union(other.own.keys) {
+            let ended = base.own.filter { own[$0.key] == nil && other.own[$0.key] == nil }
+            // What both put in another fund, as far as it's still in one here: this has it, wherever it went from there.
+            var twice = max(0, ended.values.reduce(0) { $0 + max(0, $1) } - max(0, base.own.values.reduce(0, +) - own.values.reduce(0, +)))
+            for name in Set(base.own.keys).union(other.own.keys).sorted() {
                 guard let now = other.own[name] else { both.own[name] = nil; both.typedAt[name] = nil; continue }
                 // Both put the same fund in this one: its balance came along once.
                 let mine = (own[name] ?? 0) - (base.own[name] ?? 0), theirs = now - (base.own[name] ?? 0)
-                if bothEnded, abs(mine - theirs) < 0.005 { continue }
-                both.own[name, default: 0] += theirs
+                if !ended.isEmpty, abs(mine - theirs) < 0.005 { twice -= max(0, theirs); continue }
+                let part = min(max(0, twice), max(0, theirs)); twice -= part
+                both.own[name, default: 0] += theirs - part
             }
             for (name, at) in other.typedAt where base.typedAt[name] != at { both.typedAt[name] = max(at, both.typedAt[name] ?? at) }
             return both

@@ -314,8 +314,7 @@ extension BudgetCategory {
         defer { if partly { other.fundBalanceDate = other.fundBalanceDate.map(FundBalance.partlyTyped) } }
         func isShown(_ entry: LedgerEntry, in fund: BudgetCategory) -> Bool { fund.fundBalanceDate.map { entry.date < $0 } ?? false }
         let calendar = Calendar.books, today = calendar.startOfDay(for: .now), tomorrow = calendar.endOfDay(for: .now), month = calendar.startOfMonth(for: .now), key = calendar.monthKey(for: .now)
-        let entries = plannedEntries(context).matchingRefunds(calendar: calendar).filter { $0.isPersonalExpense && $0.date < tomorrow }
-        func purchases(of fund: BudgetCategory) -> [LedgerEntry] { let plan = fund.planLine; return entries.filter { $0.category == fund.name && plan.planned(in: calendar.monthKey(for: $0.date)).isFund } }
+        func purchases(of fund: BudgetCategory) -> [LedgerEntry] { let plan = fund.planLine; return fundEntries(fund, in: context).filter { $0.date < tomorrow && ($0.category != fund.name || plan.planned(in: calendar.monthKey(for: $0.date)).isFund) } }
         guard (partly && other.fundBalanceDate != nil) || purchases(of: line).contains(where: { isShown($0, in: line) != isShown($0, in: other) }) else { return }
         let carry = NetAssignment.carry(in: context), lines = all(BudgetCategory.self, context), goals = all(SavingsGoal.self, context), saves = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue]
         var short = 0.0
@@ -522,16 +521,24 @@ extension BudgetCategory {
     /// new fund's, is what's in it now. A higher one may only add to the old figure, so purchases still to be taken off stay that way.
     /// - Parameter old: the balance before; nil for a line that wasn't a fund.
     static func balanceTyped(_ fund: BudgetCategory, was old: Double?, in context: ModelContext, now: Date = .now) {
-        let entries = plannedEntries(context).filter { $0.isPersonalExpense && $0.category == fund.name }
-        guard let typed = FundBalance.typed(fund.fundBalance, was: old, entries: entries, paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
+        guard let typed = FundBalance.typed(fund.fundBalance, was: old, entries: fundEntries(fund, in: context), paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
         fund.fundPaid = typed.paid; fund.fundBalanceDate = typed.asOf
+    }
+    /// A fund's purchases and refunds, with those of the funds that were put in it: its balance has theirs.
+    private static func fundEntries(_ fund: BudgetCategory, in context: ModelContext) -> [LedgerEntry] {
+        let gone = all(LineChange.self, context).deletedLines().filter { $0.entriesNow.map { same($0, fund.name) } ?? false }.map(\.line)
+        return plannedEntries(context).matchingRefunds().filter { entry in
+            guard entry.isPersonalExpense else { return false }
+            return entry.category == fund.name || gone.contains { $0.name == entry.category && $0.planned(in: Calendar.books.monthKey(for: entry.date)).isFund }
+        }
     }
     /// Money put in a fund or goal by hand that came out of this month's Net: recorded the way Assign Net does, so it isn't also
     /// counted as here. First what the fund's plan still wants this month, then extra.
     /// - Parameter left: what was left to assign before the balance changed.
-    static func recordMoved(_ amount: Double, to name: String, left: Double, in context: ModelContext, now: Date = .now) {
+    /// - Returns: what was recorded. A balance typed then is higher by that for no other reason.
+    @discardableResult static func recordMoved(_ amount: Double, to name: String, left: Double, in context: ModelContext, now: Date = .now) -> Double {
         let amount = (min(amount, left) * 100).rounded() / 100
-        guard amount > 0.005 else { return }
+        guard amount > 0.005 else { return 0 }
         let month = Calendar.books.startOfMonth(for: now), key = Calendar.books.monthKey(for: now), batch = UUID()
         let fund = all(BudgetCategory.self, context).first { $0.isFund && same($0.name, name) }, target = fund?.name ?? name
         let given = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == target }.reduce(0) { $0 + $1.amount }
@@ -540,6 +547,7 @@ extension BudgetCategory {
             let allocation = NetAllocation(batchID: batch, date: now, monthStart: month, target: target, kind: kind.rawValue, amount: value)
             allocation.byHand = true; context.insert(allocation)
         }
+        return amount
     }
 
     // MARK: iCloud
@@ -576,6 +584,12 @@ extension BudgetCategory {
         func renamed(_ name: String) -> String? { correction(name, renamesOnly: true) }
         for allocation in all(NetAllocation.self, context) where namesLine(allocation) {
             if let now = renamed(allocation.target) { allocation.target = now; changed = true }
+        }
+        // What was put in a fund that both devices moved into another, and one of them moved on from there: the older name may have won.
+        let funds = Set(lines.filter { !$0.isDeleted && $0.isFund }.map(\.name))
+        for allocation in all(NetAllocation.self, context) where !live.contains(allocation.target) && putInFund(allocation, allocation.target) && !goals.contains(where: { same($0.name, allocation.target) }) {
+            guard let gone = history.change(of: allocation.target), gone.removed, allocation.date <= gone.at, let now = history.current(allocation.target), funds.contains(now) else { continue }
+            allocation.target = now; changed = true
         }
         for settings in all(FinanceSettings.self, context) {
             if let now = renamed(settings.taxLineName) { settings.taxLineName = now; changed = true }

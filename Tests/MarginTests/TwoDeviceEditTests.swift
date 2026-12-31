@@ -188,6 +188,16 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         _ = try Self.sync(a, b, base); try a.tidy(); try b.tidy(); #expect(Self.close(try a.carry(), try b.carry())); #expect(abs(Self.total(try a.carry()) - Self.total(try one.carry())) < 0.02)
         #expect(abs(Self.total(NetAssignment.carry(in: a.context, now: next)) - Self.total(NetAssignment.carry(in: one.context, now: next))) < 0.02)
     }
+    /// One device put it in yet another fund from there: what both moved is where that one has it, once, next month as well.
+    @Test(arguments: 1...4, [false, true]) func theSameMergeAndOneMoreCountsOnce(seed: Int, bFirst: Bool) throws {
+        var r = Rng2(s: UInt64(seed) &* 0x9E3779B97F4A7C15 | 1); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        for name in ["Car", "Trip", "Home"] { try Self.apply(.typed(name, a.line(name)!.fundBalance), a) }
+        _ = try Self.sync(a, one, Base()); let base = try Self.sync(a, b, Base()), next = Calendar.books.date(byAdding: .month, value: 1, to: Calendar.books.startOfMonth(for: .now))!
+        for device in bFirst ? [b, a, one] : [a, b, one] { try Self.apply(.delete("Car", "Trip"), device); if device !== b { try Self.apply(.delete("Trip", "Home"), device) } }
+        var known = base; for _ in 1...2 { known = try Self.sync(a, b, known); try a.tidy(); try b.tidy() }
+        let truth = Self.total(NetAssignment.carry(in: one.context, now: next))
+        for device in [a, b] { let has = Self.total(NetAssignment.carry(in: device.context, now: next)); #expect(abs(has - truth) < 0.02, "\(has) not \(truth)") }
+    }
     /// Edits both devices know of already count once, when each then makes one of its own.
     nonisolated private static let after: [(name: String, first: [Op], a: [Op], b: [Op])] = [
         ("a balance typed", [.typed("Home", 2000)], [.amount("Food", 700)], [.amount("Fun", 200)]),
