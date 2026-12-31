@@ -386,11 +386,11 @@ struct PlanView: View {
             ForEach(categories.filter { $0.dueDay != nil && !$0.isFund && $0.name.caseInsensitiveCompare(taxLine) != .orderedSame }.sorted { ($0.dueDay ?? 0) < ($1.dueDay ?? 0) }) { bill in
                 // Net of refunds: a credit alone (or a charge fully refunded) doesn't mean the bill was paid.
                 let paidAmount = BillPayments.paid(bill.name, dueDay: bill.dueDay ?? 1, planned: bill.monthlyLimit, in: .now, entries: entries, now: .now)
-                let paid = paidAmount > 0.005
+                let paid = BillPayments.isPaid(paidAmount, planned: bill.monthlyLimit)
                 HStack(spacing: 12) {
                     VStack { Text("DUE").font(.caption2.bold()); Text("\(bill.dueDay ?? 0)").font(.title3.bold()) }
                         .frame(width: 48, height: 48).background(paid ? Color.marginMint.opacity(0.35) : Color.marginInk, in: RoundedRectangle(cornerRadius: 13)).foregroundStyle(paid ? Color.marginInk : Color.white)
-                    VStack(alignment: .leading) { Text(bill.name).bold(); Text(paid ? "Paid \(paidAmount.money)" : "Upcoming").font(.caption).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading) { Text(bill.name).bold(); Text(paid ? "Paid \(paidAmount.money)" : paidAmount > 0.005 ? "Paid \(paidAmount.money) so far" : "Upcoming").font(.caption).foregroundStyle(.secondary) }
                     Spacer(); Text(bill.monthlyLimit.money).bold()
                 }.accessibilityElement(children: .combine).marginCard()
             }
@@ -584,9 +584,7 @@ struct ActivityView: View {
     /// Deleting a bank import also skips it, so the next sync doesn't offer it again.
     private func delete(at offsets: IndexSet) {
         let removed = offsets.map { filtered[$0] }
-        var skipped = (try? JSONDecoder().decode([String].self, from: Data(skippedJSON.utf8))) ?? []
-        skipped += removed.compactMap(\.externalID)
-        if let data = try? JSONEncoder().encode(Array(Set(skipped)).sorted()), let value = String(data: data, encoding: .utf8) { skippedJSON = value }
+        let imported = removed.compactMap(\.externalID)
         // Deleting a booking's payment must not make it vanish from the forecast (a paid booking with no Gross
         // expects nothing more):
         // - its only payment is gone: back to booked;
@@ -639,6 +637,9 @@ struct ActivityView: View {
         orphaned.forEach(context.delete)
         BudgetEditor.deleting(removed, in: context)
         removed.forEach(context.delete); problem = BudgetEditor.saveProblem(context)
+        guard problem == nil, !imported.isEmpty else { return }
+        let skipped = (try? JSONDecoder().decode([String].self, from: Data(skippedJSON.utf8))) ?? []
+        if let data = try? JSONEncoder().encode(Array(Set(skipped + imported)).sorted()), let value = String(data: data, encoding: .utf8) { skippedJSON = value }
     }
 }
 

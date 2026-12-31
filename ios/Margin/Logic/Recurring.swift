@@ -67,7 +67,16 @@ enum BillPayments {
     /// planned amount, so a small charge in the same category isn't taken for the bill.
     static func early(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double {
         let start = calendar.startOfMonth(for: month), paid = total(category, from: window(dueDay, before: start, calendar), to: start, entries, now, calendar)
-        return paid > 0.005 && paid >= planned / 2 ? paid : 0
+        return isPaid(paid, planned: planned) ? paid : 0
+    }
+    /// At least half of what's planned, since bills vary. Less than that is a part payment, or something small in the same category: the rest is still due.
+    static func isPaid(_ paid: Double, planned: Double) -> Bool { paid > 0.005 && paid >= planned / 2 }
+    /// What's left of each listed bill after a part payment.
+    static func lessPartPayments(_ upcoming: [UpcomingCharge], bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> [UpcomingCharge] {
+        upcoming.map { charge in
+            guard charge.isBudgetBill, let bill = bills.first(where: { $0.name == charge.name }) else { return charge }
+            var rest = charge; rest.amount = max(0, charge.amount - max(0, paid(bill.name, dueDay: bill.dueDay, planned: bill.amount, in: charge.date, entries: entries, now: now, calendar: calendar))); return rest
+        }.filter { $0.amount > 0.005 }
     }
 
     /// Posted so far, net of refunds, toward the bill due in `month`: paid early, or paid that month — except a payment

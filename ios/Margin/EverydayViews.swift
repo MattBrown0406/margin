@@ -300,7 +300,13 @@ struct JobTaxSetAsideRow: View {
 enum Reminders {
     static let prefix = "margin."
 
+    @MainActor private static var last: Task<Void, Never>?
+    /// One at a time: an earlier run that finishes later would remove what this one just added.
     @MainActor static func reschedule(context: ModelContext, now: Date = .now) async {
+        let before = last, run = Task { await before?.value; await rebuild(context: context, now: now) }
+        last = run; await run.value
+    }
+    @MainActor private static func rebuild(context: ModelContext, now: Date) async {
         let center = UNUserNotificationCenter.current()
         let ours = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
         // Asked for before anything is read: while waiting, a sync can delete a record that's been read already.
@@ -319,7 +325,7 @@ enum Reminders {
         let entries = transactions.ledgerEntries
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now) > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.isPaid(BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now), planned: c.monthlyLimit))
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }

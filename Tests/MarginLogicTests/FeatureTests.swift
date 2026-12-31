@@ -45,6 +45,13 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         let parts = PurchaseSplit.parts(amount: -50, category: "Groceries", stored: stored([("Fuel", -1500)]), scope: "personal")
         #expect(parts.map(\.cents) == [-3500, -1500])
     }
+    /// Less than half of a bill is a part payment: the rest is still due.
+    @Test(arguments: [(200.0, [800.0]), (500, []), (0, [1000])]) func aPartPaymentLeavesTheRestDue(paid: Double, due: [Double]) {
+        let now = d(2026, 12, 10), entries = [spend(paid, "Rent", d(2026, 12, 5))]
+        let bills = [(name: "Rent", dueDay: 28, amount: 1000.0, paidThisMonth: BillPayments.isPaid(BillPayments.paid("Rent", dueDay: 28, planned: 1000, in: now, entries: entries, now: now, calendar: utc), planned: 1000))]
+        let upcoming = RecurringDetector.upcoming(recurring: [], bills: bills, now: now, until: d(2026, 12, 30), calendar: utc)
+        #expect(BillPayments.lessPartPayments(upcoming, bills: bills, entries: entries, now: now, calendar: utc).map(\.amount) == due)
+    }
     @Test func everyCategoryTotalHonorsTheSplit() {
         let day = d(2026, 12, 10), whole = spend(100, "Groceries", day, title: "Costco")
         let entries = whole.split(stored([("Mortgage", 4000)]))

@@ -229,8 +229,12 @@ private struct BankReviewCache: Codable {
     /// Called when Plaid Link succeeds. Update mode repairs an existing Item, so there is nothing to exchange.
     func completeLink(publicToken: String, institutionName: String) async {
         linkToken = nil
-        if let itemID = repairingItemID, let connection = connections.first(where: { $0.itemId == itemID }) { repairingItemID = nil; await sync(connection); return }
-        repairingItemID = nil
+        let repaired = repairingItemID; repairingItemID = nil
+        if let repaired {
+            // Gone meanwhile: another device disconnected it.
+            guard let connection = connections.first(where: { $0.itemId == repaired }) else { errorMessage = "That bank is no longer connected. Connect it again to keep importing."; return }
+            await sync(connection); return
+        }
         guard let api else { errorMessage = Self.sessionEnded; return }
         await work {
             _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self)
