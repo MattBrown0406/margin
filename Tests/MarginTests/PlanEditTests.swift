@@ -514,6 +514,23 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         now(100, "Car"); let start = try left(), before = try nextMonth(); try type(amount, car, moved: amount); #expect(try left() == start - amount)
         let next = NetAssignment.carry(in: context, now: month(1)); #expect(abs(total(next) - before) < 0.02); #expect(abs((next.held["Car"] ?? 0) - amount) < 0.02)
     }
+    /// Its balance shows nothing, but the plan had put something in it, so it did pay for what was bought: nothing's lost when it's raised.
+    @Test(arguments: [100.0, 200, 250], [1, 2]) func raisingAFundWhosePlanPaid(bought: Double, months: Int) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 100, .fund); for back in 1...months { net(1400, back); buy(1000, "Rent", back) }; net(1400, 0)
+        now(bought, "Car"); let start = try left(), before = try nextMonth(); try type(80, car, moved: 80); let after = try left()
+        // What's left of this month's plan isn't counted once a balance is typed, until its Net is assigned (README).
+        #expect(after <= start - 80 && after >= start - 180); let next = try nextMonth(); #expect(next <= before + 0.02 && next >= before - 20.02, "\(next) not \(before)")
+    }
+    /// Two phones rename a fund differently before they sync, or one renames it and the other puts it in another fund. Its money is there once.
+    @Test(arguments: [(false, false), (true, false), (true, true)]) func changedDifferentlyOnTwoPhones(deleted: Bool, theirs: Bool) throws {
+        line("Rent", 1000, .fixed); let trip = line("Trip", 100, .fund), car = line("Car", 50, .fund); for back in [2, 1] { net(1250, back); buy(1000, "Rent", back); give(100, trip, back); give(50, car, back) }; net(1200, 0); try context.save()
+        let start = try left(); BudgetEditor.rename(trip, to: "Travel", in: context); try context.save(); #expect(try left() == start)
+        let other = LineChange(kind: .line, from: "Trip", to: deleted ? "Car" : "Holiday", removed: deleted); other.changedAt = .now.addingTimeInterval(60); context.insert(other)
+        if deleted { car.fundBalance += trip.fundBalance; context.delete(trip) } else { trip.name = "Holiday" }
+        if theirs { for allocation in try all(NetAllocation.self) where allocation.target == "Travel" { allocation.target = "Car" } }; try context.save()
+        _ = BudgetEditor.tidy(lines: try all(BudgetCategory.self), goals: [], transactions: try all(Transaction.self), changes: try all(LineChange.self), in: context); try context.save()
+        #expect(try left() == start); let carry = try carried(); #expect(abs(carry.held.values.reduce(0, +) - 300) < 0.02, "\(carry.held)")
+    }
     /// Bought last month, brought back this month, and then the fund is put in another one, whose balance knew of last month's purchases: the refund is there once.
     @Test func mergingAfterAReturnCountsItOnce() throws {
         line("Rent", 1000, .fixed); line("Food", 500); let gifts = line("Gifts", 100, .fund, balance: 300), home = line("Home", 200, .fund, balance: 300); net(1800, 1); give(100, gifts, 1); give(200, home, 1)

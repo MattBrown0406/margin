@@ -522,11 +522,29 @@ extension BudgetCategory {
     /// - Parameter held: the balance before; nil for a line that wasn't a fund.
     /// - Parameter moved: how much of the rise was recorded as Net put in it (`recordMoved`).
     static func balanceTyped(_ fund: BudgetCategory, was held: Double?, moved: Double = 0, in context: ModelContext, now: Date = .now) {
-        // (An empty fund didn't pay for what was bought from it: what's moved in now is only what it has from here on.)
-        let entries = fundEntries(fund, in: context), end = Calendar.books.endOfDay(for: now), unseen = entries.filter { entry in entry.date < end && fund.fundBalanceDate.map { entry.date >= $0 } ?? true }.total
-        let old = held.map { $0 > 0.005 || unseen < 0.005 ? $0 + moved : $0 }
-        guard let typed = FundBalance.typed(fund.fundBalance, was: old, entries: entries, paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
+        let calendar = Calendar.books, month = calendar.startOfMonth(for: now), entries = fundEntries(fund, in: context)
+        let unseen = entries.filter { entry in entry.date < calendar.endOfDay(for: now) && fund.fundBalanceDate.map { entry.date >= $0 } ?? true }
+        var old = held.map { $0 + moved }, pays = 0.0
+        if let held, held < 0.005, moved > 0.005, unseen.total > 0.005 {
+            // It paid for what was bought this month with what the records and the plan had put in it (the balance didn't show that). If
+            // that wasn't enough, the rest was paid with something else: what's moved in now is only what it has from here on.
+            let had = hadBefore(moved, in: fund, showing: held, in: context, now: now)
+            if had.all < 0.005 || (had.all < unseen.total - 0.005 && unseen.allSatisfy { $0.date >= month }) { old = held; pays = had.recorded }
+        }
+        guard var typed = FundBalance.typed(fund.fundBalance, was: old, entries: entries, paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
+        if pays > 0.005 { typed.paid[calendar.monthKey(for: now), default: 0] += (pays * 100).rounded() / 100 }
         fund.fundPaid = typed.paid; fund.fundBalanceDate = typed.asOf
+    }
+    /// What a fund whose balance shows nothing had before `moved` was put in it: recorded (from earlier months, and Net assigned to it),
+    /// and in all, with what this month's plan has for it.
+    private static func hadBefore(_ moved: Double, in fund: BudgetCategory, showing held: Double, in context: ModelContext, now: Date) -> (recorded: Double, all: Double) {
+        let balance = fund.fundBalance; fund.fundBalance = held; defer { fund.fundBalance = balance }
+        let key = Calendar.books.monthKey(for: now), put = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.target == fund.name }
+        func given(_ kind: AllocationTarget.Kind) -> Double { put.filter { $0.kind == kind.rawValue }.reduce(0) { $0 + $1.amount } }
+        // (What's moved in counts toward the plan first.)
+        let planned = given(.fund), extra = given(.extra), before = max(0, planned + extra - moved), extraBefore = max(0, extra - max(0, moved - planned))
+        let recorded = max(0, (NetAssignment.carry(in: context, now: now).canPay[fund.name] ?? 0) + before)
+        return (recorded, recorded - before + max(before, max(planned, fund.monthlyLimit) + extraBefore))
     }
     /// A fund's purchases and refunds, with those of the funds that were put in it: its balance has theirs.
     private static func fundEntries(_ fund: BudgetCategory, in context: ModelContext) -> [LedgerEntry] {
@@ -589,10 +607,12 @@ extension BudgetCategory {
         for allocation in all(NetAllocation.self, context) where namesLine(allocation) {
             if let now = renamed(allocation.target) { allocation.target = now; changed = true }
         }
-        // What was put in a fund that both devices moved into another, and one of them moved on from there: the older name may have won.
+        // What was put in a fund that both devices moved into another, and one of them moved on from there (or that one renamed, and the
+        // other moved into another): the older name may have won.
         let funds = Set(lines.filter { !$0.isDeleted && $0.isFund }.map(\.name))
         for allocation in all(NetAllocation.self, context) where !live.contains(allocation.target) && putInFund(allocation, allocation.target) && !goals.contains(where: { same($0.name, allocation.target) }) {
-            guard let gone = history.change(of: allocation.target), gone.removed, allocation.date <= gone.at, let now = history.current(allocation.target), funds.contains(now) else { continue }
+            if let gone = history.change(of: allocation.target), !gone.removed || allocation.date > gone.at { continue }
+            guard let now = history.potNow(for: allocation.target, live: live), funds.contains(now) else { continue }
             allocation.target = now; changed = true
         }
         for settings in all(FinanceSettings.self, context) {

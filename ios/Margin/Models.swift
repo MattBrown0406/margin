@@ -218,11 +218,11 @@ extension Array where Element == LineChange {
     }
     /// What became of a fund that isn't one any more.
     func potEnds(lines: [PlanLine], goals: [String]) -> (String) -> PotEnd {
-        let history = history()
+        let history = history(), live = Set(lines.map(\.name))
         func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
         return { name in
             if !lines.contains(where: { $0.isFund && same($0.name, name) }), goals.contains(where: { same($0, name) }) { return .kept }
-            guard let now = history.current(name) else { return .free }
+            guard let now = history.potNow(for: name, live: live) else { return .free }
             if let fund = lines.first(where: { $0.isFund && same($0.name, now) }) { return .pot(fund.name) }
             return history.current(name, renamesOnly: true) != nil && goals.contains { same($0, now) } ? .kept : .free
         }

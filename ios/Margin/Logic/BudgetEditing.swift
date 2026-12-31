@@ -68,6 +68,14 @@ struct LineHistory: Equatable {
         return now
     }
 
+    /// Where a fund's money went that was last known by this name. The other device may have renamed it differently, or put it in another
+    /// one, under the name it had before: then nothing leads on from this one.
+    func potNow(for name: String, live: Set<String>) -> String? {
+        if let now = lineNow(for: name, live: live) { return now }
+        guard change(of: name) == nil else { return current(name) }
+        return all.filter { !$0.removed && $0.to?.caseInsensitiveCompare(name) == .orderedSame }.sorted { ($0.at, $0.from) > ($1.at, $1.from) }.lazy.compactMap { self.current($0.from) }.first
+    }
+
     /// The live line a name leads to. Two devices can rename one line differently before they sync: iCloud keeps one of the
     /// names, not always the newer one, so when the newest change leads to no line, the other device's name is tried.
     func lineNow(for name: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
