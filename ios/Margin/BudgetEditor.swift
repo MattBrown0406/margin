@@ -140,10 +140,10 @@ extension BudgetCategory {
         }
         // Where a deleted fund's balance went is in the other's now: not something new.
         if !gone.isEmpty {
-            // If the balances were brought up to date for that, they have what the plan or a refund had put in either fund, too.
-            let raised = after.balancesAt.filter { abs($0.value.timeIntervalSince(before.balancesAt[$0.key] ?? .distantPast)) > 1 }.keys, refunded = raised.isEmpty ? [:] : NetCarry.carry(before, checkpoints: points, ended: ended, now: now).refunded
-            // (Only partly typed, it's followed from the months, which have the refund.)
-            for name in raised { let byMonths = FundBalance.isPartlyTyped(after.balancesAt[name]); for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name, refunded: byMonths ? 0 : refunded[name] ?? 0) } }
+            // If the balances were brought up to date for that, they have what the plan had put in either fund, too.
+            // (And this month's refunds: `follow` adds those itself.)
+            let raised = after.balancesAt.filter { abs($0.value.timeIntervalSince(before.balancesAt[$0.key] ?? .distantPast)) > 1 }.keys
+            for name in raised { for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name) } }
             begun.own = after.own(since: key); begun.typedAt = after.balancesAt
         }
         for line in lines where was[line.id]?.isFund == true && !line.isFund && endedNow(line.name) == .free {
@@ -519,9 +519,13 @@ extension BudgetCategory {
 
     /// Notes that a fund's balance was typed, so purchases it already reflects aren't taken off again (`NetCarry`). A lower balance, or a
     /// new fund's, is what's in it now. A higher one may only add to the old figure, so purchases still to be taken off stay that way.
-    /// - Parameter old: the balance before; nil for a line that wasn't a fund.
-    static func balanceTyped(_ fund: BudgetCategory, was old: Double?, in context: ModelContext, now: Date = .now) {
-        guard let typed = FundBalance.typed(fund.fundBalance, was: old, entries: fundEntries(fund, in: context), paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
+    /// - Parameter held: the balance before; nil for a line that wasn't a fund.
+    /// - Parameter moved: how much of the rise was recorded as Net put in it (`recordMoved`).
+    static func balanceTyped(_ fund: BudgetCategory, was held: Double?, moved: Double = 0, in context: ModelContext, now: Date = .now) {
+        // (An empty fund didn't pay for what was bought from it: what's moved in now is only what it has from here on.)
+        let entries = fundEntries(fund, in: context), end = Calendar.books.endOfDay(for: now), unseen = entries.filter { entry in entry.date < end && fund.fundBalanceDate.map { entry.date >= $0 } ?? true }.total
+        let old = held.map { $0 > 0.005 || unseen < 0.005 ? $0 + moved : $0 }
+        guard let typed = FundBalance.typed(fund.fundBalance, was: old, entries: entries, paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
         fund.fundPaid = typed.paid; fund.fundBalanceDate = typed.asOf
     }
     /// A fund's purchases and refunds, with those of the funds that were put in it: its balance has theirs.

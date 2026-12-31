@@ -279,7 +279,7 @@ struct LineEditView: View {
             if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
             if kind == .fund {
                 let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
-                BudgetEditor.balanceTyped(saved, was: held.map { $0 + recorded }, in: context)
+                BudgetEditor.balanceTyped(saved, was: held, moved: recorded, in: context)
             }
         }
         let saved: BudgetCategory = made
@@ -471,7 +471,7 @@ struct GoalEditView: View {
         let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
         for fund in categories where fund.isFund && same(fund.name, new) {
             let held = fund.fundBalance
-            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held + recorded, in: context) }
+            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held, moved: recorded, in: context) }
             fund.fundTarget = item.target
         }
         do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }

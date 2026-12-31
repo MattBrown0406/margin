@@ -244,7 +244,7 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         line("Rent", 1000, .fixed); let car = line("Car", 0, .fund, balance: 300); car.fundBalanceDate = month(-1); net(2000, 0); try context.save()
         func at(_ day: Double) -> Date { month(0).addingTimeInterval(day * 86_400 + 43_200) }
         let before = try left()
-        BudgetEditor.edit(in: context, now: at(4)) { car.fundBalance = 400; let moved = BudgetEditor.recordMoved(100, to: "Car", left: before, in: context, now: at(4)); BudgetEditor.balanceTyped(car, was: 300 + moved, in: context, now: at(4)) }
+        BudgetEditor.edit(in: context, now: at(4)) { car.fundBalance = 400; let moved = BudgetEditor.recordMoved(100, to: "Car", left: before, in: context, now: at(4)); BudgetEditor.balanceTyped(car, was: 300, moved: moved, in: context, now: at(4)) }
         buy(50, "Car", 0, day: 9)
         BudgetEditor.edit(in: context, now: at(10)) { car.fundBalance = 350; BudgetEditor.balanceTyped(car, was: 400, in: context, now: at(10)) }
         #expect(try left() == before - 100)
@@ -395,7 +395,7 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
     /// Net put in the fund by hand and spent isn't there to give back either, whether or not the balance was typed again.
     @Test(arguments: [0.0, 600, 350], [false, true]) func undoingWhatWasPutInByHandLeavesWhatWasSpent(bought: Double, typed: Bool) throws {
         line("Rent", 1000, .fixed); let car = line("Car", 0, .fund, balance: 200); car.fundBalanceDate = month(-1); net(2650, 0); let start = try left()
-        BudgetEditor.edit(in: context) { car.fundBalance = 600; let moved = BudgetEditor.recordMoved(400, to: "Car", left: start, in: context); BudgetEditor.balanceTyped(car, was: 200 + moved, in: context) }
+        BudgetEditor.edit(in: context) { car.fundBalance = 600; let moved = BudgetEditor.recordMoved(400, to: "Car", left: start, in: context); BudgetEditor.balanceTyped(car, was: 200, moved: moved, in: context) }
         #expect(try left() == start - 400); if bought > 0 { context.insert(Transaction(title: "Car", amount: bought, date: .now, category: "Car", ledgerScope: "personal")) }
         if typed, bought > 0 { BudgetEditor.edit(in: context) { car.fundBalance = 600 - bought; BudgetEditor.balanceTyped(car, was: 600, in: context) } }
         // Undone again, as the button is still there while part of it stays: nothing more comes back.
@@ -409,7 +409,7 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         line("Rent", 1000, .fixed); let car = line("Car", 200, .fund, balance: 200); car.fundBalanceDate = month(-1); net(2650, 0); let start = try left()
         func type(_ balance: Double, fromNet: Bool) throws {
             let was = car.fundBalance, here = try left()
-            BudgetEditor.edit(in: context) { car.fundBalance = balance; let moved = fromNet ? BudgetEditor.recordMoved(balance - was, to: "Car", left: here, in: context) : 0; BudgetEditor.balanceTyped(car, was: was + moved, in: context) }
+            BudgetEditor.edit(in: context) { car.fundBalance = balance; let moved = fromNet ? BudgetEditor.recordMoved(balance - was, to: "Car", left: here, in: context) : 0; BudgetEditor.balanceTyped(car, was: was, moved: moved, in: context) }
         }
         for raise in raises { try type(raise, fromNet: true) }
         #expect(try all(NetAllocation.self).count == 2); #expect(try left() == start - 400)
@@ -491,7 +491,7 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
     /// As the forms do it: `moved` of it came from this month's Net.
     private func type(_ balance: Double, _ fund: BudgetCategory, moved: Double = 0) throws {
         let was = fund.fundBalance, here = try left()
-        BudgetEditor.edit(in: context) { fund.fundBalance = balance; let moved = moved > 0 ? BudgetEditor.recordMoved(moved, to: fund.name, left: here, in: context) : 0; BudgetEditor.balanceTyped(fund, was: was + moved, in: context) }
+        BudgetEditor.edit(in: context) { fund.fundBalance = balance; let moved = moved > 0 ? BudgetEditor.recordMoved(moved, to: fund.name, left: here, in: context) : 0; BudgetEditor.balanceTyped(fund, was: was, moved: moved, in: context) }
         try context.save()
     }
     /// Bought and brought back before the balance was typed again: raising it then puts in what it's raised by, not the refund.
@@ -507,6 +507,35 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         buy(200, "Car", 2).title = "Tires"; buy(-200, "Car", 1).title = "Tires"
         now(127, "Car"); let has = try #require(try carried().held["Car"]), start = try left(), before = try nextMonth(); #expect(has == 600)
         try type(has + 200 - 127, car); #expect(try left() == start); let after = try nextMonth(); #expect(abs(after - before) < 0.02, "\(after) not \(before)")
+    }
+    /// Net put in a fund that had nothing left is only there from then on: it didn't pay for what was bought before.
+    @Test(arguments: [50.0, 150], [true, false]) func raisingAnEmptyFundFromNet(by amount: Double, typedBefore: Bool) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 0, .fund); if typedBefore { car.fundBalanceDate = month(-1) }; net(2400, 0)
+        now(100, "Car"); let start = try left(), before = try nextMonth(); try type(amount, car, moved: amount); #expect(try left() == start - amount)
+        let next = NetAssignment.carry(in: context, now: month(1)); #expect(abs(total(next) - before) < 0.02); #expect(abs((next.held["Car"] ?? 0) - amount) < 0.02)
+    }
+    /// Bought last month, brought back this month, and then the fund is put in another one, whose balance knew of last month's purchases: the refund is there once.
+    @Test func mergingAfterAReturnCountsItOnce() throws {
+        line("Rent", 1000, .fixed); line("Food", 500); let gifts = line("Gifts", 100, .fund, balance: 300), home = line("Home", 200, .fund, balance: 300); net(1800, 1); give(100, gifts, 1); give(200, home, 1)
+        gifts.fundBalanceDate = day(3, 1); buy(120, "Gifts", on: day(9, 1)); buy(50, "Home", on: day(11, 1)); home.fundBalance = 450; try context.save(); BudgetEditor.balanceTyped(home, was: 500, in: context, now: day(11, 1)); buy(1000, "Rent", 1); buy(500, "Food", 1)
+        net(2000, 0); assigned(gifts); assigned(home); context.insert(Transaction(title: "Tires", amount: -120, date: .now, category: "Gifts", ledgerScope: "personal")); try context.save()
+        let before = total(try carried()), start = try left(), next = try nextMonth(); BudgetEditor.delete(gifts, movingTo: home, in: context)
+        #expect(home.fundBalance == 1150); let after = total(try carried()); #expect(abs(after - before) < 0.02, "\(after) not \(before)"); #expect(abs(try nextMonth() - next) < 0.02); #expect(try left() == start)
+        try type(1250, home, moved: 100); #expect(try left() == start - 100)
+    }
+    /// Part of what was bought last month is brought back, and the balance raised a few times before anyone types either in it: each adds what it's raised by.
+    @Test func raisingAFundAgainAndAgainAfterAPartReturn() throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 200, .fund, balance: 300); car.fundBalanceDate = month(-2); net(1200, 1); buy(1000, "Rent", 1); give(200, car, 1); net(1200, 0); assigned(car)
+        buy(200, "Car", on: day(5, 1)); now(-50, "Car"); let before = try nextMonth()
+        for times in 1...3 { try type(car.fundBalance + 30, car); let after = try nextMonth(); #expect(abs(after - before - 30 * Double(times)) < 0.02, "\(after) not \(before + 30 * Double(times))") }
+    }
+    /// The plan was edited, money was taken out by hand, something the balance shows was bought is brought back, and then all of it is spent: the refund went with it.
+    @Test func spendingAReturnThatWasInTheBalance() throws {
+        line("Rent", 1000, .fixed); let food = line("Food", 100), car = line("Car", 0, .fund, balance: 3000); for back in [2, 1] { net(1100, back); buy(1000, "Rent", back); buy(100, "Food", back) }; try context.save()
+        BudgetEditor.edit(in: context, now: day(3, 1)) { BudgetEditor.keepPast(of: food); food.monthlyLimit = 99 }
+        func typed(_ balance: Double, _ on: Date) { let was = car.fundBalance; car.fundBalance = balance; BudgetEditor.balanceTyped(car, was: was, in: context, now: on) }
+        typed(2000, day(4, 1)); buy(700, "Car", on: day(9, 1)); try context.save(); typed(1300, day(9, 1)); buy(-700, "Car", on: day(12, 1)); buy(2000, "Car", on: day(14, 1))
+        let held = try carried().held["Car"] ?? 0; #expect(abs(held) < 0.02, "\(held)")
     }
     private func day(_ day: Double, _ back: Int = 0) -> Date { month(-back).addingTimeInterval(day * 86_400 + 43_200) }
     private func buy(_ amount: Double, _ name: String, on date: Date) { context.insert(Transaction(title: "Tires", amount: amount, date: date, category: name, ledgerScope: "personal")) }

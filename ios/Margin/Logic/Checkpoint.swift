@@ -111,9 +111,8 @@ extension NetCarry {
             guard let value = self[keyPath: path].removeValue(forKey: name), let other else { return }
             self[keyPath: path][other, default: 0] += value
         }
-        /// A pot's balance shows all that's in it: nothing the plan put there is still in the account, and what came back to it this month is there.
-        mutating func allIsShown(in name: String, refunded: Double) {
-            if refunded > 0 { carry.held[name, default: 0] += refunded; inPots += refunded }
+        /// A pot's balance shows all that's in it: nothing the plan put there is still in the account.
+        mutating func allIsShown(in name: String) {
             carry.stillShown[name] = nil
             guard let unmoved = carry.unmoved[name], unmoved > 0 else { return }
             let from = min(unmoved, max(0, account)); carry.unmoved[name] = 0; account -= from; inPots += from

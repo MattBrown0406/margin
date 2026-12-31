@@ -494,9 +494,9 @@ enum NetCarry {
             let added = (assigned.filter { $0.kind == extra || $0.kind == toFund } + moved).filter { $0.target == pot.name && ($0.date ?? .distantPast) >= at && ($0.date ?? thisMonth) < thisMonth }
             var most = max(0, typed - added.reduce(0) { $0 + $1.amount }), least = most, paidSince = 0.0, short = (month: "", amount: 0.0)
             let changes = added.map { (date: calendar.startOfDay(for: $0.date ?? at), in: $0.amount, out: 0.0, turn: 0) }
-                + (potPurchases[pot.name] ?? []).filter { $0.date < thisMonth && !reflected($0) && !wentToNet($0) }.map { (date: $0.date, in: 0.0, out: $0.amount, turn: $0.amount > 0 ? 1 : $0.undoesPurchase(before: calendar.startOfMonth(for: $0.date)) ? 0 : 2) }
+                + (potPurchases[pot.name] ?? []).filter { $0.date < thisMonth && !reflected($0) && !wentToNet($0) }.map { (date: $0.date, in: 0.0, out: $0.amount, turn: $0.amount > 0 ? 1 : $0.undoesPurchase(before: max(at, calendar.startOfMonth(for: $0.date))) ? 0 : 2) }
             // Within a month, what's put in pays for its purchases whichever came first, as it does while the month lasts (`Affordability.spokenFor`).
-            // A refund of one of them comes after it, and first undoes what the fund couldn't pay for.
+            // A refund of one of them comes after it, and first undoes what the fund couldn't pay for. (Not of one the balance reflects: the fund paid for that.)
             for change in changes.sorted(by: { (calendar.startOfMonth(for: $0.date), $0.turn, $0.date) < (calendar.startOfMonth(for: $1.date), $1.turn, $1.date) }) {
                 let month = calendar.monthKey(for: change.date); if short.month != month { short = (month, 0) }
                 if change.out < 0 { let undone = change.turn == 2 ? min(-change.out, short.amount) : 0; short.amount -= undone; let back = min(-change.out - undone, paidSince); most -= change.out; least += back; paidSince -= back; continue }
@@ -607,10 +607,11 @@ enum FundBalance {
     static func typed(_ balance: Double, was old: Double?, entries: [LedgerEntry], paid: [String: Double], asOf: Date?, now: Date, calendar: Calendar = .books) -> (paid: [String: Double], asOf: Date?)? {
         if let old, abs(balance - old) < 0.005 { return nil }
         let today = calendar.startOfDay(for: now), tomorrow = calendar.endOfDay(for: now), entries = entries.filter { $0.date < tomorrow }
-        var paid = paid, unexplained = 0.0
+        var paid = paid, unexplained = 0.0, broughtBack: [(month: String, amount: Double)] = []
         if let old {
             // The fund paid for them as far as its balance came down, and a refund went into it as far as it's higher than those purchases
             // would have left it. Today's count again: the balance may have been typed between two of them.
+            // (Purchases of more than the balance were paid with what the plan put in as well, which the balance didn't show.)
             let recent = entries.filter { entry in entry.date >= today || asOf.map { entry.date >= $0 } ?? true }
             func isShown(_ date: Date) -> Bool { asOf.map { date < $0 } ?? false }
             var bought = recent.filter { $0.amount > 0 }, refunds: [LedgerEntry] = [], payable = old
@@ -619,13 +620,13 @@ enum FundBalance {
                 guard !isShown(refund.date), let on = refund.refundOf, let whole = refund.refundOfAmount, !isShown(on), let index = bought.firstIndex(where: { $0.date == on && abs($0.amount - whole) < 0.005 || $0.date == on && $0.amount >= -refund.amount - 0.005 }) else { refunds.append(refund); continue }
                 bought[index].amount += refund.amount
                 let paidFor = calendar.monthKey(for: on), back = calendar.monthKey(for: refund.date), part = min(payable, -refund.amount)
-                if paidFor != back { paid[paidFor, default: 0] += part; paid[back, default: 0] -= part; payable -= part }
+                if paidFor != back { broughtBack += [(paidFor, part), (back, -part)]; payable -= part }
             }
             let key = calendar.monthKey(for: now), last = asOf.map { calendar.monthKey(for: $0.addingTimeInterval(-1)) } ?? key
             // If it has paid for more than was bought in the month it was last typed in, any refund by then came after that: it's in now, too.
             let before = entries.filter { entry in calendar.monthKey(for: entry.date) == last && entry.date < today && asOf.map { entry.date < $0 } ?? false }
             let beyond = max(0, (paid[last] ?? 0) - max(0, before.total)), missed = min(beyond, -before.filter { $0.amount < 0 }.total)
-            var returned = min(-refunds.total + missed, max(0, balance - max(0, old - bought.total))), out = old - balance + returned
+            var returned = min(-refunds.total + missed, max(0, balance - (old - bought.total))), out = old - balance + returned
             func byMonth(_ rows: [LedgerEntry]) -> [(key: String, value: Double)] {
                 Dictionary(rows.map { (calendar.monthKey(for: $0.date), abs($0.amount)) }, uniquingKeysWith: +).sorted { $0.key < $1.key }      // it paid for the oldest first
             }
@@ -641,6 +642,8 @@ enum FundBalance {
         }
         let new = entries.filter { entry in asOf.map { entry.date >= $0 } ?? true }
         if let old, balance > old, min(old, new.total) > 0.005 { return (paid, asOf) }      // an empty fund paid for none of them
+        // What was bought in one month and brought back in another is in the balance now, both of it.
+        for (month, amount) in broughtBack { paid[month] = (((paid[month] ?? 0) + amount) * 100).rounded() / 100 }
         // One recorded today is reflected, and so is one the balance came down for; any other still to be recorded today isn't.
         return (paid, unexplained > 0 || entries.contains { $0.date >= today } ? tomorrow : today)
     }

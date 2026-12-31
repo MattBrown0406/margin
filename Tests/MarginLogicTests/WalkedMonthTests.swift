@@ -198,6 +198,13 @@ import Testing
                 "the reserve is said to have held \(f.carry.held["Tax reserve"] ?? 0) on 1 December; it held 300")
     }
 
+    /// What was bought cost more than the balance showed, and a refund the balance didn't show yet paid the rest: all of both is in it now.
+    @Test func aBiggerPurchaseAfterARefund() {
+        let entries = [rS(66, "Car", rD(2026, 10, 19)), rS(-66, "Car", rD(2026, 10, 28)), rS(400, "Car", rD(2026, 11, 6))]
+        let typed = FundBalance.typed(17, was: 351, entries: entries.matchingRefunds(calendar: rc), paid: ["2026-10": 266], asOf: rD(2026, 10, 20), now: rD(2026, 11, 25), calendar: rc)
+        #expect(typed?.paid == ["2026-10": 200, "2026-11": 400])
+    }
+
     /// A balance lowered by mistake and put back, and a refund that came later on the day it was typed, aren't more that the fund paid.
     @Test func aBalancePutBack() {
         let low = FundBalance.typed(120, was: 1200, entries: [], paid: [:], asOf: nil, now: rD(2026, 12, 3), calendar: rc)
