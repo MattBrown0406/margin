@@ -233,7 +233,7 @@ enum NetCarry {
         // The part of each pot that was Net received here, and what each paid for.
         var fromNet: [String: Double] = [:], potPaid: [String: Double] = [:]
         func rolled(_ pot: PlanLine, _ key: String) -> Double { moved.filter { $0.month == key && $0.target == pot.name }.reduce(0) { $0 + $1.amount } }
-        let ownNow = records.own(taxLineName: taxLineName)
+        let ownNow = records.own(since: firstKey)
         var opening: [String: Double] = [:], typedAt: [String: Date] = [:], gone: [String: String] = [:]
         if let begin {
             var state = begin.state; opening = begin.point.own; typedAt = begin.point.typedAt

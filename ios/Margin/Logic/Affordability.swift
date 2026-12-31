@@ -94,7 +94,7 @@ enum Affordability {
         let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         let elsewhere = Set(given.keys).union(spent.keys).union(short.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
             sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? held[name] ?? 0 : 0), given[name] ?? 0)
-        }
+        } + assigned.filter { saves.contains($0.kind) && flexibleNames.contains($0.target) && !isTax($0.target) }.reduce(0) { $0 + $1.amount }     // in a goal of its name
         /// Assigned to a line past what the plan has for it, which pays for spending over the plan. (What a pot was given is taken off its already.)
         let covered = Dictionary(assigned.filter { !saves.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +).reduce(into: [String: Double]()) { sums, line in
             let planned = line.key == NetAllocator.flexibleName ? everyday : pots.contains(line.key) ? 0 : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0))
@@ -113,7 +113,8 @@ enum Affordability {
         let extra = AllocationTarget.Kind.extra.rawValue, saved = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue]
         let savedByLine = Dictionary(assigned.filter { saved.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         return assigned.filter { $0.kind == extra }.reduce(0) { $0 + $1.amount } + savedByLine.reduce(0) { sum, line in
-            let planned = byName[line.key]?.monthlyLimit ?? 0
+            // (A fund made an everyday line, whose money a goal of its name keeps: the everyday plan got nothing of it.)
+            let planned = byName[line.key].map { $0.isFlexible && !isTax($0.name) ? 0 : $0.monthlyLimit } ?? 0
             return sum + max(0, line.value - (planned - (isTax(line.key) ? min(planned, max(0, taxFromGross)) : 0)))
         }
     }

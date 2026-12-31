@@ -161,7 +161,7 @@ extension Array where Element == MileageTrip {
 /// devices never overwrite each other.
 @Model final class LineChange {
     var id: UUID = UUID()
-    /// `line`, `goal`, or `month` (a checkpoint, not a change to a name).
+    /// `line`, `goal`, or, not changes to a name, `month` (a checkpoint) and `entries` (deleted from the month in `fromName`).
     var kind: String = "line"
     var fromName: String = ""
     var toName: String?
@@ -169,7 +169,7 @@ extension Array where Element == MileageTrip {
     var changedAt: Date = Date.distantPast
     /// What a deleted line planned while it was there (`PlanLine.past`).
     var pastPlansJSON: String?
-    /// Which of its purchases in those months are under another line now (`DeletedLine.moved`).
+    /// Which of its purchases in those months are under another line now (`DeletedLine.moved`). For kind `entries`: a 1 for each, by line.
     var movedEntriesJSON: String?
     /// For kind `month`: how the month in `fromName` ("2026-12") had begun when the plan was edited in it (`NetCarry.Checkpoint`).
     var checkpointJSON: String?
@@ -209,8 +209,12 @@ extension Array where Element == LineChange {
     /// count, in the order they were made. Not one made on a device that didn't have most of the entries yet.
     var checkpoints: [NetCarry.Checkpoint] {
         let known = filter { $0.kind == LineChangeInfo.Kind.month.rawValue }.sorted { ($0.changedAt, $0.id.uuidString) < ($1.changedAt, $1.id.uuidString) }.compactMap(\.checkpoint)
-        let whole = known.filter { point in !known.contains { other in other.month <= point.month && (point.totals ?? .init()).isFarShort(of: other.totals ?? .init()) } }
+        let whole = known.filter { point in !known.contains { other in other.month <= point.month && other.isFarShort(point.totals ?? .init(), deleted: point.deleted) } }
         return Dictionary(whole.map { ($0.month, $0) }, uniquingKeysWith: { $0.adding($1) }).values.sorted { $0.month < $1.month }
+    }
+    /// How many entries were deleted from each month, by line (`NetCarry.Records.deleted`).
+    var deletedEntries: [String: [String: Int]] {
+        filter { $0.kind == LineChangeInfo.Kind.entries.rawValue }.reduce(into: [:]) { $0[$1.fromName, default: [:]].merge($1.movedEntries.mapValues(\.count), uniquingKeysWith: +) }
     }
     /// What became of a fund that isn't one any more.
     func potEnds(lines: [PlanLine], goals: [String]) -> (String) -> PotEnd {

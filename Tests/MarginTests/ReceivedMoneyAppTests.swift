@@ -145,7 +145,7 @@ import UserNotifications
         #expect(try toAssign() == 0 && all(NetAllocation.self).contains { $0.target == "Peace" && $0.kind == "extra" && $0.amount == 7000 })
         BudgetEditor.recordMoved(10, to: "Peace", left: 0, in: context, now: now)
         #expect(try all(NetAllocation.self).count == 3)
-        #expect(try all(NetAllocation.self).allSatisfy(\.byHand))        // undoing gives the Net back and leaves the balance as typed
+        #expect(try all(NetAllocation.self).allSatisfy(\.byHand))
     }
 
     @Test func whatEarlierMonthsPutInAFundIsntTakenFromThisOne() throws {

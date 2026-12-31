@@ -121,13 +121,13 @@ extension BudgetCategory {
         let state = NetCarry.start(before, checkpoints: points, ended: ended, now: now)
         let was = Dictionary(all(BudgetCategory.self, context).map { ($0.id, Was(name: $0.name, isFund: $0.isFund)) }, uniquingKeysWith: { a, _ in a })
         // What each edit did is kept apart from how the month began, for when another device edits it as well.
-        var steps = [NetCarry.Checkpoint.Step(edits: [""], state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)]
+        var steps = [NetCarry.Checkpoint.Step(edits: [""], state: state, own: before.own(since: key), typedAt: before.balancesAt)]
         if let known = points.last(where: { $0.month == key }), !known.steps.isEmpty { steps = known.steps.map { var step = $0; step.state = step.state.adding(state, since: known.state); return step } }
         var noted = points.last { $0.month == key && !$0.plans.isEmpty } ?? NetCarry.Checkpoint(month: key, state: state)
         noted.note(thisMonthsPlan(context), after: noted.steps.last?.edits.last ?? "")
         change()
         let (after, _, endedNow) = facts(context, now), lines = all(BudgetCategory.self, context), history = all(LineChange.self, context).history()
-        var begun = NetCarry.Checkpoint(month: key, state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)
+        var begun = NetCarry.Checkpoint(month: key, state: state, own: before.own(since: key), typedAt: before.balancesAt)
         for line in lines {
             guard let was = was[line.id], was.name != line.name else { continue }
             begun.state.rename(was.name, to: line.name)
@@ -139,7 +139,7 @@ extension BudgetCategory {
             if let to = history.current(name), let line = lines.first(where: { same($0.name, to) }) { begun.state.entriesMoved(from: name, to: line.isFlexible ? NetAllocator.flexibleName : line.name) }
         }
         // Where a deleted fund's balance went is in the other's now: not something new.
-        if !gone.isEmpty { begun.own = after.own(taxLineName: after.taxLineName); begun.typedAt = after.balancesAt }
+        if !gone.isEmpty { begun.own = after.own(since: key); begun.typedAt = after.balancesAt }
         for line in lines where was[line.id]?.isFund == true && !line.isFund && endedNow(line.name) == .free {
             // What's left with the line, if it's ever a fund again, is what wasn't freed.
             let held = begun.state.carry.held[line.name] ?? 0
@@ -203,17 +203,24 @@ extension BudgetCategory {
         }
         fit(mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }, was: was.everyday, now: needed.everyday)
     }
+    /// Entries the person is deleting from earlier months. Noted, so that every device can tell them from ones still on their way from iCloud.
+    static func deleting(_ entries: [Transaction], in context: ModelContext, now: Date = .now) {
+        let month = Calendar.books.startOfMonth(for: now)
+        for (key, gone) in Dictionary(grouping: entries.ledgerEntries.filter { $0.date < month }, by: { Calendar.books.monthKey(for: $0.date) }) {
+            let record = LineChange(kind: .entries, from: key, to: nil, removed: true); record.movedEntries = Dictionary(gone.map { ($0.category, [1.0]) }, uniquingKeysWith: +); context.insert(record)
+        }
+    }
     /// Whether another device had lines, or many entries, that aren't here. (A line that was renamed or deleted has a record of it.)
     private static func isArriving(_ point: NetCarry.Checkpoint, _ records: NetCarry.Records, _ context: ModelContext) -> Bool {
         let changes = all(LineChange.self, context).filter { $0.kind == LineChangeInfo.Kind.line.rawValue }
-        return records.totals(before: point.month, calendar: .books).isFarShort(of: point.totals ?? .init())
+        return point.isFarShort(records.totals(before: point.month, calendar: .books), deleted: records.deleted(before: point.month))
             || point.lines.contains { name in !records.lines.contains { same($0.name, name) } && !changes.contains { same($0.fromName, name) } }
     }
     /// Everything `NetCarry` goes by, as it is now.
     private static func facts(_ context: ModelContext, _ now: Date) -> (NetCarry.Records, [NetCarry.Checkpoint], (String) -> PotEnd) {
         let lines = all(BudgetCategory.self, context), changes = all(LineChange.self, context)
         return (NetAssignment.records(entries: all(Transaction.self, context).ledgerEntries, categories: lines, allocations: all(NetAllocation.self, context), taxPayments: all(EstimatedTaxPayment.self, context),
-                                      settings: FinanceSettings.pick(all(FinanceSettings.self, context)), deleted: changes.deletedLines(), now: now),
+                                      settings: FinanceSettings.pick(all(FinanceSettings.self, context)), deleted: changes.deletedLines(), gone: changes.deletedEntries, now: now),
                 changes.checkpoints, changes.potEnds(lines: lines.map(\.planLine), goals: all(SavingsGoal.self, context).map(\.name)))
     }
     /// What was put in a fund: Net, or an earlier month's leftover.
@@ -385,12 +392,10 @@ extension BudgetCategory {
         for allocation in batch where !allocation.isDeleted {
             if [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains(allocation.kind) {
                 if allocation.paidOut { takenBack(allocation, in: context) } else {
-                    let name = allocation.target, fund = lines.first { $0.isFund && same($0.name, name) }
-                    // (A balance typed by hand stays as typed, so what was bought since comes off here.)
-                    let since = allocation.byHand && fund != nil ? boughtSinceTyped(fund!, context) : 0
-                    let has = fund?.fundBalance ?? goals.first { same($0.name, name) }?.saved ?? allocation.amount
-                    let back = (min(allocation.amount, max(0, has - since)) * 100).rounded() / 100, rest = ((allocation.amount - back) * 100).rounded() / 100
-                    if !allocation.byHand { addToFundOrGoal(name, amount: -back, categories: lines, goals: goals) }
+                    // It leaves the balance the same way whether the app or the person put it there, so it can't be given back twice.
+                    let name = allocation.target, has = lines.first { $0.isFund && same($0.name, name) }?.fundBalance ?? goals.first { same($0.name, name) }?.saved ?? allocation.amount
+                    let back = (min(allocation.amount, max(0, has)) * 100).rounded() / 100, rest = ((allocation.amount - back) * 100).rounded() / 100
+                    addToFundOrGoal(name, amount: -back, categories: lines, goals: goals)
                     if rest > 0.005 { allocation.amount = rest; spent[name, default: 0] += rest; continue }
                 }
             }
@@ -398,11 +403,7 @@ extension BudgetCategory {
         }
         return spent
     }
-    private static func boughtSinceTyped(_ fund: BudgetCategory, _ context: ModelContext) -> Double {
-        let typed = fund.fundBalanceDate ?? Calendar.books.startOfMonth(for: .now), tomorrow = Calendar.books.endOfDay(for: .now)
-        return max(0, all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && same($0.category, fund.name) && $0.date >= typed && $0.date < tomorrow }.total)
-    }
-    /// Net put in a fund by hand is free to assign again; the balance stays as typed. What the fund paid with it, it didn't pay after all.
+    /// Net that a fund was given and had paid out again before its balance was typed: the fund didn't pay with it after all.
     static func takenBack(_ allocation: NetAllocation, in context: ModelContext) {
         guard allocation.paidOut, let fund = all(BudgetCategory.self, context).first(where: { $0.isFund && same($0.name, allocation.target) }), let paid = fund.fundPaid[allocation.monthKey], paid > 0 else { return }
         fund.fundPaid[allocation.monthKey] = ((paid - min(paid, allocation.amount)) * 100).rounded() / 100

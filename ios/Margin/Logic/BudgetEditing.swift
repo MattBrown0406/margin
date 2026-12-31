@@ -3,7 +3,7 @@ import Foundation
 /// A budget line or goal that was renamed or deleted. Kept so entries made under the old name on another device still find
 /// their line, and so a starter line that was renamed or deleted doesn't come back from a second device.
 struct LineChangeInfo: Equatable {
-    enum Kind: String { case line, goal, month }
+    enum Kind: String { case line, goal, month, entries }
     var kind: Kind = .line
     var from: String
     /// The new name, or where a deleted line's entries went (nil: they kept its name).

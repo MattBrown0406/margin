@@ -63,6 +63,11 @@ struct RootView: View {
         }
     }
 
+    /// Changes when something that `removeSyncDuplicates` looks at arrives from iCloud.
+    private var synced: [Int] {
+        let plan = Set(categories.map { "\($0.name) \($0.kind) \($0.monthlyLimit)" })
+        return [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, plan.hashValue, allocations.map(\.amount).hashValue]
+    }
     private var ledgerTabs: some View {
         tabs.tint(.marginInk)
             .onChange(of: selectedTab) { previous, value in
@@ -70,7 +75,7 @@ struct RootView: View {
             }
             .sheet(isPresented: $showAdd) { AddEntryView(transactions: transactions) }
             .task { seedAndMigrateIfNeeded(); await bank.autoSync() }
-            .onChange(of: [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, Set(categories.map { "\($0.name) \($0.kind) \($0.monthlyLimit)" }).hashValue]) {
+            .onChange(of: synced) {
                 removeSyncDuplicates()
             }
     }
@@ -632,6 +637,7 @@ struct ActivityView: View {
         let kept = orphaned.filter { $0.kind == AllocationKinds.grossTax }.reduce(0) { $0 + $1.amount }
         if kept > 0 { FinanceSettings.current(in: context).taxReserveAdjustment += kept }
         orphaned.forEach(context.delete)
+        BudgetEditor.deleting(removed, in: context)
         removed.forEach(context.delete); problem = BudgetEditor.saveProblem(context)
     }
 }
