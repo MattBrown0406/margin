@@ -81,9 +81,17 @@ enum XLSXExporter {
         let spentOfBudget = reportTransactions.ledgerEntries.personalSpendingThisMonth(through: cutoff.addingTimeInterval(-1), calendar: calendar)
 
         var budgetRows: [[WorkbookCell]] = [[.text("Group"), .text("Category"), .text("Planned"), .text("Personal spent"), .text("Remaining")]]
+        let monthKey = calendar.monthKey(for: reportMonth)
+        // What lines deleted since planned that month: with the line their purchases are under now, or by themselves.
+        var gone = Dictionary(NetAssignment.deletedLines(besides: categories).filter { $0.line.past.contains { $0.through >= monthKey } }
+            .map { ($0.entriesNow ?? $0.line.name, $0.line.planned(in: monthKey).monthlyLimit) }, uniquingKeysWith: +)
         for category in categories.inPlanOrder {
-            let spent = spentOfBudget[category.name] ?? 0, planned = category.planLine.planned(in: calendar.monthKey(for: reportMonth)).monthlyLimit
+            let spent = spentOfBudget[category.name] ?? 0, planned = category.planLine.planned(in: monthKey).monthlyLimit + (gone.removeValue(forKey: category.name) ?? 0)
             budgetRows.append([.text(category.groupName), .text(category.name), .number(planned), .number(spent), .number(planned - spent)])
+        }
+        for (name, planned) in gone.sorted(by: { $0.key < $1.key }) where planned > 0.004 || (spentOfBudget[name] ?? 0) != 0 {
+            let spent = spentOfBudget[name] ?? 0
+            budgetRows.append([.text("Deleted since"), .text(name), .number(planned), .number(spent), .number(planned - spent)])
         }
 
         let grouped = Dictionary(grouping: byCategory) { "\($0.ledgerScope.capitalized) — \($0.category)" }

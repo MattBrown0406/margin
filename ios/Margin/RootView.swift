@@ -11,8 +11,10 @@ private struct WidgetUpdater: View {
     @Query private var settings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     private struct Update: Equatable { let snapshot: WidgetSnapshot; let day: Date }
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         // The day is part of it, so coming back to the app always publishes, even the same numbers.
         let update = Update(snapshot: NetAssignment.widgetSnapshot(entries: transactions.ledgerEntries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settings), now: day), day: day)
         Color.clear.onChange(of: update, initial: true) { _, new in WidgetBridge.publish(new.snapshot) }
@@ -308,6 +310,7 @@ struct PlanView: View {
     @Query private var financeSettings: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
     @State private var section = 0
     private var planned: Double { categories.reduce(0) { $0 + $1.monthlyLimit } }
@@ -319,6 +322,7 @@ struct PlanView: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Monthly plan").font(.largeTitle.bold())

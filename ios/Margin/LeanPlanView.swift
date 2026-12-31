@@ -10,6 +10,7 @@ struct LeanPlanView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     @State private var confirming = false
@@ -31,6 +32,7 @@ struct LeanPlanView: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList))
         // The first month money already received doesn't fully cover. Booked work is mentioned but never counted.
         let short = facts.tracksPay ? CashFlowForecast.firstUncovered(facts.forecast) : nil, waiting = waiting

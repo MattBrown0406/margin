@@ -52,13 +52,50 @@ struct PastPlan: Codable, Equatable {
         self.through = through; self.limit = limit ?? line.monthlyLimit; isFlexible = line.isFlexible; isFund = line.isFund; dueDay = line.dueDay
     }
 
-    /// The history of a line that takes over another's: the two plans together, month by month.
+    /// The history of a fund that another one's money moved to: the two plans together, month by month.
     static func adding(_ other: [PastPlan], to line: PlanLine) -> [PastPlan] {
         guard !other.isEmpty else { return line.past }
         return Set((line.past + other).map(\.through)).sorted().map { month in
             let mine = line.planned(in: month)
             return PastPlan(through: month, line: mine, limit: mine.monthlyLimit + (other.first { $0.through >= month }?.limit ?? 0))
         }
+    }
+}
+
+/// A deleted line, for the months it was there. Its entries may be under another line now: earlier months still count them against
+/// the plan they were made under, whatever kind of line they went to.
+struct DeletedLine: Equatable {
+    var line: PlanLine
+    /// The name its entries are under now. Nil: still its own.
+    var entriesNow: String? = nil
+    /// The purchases (and refunds) that moved, by day ("2026-11-03").
+    var moved: [String: [Double]] = [:]
+}
+
+extension Array where Element == LedgerEntry {
+    /// The entries as the months gone by saw them: what a deleted line had is its own again.
+    func asPlanned(_ deleted: [DeletedLine], calendar: Calendar = .books) -> [LedgerEntry] {
+        let deleted = deleted.filter { $0.entriesNow != nil && !$0.moved.isEmpty }
+        guard !deleted.isEmpty else { return self }
+        // Refunds are matched to purchases where both are now; a refund of a purchase that moves back still knows what it undid.
+        var entries = matchingRefunds(calendar: calendar)
+        let names = Set(deleted.compactMap { $0.entriesNow?.lowercased() })
+        var byDay = Dictionary(grouping: entries.indices.filter { entries[$0].isPersonalExpense && names.contains(entries[$0].category.lowercased()) }) { entries[$0].category.lowercased() + calendar.dayKey(for: entries[$0].date) }
+        for gone in deleted {
+            for (day, amounts) in gone.moved {
+                let key = (gone.entriesNow ?? "").lowercased() + day
+                for amount in amounts {
+                    // One that was deleted, changed or moved elsewhere since isn't found, and stays as it is.
+                    if let found = byDay[key]?.firstIndex(where: { abs(entries[$0].amount - amount) < 0.005 }), let index = byDay[key]?.remove(at: found) { entries[index].category = gone.line.name; continue }
+                    // A refund may be in parts, one for each purchase it undoes.
+                    var left = amount
+                    for index in byDay[key] ?? [] where amount < 0 && entries[index].amount < 0 && entries[index].amount > left - 0.005 {
+                        left -= entries[index].amount; entries[index].category = gone.line.name; byDay[key]?.removeAll { $0 == index }
+                    }
+                }
+            }
+        }
+        return entries
     }
 }
 

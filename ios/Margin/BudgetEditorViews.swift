@@ -226,7 +226,6 @@ struct LineEditView: View {
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
         let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
-        var taken: [PastPlan] = []
         if let line {
             BudgetEditor.rename(line, to: new, in: context)
             if abs(line.monthlyLimit - planned) > 0.004 || line.kind != kind || line.dueDay != (kind == .fixed && hasDueDay ? dueDay : nil) { BudgetEditor.keepPast(of: line) }
@@ -235,12 +234,12 @@ struct LineEditView: View {
         } else {
             saved = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
             saved.addedByHand = true
-            context.insert(saved); taken = BudgetEditor.takeName(new, in: context)
+            context.insert(saved); BudgetEditor.takeName(new, in: context)
         }
         saved.icon = icon
         saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday
         saved.dueDay = kind == .fixed && hasDueDay ? dueDay : nil
-        if line == nil { BudgetEditor.startPlan(of: saved, taking: taken, in: context) }
+        if line == nil { BudgetEditor.startPlan(of: saved, in: context) }
         let wasWaiting = saved.canWait
         saved.canWait = canWait && !isTaxLine
         if saved.canWait, !wasWaiting { saved.waitOrder = (categories.filter { $0.canWait && $0.id != saved.id }.map(\.waitOrder).max() ?? 0) + 1 }

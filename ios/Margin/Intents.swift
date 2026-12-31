@@ -48,9 +48,10 @@ struct LogExpenseIntent: AppIntent {
         let name = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         context.insert(Transaction(title: name.isEmpty ? chosen : name, amount: cents, category: chosen, ledgerScope: scope))
         try context.save()
-        let safe = try WidgetBridge.publish(from: context)
+        // The expense is saved: whatever happens to the widget, saying this failed would have it logged twice.
+        let safe = try? WidgetBridge.publish(from: context)
         if scope == "business" { return .result(dialog: "Logged \(cents.moneyExact) as a business \(chosen) expense.") }
-        if AppLock.hidesAmounts { return .result(dialog: "Logged \(cents.moneyExact) in \(chosen).") }
+        guard let safe, !AppLock.hidesAmounts else { return .result(dialog: "Logged \(cents.moneyExact) in \(chosen).") }
         return .result(dialog: "Logged \(cents.moneyExact) in \(chosen). You can still spend \(safe.safeToday.money) today.")
     }
 

@@ -137,25 +137,22 @@ enum NetAssignment {
         let key = Calendar.books.monthKey(for: now)
         return allocations.filter { isFromNet($0.kind) && $0.monthKey == key }
     }
-    /// Deleted lines, with what they planned while they were there. (A name that's a line again has that line's plan.)
-    static func removedLines(besides lines: [BudgetCategory]) -> [PlanLine] {
+    /// Lines deleted since, with what they planned while they were there.
+    static func deletedLines(besides lines: [BudgetCategory]) -> [DeletedLine] {
         guard let context = lines.lazy.compactMap(\.modelContext).first, let changes = try? context.fetch(FetchDescriptor<LineChange>()) else { return [] }
-        let gone = changes.filter { $0.kind == LineChangeInfo.Kind.line.rawValue && $0.removed && $0.pastPlansJSON != nil }
-        // Two devices may each have deleted it.
-        return Dictionary(grouping: gone) { $0.fromName.lowercased() }.values.compactMap { $0.max { $0.changedAt < $1.changedAt } }.map {
-            PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON))
-        }.sorted { $0.name < $1.name }
+        return changes.deletedLines()
     }
     /// Net received in earlier months that's still here and unassigned (see `NetCarry`).
     /// - Parameter nets: the transfers to work it out for, if they aren't the recorded ones (an edit being made).
     static func carry(entries: [LedgerEntry], nets: [(date: Date, amount: Double)]? = nil, categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?,
                       now: Date = .now) -> NetCarry.Carry {
         let calendar = Calendar.books, taxLineName = settings?.taxLineName ?? "Tax reserve", setAside = taxSetAside(entries: entries, allocations: allocations, now: now)
+        let deleted = deletedLines(besides: categories), entries = entries.asPlanned(deleted)
         var balances = Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundBalance) }, uniquingKeysWith: +)
         if let tax = categories.first(where: { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }) {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
         }
-        return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: NetAssignment.removedLines(besides: categories),
+        return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
                        balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
@@ -253,6 +250,7 @@ struct RolloverCard: View {
     @Query private var goals: [SavingsGoal]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     let transactions: [Transaction]; let categories: [BudgetCategory]
     @State private var fundName = ""
 
@@ -263,10 +261,11 @@ struct RolloverCard: View {
     private var leftover: Double {
         let prev = transactions.filter { Calendar.books.isSameMonth($0.date, previousMonth) }
         guard !prev.isEmpty else { return 0 }
-        let everyday = categories.map(\.planLine).planned(in: previousKey, removed: NetAssignment.removedLines(besides: categories)).filter(\.isFlexible)
+        let deleted = NetAssignment.deletedLines(besides: categories)
+        let everyday = categories.map(\.planLine).planned(in: previousKey, removed: deleted.map(\.line)).filter(\.isFlexible)
         let flexibleNames = Set(everyday.map(\.name))
         let personalSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
-        let flexibleSpend = max(0, transactions.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.books.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.books.startOfMonth(for: previousMonth)) }.total)
+        let flexibleSpend = max(0, transactions.ledgerEntries.asPlanned(deleted).filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.books.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.books.startOfMonth(for: previousMonth)) }.total)
         let net = prev.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount }
         let flexibleLeft = everyday.reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
         let spokenFor: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
@@ -282,6 +281,7 @@ struct RolloverCard: View {
     private var funds: [String] { categories.filter(\.isFund).map(\.name).sorted() }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         // Checked first: `leftover` walks every transaction, and most of the time there's nothing to offer.
         if let settings = FinanceSettings.pick(settingsList), !funds.isEmpty, settings.lastRolloverMonthKey < previousKey, case let amount = leftover, amount >= 1 {
             VStack(alignment: .leading, spacing: 10) {
@@ -330,6 +330,7 @@ struct AssignNetView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query(sort: \NetAllocation.date, order: .reverse) private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     /// Amounts the person typed over the suggestion, by line id.
@@ -366,6 +367,7 @@ struct AssignNetView: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         // Computed once: MoneyFacts walks every transaction, and this runs on every keystroke below.
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
         let left = facts.leftToAssign, lines = suggestions(facts), chosen = lines.map(amount(for:)), total = chosen.compactMap { $0 }.reduce(0, +)
@@ -465,9 +467,11 @@ struct SteadyPaycheckView: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         Form {
             if let settings = FinanceSettings.pick(settingsList) { SteadyPaycheckForm(settings: settings, facts: MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)) }
         }

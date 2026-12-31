@@ -179,7 +179,7 @@ import Testing
     private func month(_ offset: Int) -> Date { Calendar.books.date(byAdding: .month, value: offset, to: Calendar.books.startOfMonth(for: .now))! }
     private func planned(_ offset: Int) throws -> [String: Double] {
         let lines = try all(BudgetCategory.self), key = Calendar.books.monthKey(for: month(offset))
-        return Dictionary(uniqueKeysWithValues: lines.map(\.planLine).planned(in: key, removed: NetAssignment.removedLines(besides: lines)).map { ($0.name, $0.monthlyLimit) })
+        return Dictionary(uniqueKeysWithValues: lines.map(\.planLine).planned(in: key, removed: NetAssignment.deletedLines(besides: lines).map(\.line)).map { ($0.name, $0.monthlyLimit) })
     }
     private func leftOver() throws -> Double {
         NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: [], taxPayments: [], settings: nil).money
@@ -198,7 +198,7 @@ import Testing
         for limit in [3000.0, 2500, 1000] { BudgetEditor.keepPast(of: food); food.monthlyLimit = limit }     // changed their mind twice
         #expect(try planned(-1)["Food"] == 2000); #expect(try planned(0)["Food"] == 1000); #expect(try leftOver() == 6000)
         // A line added today wasn't in those months.
-        let car = line("Car", 1000, kind: .fund); BudgetEditor.startPlan(of: car, taking: [], in: context)
+        let car = line("Car", 1000, kind: .fund); BudgetEditor.startPlan(of: car, in: context)
         #expect(try planned(-1)["Car"] == 0); #expect(try planned(0)["Car"] == 1000); #expect(try leftOver() == 6000)
         // A renamed one was, under its new name.
         BudgetEditor.keepPast(of: rent); rent.monthlyLimit = 10; BudgetEditor.rename(rent, to: "Home", in: context); try context.save()
@@ -206,7 +206,7 @@ import Testing
     }
     @Test func aBudgetStillBeingSetUpHasNoPast() throws {
         let food = line("Food", 700); BudgetEditor.keepPast(of: food); food.monthlyLimit = 900
-        let car = line("Car", 100); BudgetEditor.startPlan(of: car, taking: [], in: context)
+        let car = line("Car", 100); BudgetEditor.startPlan(of: car, in: context)
         #expect(food.pastPlansJSON == nil); #expect(car.pastPlansJSON == nil); #expect(try planned(-2) == ["Food": 900, "Car": 100])
     }
     @Test func aDeletedLinesPlanStaysWithItsMonths() throws {
@@ -216,11 +216,84 @@ import Testing
         BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
         #expect(try leftOver() == 0); #expect(try planned(-1)["Loan"] == 400); #expect(try planned(0)["Loan"] == nil)
         BudgetEditor.delete(dining, movingTo: food, in: context); try context.save()
-        #expect(try leftOver() == 0); #expect(food.monthlyLimit == 2000); #expect(try planned(-1)["Food"] == 2300); #expect(try planned(0)["Food"] == 2000)
+        #expect(try leftOver() == 0); #expect(food.monthlyLimit == 2000); #expect(try planned(-1)["Food"] == 2000); #expect(try planned(-1)["Dining"] == 300); #expect(try planned(0) == ["Rent": 3000, "Food": 2000])
         // The name comes back: it was there then, at its old amount.
-        let taken = BudgetEditor.takeName("Loan", in: context), again = line("Loan", 50, kind: .fixed)
-        BudgetEditor.startPlan(of: again, taking: taken, in: context); try context.save()
-        #expect(try planned(-1)["Loan"] == 400); #expect(try planned(0)["Loan"] == 50); #expect(try leftOver() == 0)
+        BudgetEditor.takeName("Loan", in: context); let again = line("Loan", 50, kind: .fixed)
+        BudgetEditor.startPlan(of: again, in: context); try context.save()
+        #expect(try planned(-1).values.reduce(0, +) == 5700); #expect(try planned(-1)["Loan"] == 0); #expect(try planned(0)["Loan"] == 50); #expect(try leftOver() == 0)
+    }
+    private func carried() throws -> NetCarry.Carry {
+        NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: [], settings: nil)
+    }
+    /// Whatever a line's entries move to, earlier months are as they were: nothing "unspent" appears, and no fund fills up.
+    @Test(arguments: [LineKind.everyday, .fixed], [LineKind.everyday, .fixed, .fund]) func movingEntriesLeavesEarlierMonthsAlone(from: LineKind, to: LineKind) throws {
+        for logged in [0.0, 250, 400, 700] { for assigned in [false, true] {
+            for record in try all(BudgetCategory.self) { context.delete(record) }
+            for record in try all(Transaction.self) { context.delete(record) }
+            for record in try all(NetAllocation.self) { context.delete(record) }
+            for record in try all(LineChange.self) { context.delete(record) }
+            _ = used("Rent", 3000, kind: .fixed); _ = used("Food", 1000); let gone = used("Gone", 400, kind: from), dest = used("Dest", 200, kind: to)
+            dest.fundBalance = to == .fund ? 600 : 0
+            paid(5000, [("Rent", 3000), ("Food", 900), ("Dest", to == .fund ? 0 : 150)] + (logged > 0 ? [("Gone", logged), ("Gone", 35), ("Gone", -35)] : []))
+            if assigned, from == .fixed { for back in 1...6 { _ = assign(400, "Gone", .bill, monthsAgo: back) } }
+            try context.save()
+            let before = try carried(), what = "\(from) to \(to), \(logged) logged, assigned \(assigned)"
+            BudgetEditor.delete(gone, movingTo: dest, in: context); try context.save()
+            func check(_ step: String) throws {
+                let after = try carried()
+                #expect(after.money == before.money && after.unspent == before.unspent && after.held == before.held, "\(what), \(step): \(after.money) \(after.unspent) \(after.held), was \(before.money) \(before.unspent) \(before.held)")
+            }
+            try check("moved")
+            // Its name is used again, for something else.
+            BudgetEditor.takeName("Gone", in: context); let again = line("Gone", 900, kind: .everyday); BudgetEditor.startPlan(of: again, in: context); try context.save()
+            try check("name used again")
+            BudgetEditor.rename(dest, to: "Elsewhere", in: context); try context.save()
+            let renamed = try carried()
+            #expect(renamed.money == before.money && renamed.unspent == before.unspent && renamed.held["Elsewhere"] == before.held["Dest"], "\(what), renamed")
+            guard to != .fund else { continue }
+            BudgetEditor.delete(dest, movingTo: again, in: context); try context.save()
+            try check("moved on")
+            BudgetEditor.delete(again, movingTo: nil, in: context); try context.save()
+            try check("left")
+        } }
+    }
+    @Test(arguments: [LineKind.everyday, .fixed, .fund]) func aNewLineUnderADeletedOnesNameLeavesEarlierMonthsAlone(kind: LineKind) throws {
+        _ = used("Rent", 3000, kind: .fixed); _ = used("Food", 1000); let loan = used("Loan", 400, kind: .fixed), other = used("Other", 100)
+        paid(5000, [("Rent", 3000), ("Food", 900), ("Loan", 250), ("Other", 40)]); try context.save()
+        let before = try carried()
+        BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
+        #expect(try carried() == before)
+        BudgetEditor.takeName("Loan", in: context); let again = line("Loan", 700, kind: kind); BudgetEditor.startPlan(of: again, in: context); try context.save()
+        var after = try carried()
+        #expect(after.money == before.money && after.unspent == before.unspent && (after.held["Loan"] ?? 0) == 0)
+        // Or an existing line takes the name.
+        BudgetEditor.delete(again, movingTo: nil, in: context); try context.save()
+        BudgetEditor.rename(other, to: "Loan", in: context); try context.save()
+        after = try carried()
+        #expect(after.money == before.money && after.unspent == before.unspent)
+    }
+    /// A bill turned into a fund and then deleted: only what was put in the fund is free again.
+    @Test func theMonthsAFundWasABillStayThatWay() throws {
+        _ = used("Rent", 3000, kind: .fixed); let loan = used("Loan", 400, kind: .fixed); _ = used("Food", 1000)
+        paid(4400, [("Rent", 3000), ("Food", 1000)]); try context.save()
+        #expect(try leftOver() == 0)
+        BudgetEditor.keepPast(of: loan); loan.isFund = true; BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
+        #expect(try leftOver() == 0)
+    }
+    @Test func twoDevicesDeletingALineCountItsPlanOnce() throws {
+        _ = used("Rent", 3000, kind: .fixed); let food = used("Food", 1000), loan = used("Loan", 400)
+        paid(4400, [("Rent", 3000), ("Food", 900), ("Loan", 300)]); try context.save()
+        let before = try carried(), past = [PastPlan(through: Calendar.books.monthKey(for: month(-1)), line: loan.planLine)].stored
+        BudgetEditor.delete(loan, movingTo: food, in: context)
+        let other = LineChange(kind: .line, from: "Loan", to: nil, removed: true); other.pastPlansJSON = past; other.changedAt = .now.addingTimeInterval(60); context.insert(other); try context.save()
+        #expect(try carried() == before)
+    }
+    @Test func theWorkbookListsWhatADeletedLinePlanned() throws {
+        _ = used("Rent", 3000, kind: .fixed); let food = used("Food", 1000), dining = used("Dining", 321), gym = used("Gym", 57)
+        paid(4400, [("Rent", 3000), ("Food", 900), ("Dining", 300)]); try context.save()
+        BudgetEditor.delete(dining, movingTo: nil, in: context); BudgetEditor.delete(gym, movingTo: food, in: context); try context.save()
+        let text = String(decoding: XLSXExporter.makeWorkbook(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), trips: [], bookings: [], reportMonth: month(-1).addingTimeInterval(20 * 86_400)), as: UTF8.self)
+        for expected in ["Deleted since", "<v>321.0</v>", "<v>21.0</v>", "<v>1057.0</v>"] { #expect(text.contains(expected), "\(expected)") }
     }
     /// What the plan put in a fund wasn't spent: deleting the fund frees it.
     @Test func aDeletedFundsMoneyIsFreeAgain() throws {

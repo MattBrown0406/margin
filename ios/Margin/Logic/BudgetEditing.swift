@@ -42,6 +42,14 @@ struct LineHistory: Equatable {
         return name
     }
 
+    /// The name entries are under now that a change took to another line: followed from there, whether or not that line is still one.
+    func entriesNow(after change: LineChangeInfo) -> String? {
+        guard var name = change.to else { return nil }
+        var since = change.at, visited: Set<String> = [change.from.lowercased()]
+        while let next = byName[name.lowercased()], next.at >= since, visited.insert(name.lowercased()).inserted, let to = next.to { name = to; since = next.at }
+        return name
+    }
+
     /// Whether a name's changes end in a deletion, whatever it was renamed to first.
     func endsDeleted(_ name: String) -> Bool {
         var name = name, visited = Set<String>()

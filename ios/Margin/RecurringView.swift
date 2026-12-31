@@ -7,6 +7,7 @@ struct RecurringChargesSection: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
     let transactions: [Transaction]; let categories: [BudgetCategory]; let bookedJobs: [BookedJob]
 
@@ -16,6 +17,7 @@ struct RecurringChargesSection: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
         let until = facts.nextIncome ?? Calendar.books.date(byAdding: .day, value: 30, to: .now) ?? .now
         let entries = facts.entries

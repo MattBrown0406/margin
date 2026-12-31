@@ -42,7 +42,7 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
             do {
                 let session = try await MarginAPI(baseURL: url, sessionToken: nil)
                     .request("/v1/auth/apple", method: "POST", body: body, as: SessionResponse.self)
-                tokens.save(session.sessionToken); tokens.saveAppleUserID(credential.user)
+                tokens.save(session.sessionToken); tokens.saveAppleUserID(credential.user); BankSyncViewModel.signedIn()
                 message = nil
             } catch { message = error.localizedDescription }
             refresh()

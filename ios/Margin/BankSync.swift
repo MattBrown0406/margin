@@ -144,6 +144,8 @@ private struct BankReviewCache: Codable {
         linkToken = nil; repairingItemID = nil
         startSession()
     }
+    /// Someone signed in: from here on, a session that runs out says so.
+    static func signedIn() { UserDefaults.standard.removeObject(forKey: signedOutKey) }
     /// The session ran out. What's waiting is hidden until they sign in again.
     func sessionEnded() { startSession() }
 

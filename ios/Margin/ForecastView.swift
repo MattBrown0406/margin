@@ -10,6 +10,7 @@ struct ForecastView: View {
     @State private var booking = false
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
     @Query private var settingsList: [FinanceSettings]
     @State private var payingJob: BookedJob?
@@ -37,6 +38,7 @@ struct ForecastView: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         // Include the following month when a four-week delay crosses the end of the calendar.
         let facts = facts, horizon = facts.forecast, likely = likelyPayments, awaiting = awaitingTransfers
         let months = Array(horizon.dropLast())

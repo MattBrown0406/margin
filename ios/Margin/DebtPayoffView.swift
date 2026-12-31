@@ -209,7 +209,7 @@ private struct DebtPayoffList: View {
         else {
             let line = BudgetCategory(name: BudgetEditor.debtLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")
             line.addedByHand = true
-            context.insert(line); BudgetEditor.startPlan(of: line, taking: BudgetEditor.takeName(line.name, in: context), in: context)
+            context.insert(line); BudgetEditor.takeName(line.name, in: context); BudgetEditor.startPlan(of: line, in: context)
             BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
         }
         try? context.save()

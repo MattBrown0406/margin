@@ -167,8 +167,10 @@ extension Array where Element == MileageTrip {
     var toName: String?
     var removed: Bool = false
     var changedAt: Date = Date.distantPast
-    /// What a deleted line planned while it was there, when its plan didn't move to another line (`PlanLine.past`).
+    /// What a deleted line planned while it was there (`PlanLine.past`).
     var pastPlansJSON: String?
+    /// Which of its purchases in those months are under another line now (`DeletedLine.moved`).
+    var movedEntriesJSON: String?
 
     init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
         self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
@@ -176,7 +178,27 @@ extension Array where Element == MileageTrip {
     var info: LineChangeInfo { LineChangeInfo(kind: LineChangeInfo.Kind(rawValue: kind) ?? .line, from: fromName, to: toName, removed: removed, at: changedAt) }
 }
 
+extension LineChange {
+    var movedEntries: [String: [Double]] {
+        get { movedEntriesJSON.flatMap { try? JSONDecoder().decode([String: [Double]].self, from: Data($0.utf8)) } ?? [:] }
+        set { movedEntriesJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
+    }
+}
+
 extension Array where Element == LineChange {
+    /// Of the records of one name's deletion (two devices may each have made one), the one its plan is read from: where its entries
+    /// moved, if either moved them.
+    var planned: LineChange? {
+        let known = filter { $0.kind == LineChangeInfo.Kind.line.rawValue && $0.removed && $0.pastPlansJSON != nil }.sorted { $0.changedAt < $1.changedAt }
+        return known.last { $0.toName != nil } ?? known.last
+    }
+    /// Lines deleted since, for the months they were in.
+    func deletedLines() -> [DeletedLine] {
+        let history = history()
+        return Dictionary(grouping: self) { $0.fromName.lowercased() }.values.compactMap(\.planned).map {
+            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries)
+        }.sorted { $0.line.name < $1.line.name }
+    }
     func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }
 }
 
