@@ -164,24 +164,31 @@ enum NetCarry {
     ///   - moved: money put in a fund that didn't come from that month's Net (last month's leftover).
     ///   - taxPaid: estimated tax payments, and how much of each came out of the tax reserve. The rest of one that used the reserve
     ///     came out of Net (`beyondReserve`).
-    static func carry(nets: [(date: Date, amount: Double)], entries: [LedgerEntry], lines: [PlanLine], assigned: [NetAssigned], taxLineName: String,
+    ///   - lines: today's plan. Each finished month goes by the plan it had (`PlanLine.past`), with the lines `removed` since.
+    static func carry(nets: [(date: Date, amount: Double)], entries: [LedgerEntry], lines: [PlanLine], removed: [PlanLine] = [], assigned: [NetAssigned], taxLineName: String,
                       setAside: [String: Double] = [:], balances: [String: Double] = [:], balancesAt: [String: Date] = [:], fundPaid: [String: [String: Double]] = [:], moved: [NetAssigned] = [], taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = [],
                       now: Date, calendar: Calendar = .books) -> Carry {
         let entries = entries.matchingRefunds(calendar: calendar)
         let thisMonth = calendar.startOfMonth(for: now), today = calendar.endOfDay(for: now), first = nets.map(\.date).min() ?? now
         guard let earliest = calendar.date(byAdding: .month, value: -120, to: thisMonth) else { return Carry() }
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
-        let plan = lines.reduce(0) { $0 + $1.monthlyLimit }, taxLine = lines.filter { isTax($0.name) }.reduce(0) { $0 + $1.monthlyLimit }
-        let flexible = Set(lines.filter(\.isFlexible).map(\.name))
         let toTax = AllocationTarget.Kind.tax.rawValue, toFund = AllocationTarget.Kind.fund.rawValue, extra = AllocationTarget.Kind.extra.rawValue
         let saves: Set<String> = [toFund, toTax, extra]
         let assignedByMonth = Dictionary(grouping: assigned, by: \.month)
+        func monthPlan(_ month: String) -> [PlanLine] {
+            lines.planned(in: month, removed: removed).map { line in
+                // A fund then that's a bill or everyday line now has no pot to follow.
+                var line = line; if line.isFund, !lines.contains(where: { $0.name == line.name && $0.isFund }) { line.isFund = false }
+                return line
+            }
+        }
+        /// Everyday lines, now or then.
+        let everyday = Set((lines + removed).filter { line in line.isFlexible || line.past.contains { $0.isFlexible } }.map(\.name))
         var month = min(thisMonth, max(calendar.startOfMonth(for: first), earliest)), carry = Carry()
         // Sorted, so each month below reads only its own.
         let purchases = (entries + beyondReserve(taxPaid, entries: entries, lines: lines, taxLineName: taxLineName)).filter { $0.isPersonalExpense && $0.date < today && $0.date >= month.addingTimeInterval(-40 * 86_400) }.sorted { $0.date < $1.date }
-        func line(_ category: String) -> String { flexible.contains(category) ? NetAllocator.flexibleName : category }
 
-        // Lines with a pot of their own.
+        // Lines with a pot of their own now.
         let pots = lines.filter { $0.isFund || isTax($0.name) }, potNames = Set(pots.map(\.name)), firstKey = calendar.monthKey(for: month)
         func given(_ list: [NetAssigned], to pot: PlanLine) -> (planned: Double, extra: Double) {
             (list.filter { isTax(pot.name) ? $0.kind == toTax : $0.kind == toFund && $0.target == pot.name }.reduce(0) { $0 + $1.amount },
@@ -225,7 +232,7 @@ enum NetCarry {
         /// - Returns: also how much of each line's spending over the plan they undo.
         func refund(_ returned: [LedgerEntry], _ key: String) -> (undone: [String: Double], within: Double, back: Double, toPots: [String: Double]) {
             var undone: [String: Double] = [:], within = 0.0, toPots: [String: Double] = [:]
-            for (name, amount) in Dictionary(returned.map { (line($0.category), -$0.amount) }, uniquingKeysWith: +) {
+            for (name, amount) in Dictionary(returned.map { (carry.over[$0.category] == nil && everyday.contains($0.category) ? NetAllocator.flexibleName : $0.category, -$0.amount) }, uniquingKeysWith: +) {
                 // What a typed balance already went up by is back in the fund.
                 let over = min(max(0, amount + min(0, fundPaid[name]?[key] ?? 0)), carry.over[name] ?? 0)
                 undone[name] = over
@@ -237,7 +244,7 @@ enum NetCarry {
 
         var index = purchases.startIndex
         // The first month's own bills may have been paid just before it.
-        for line in lines where !line.isFlexible && !line.isFund && !isTax(line.name) {
+        for line in monthPlan(firstKey) where !line.isFlexible && !line.isFund && !isTax(line.name) {
             guard let due = line.dueDay else { continue }
             let early = min(line.monthlyLimit, BillPayments.early(line.name, dueDay: due, planned: line.monthlyLimit, in: month, entries: purchases.filter { $0.date < thisMonth }, now: now, calendar: calendar))
             if early > 0.005 { carry.paidAhead[line.name] = early }
@@ -248,14 +255,20 @@ enum NetCarry {
             var after = index
             while after < purchases.endIndex, purchases[after].date < next { after += 1 }
             let all = Array(purchases[index..<after]), mine = all.filter { !$0.undoesPurchase(before: month) }; index = after
-            let key = calendar.monthKey(for: month), received = nets.filter { $0.date >= month && $0.date < next }
+            let key = calendar.monthKey(for: month), nextKey = calendar.monthKey(for: next), lines = monthPlan(key), received = nets.filter { $0.date >= month && $0.date < next }
+            let plan = lines.reduce(0) { $0 + $1.monthlyLimit }, taxLine = lines.filter { isTax($0.name) }.reduce(0) { $0 + $1.monthlyLimit }
+            let flexible = Set(lines.filter(\.isFlexible).map(\.name))
+            func line(_ category: String) -> String { flexible.contains(category) ? NetAllocator.flexibleName : category }
+            /// What this month's plan put in each pot. One that was a bill or everyday line then got nothing.
+            let intoPot = Dictionary(lines.filter { potNames.contains($0.name) && ($0.isFund || isTax($0.name)) }.map { ($0.name, $0.monthlyLimit) }, uniquingKeysWith: +)
+            let pots = pots.map { pot in var pot = pot; pot.monthlyLimit = intoPot[pot.name] ?? 0; return pot }
             let returned = refund(all.filter { $0.undoesPurchase(before: month) }, key)
             for (name, amount) in returned.toPots { carry.held[name, default: 0] += amount; if balancesAt[name] == nil { carry.unmoved[name, default: 0] += amount } }
             let lateNets = received.filter { $0.date >= lateStart }, late = lateNets.reduce(0) { $0 + $1.amount }
             let before = carry.money + returned.back + received.filter { $0.date < lateStart }.reduce(0) { $0 + $1.amount }
             let assignments = assignedByMonth[key] ?? [], allGiven = assignments.reduce(0) { $0 + $1.amount }
             let taxFromGross = min(max(0, taxLine), setAside[key] ?? 0)
-            let spokenFor = Affordability.spokenFor(entries: mine, lines: lines, assigned: assignments.map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName, taxFromGross: taxFromGross,
+            let spokenFor = Affordability.spokenFor(entries: mine, lines: lines, next: monthPlan(nextKey), assigned: assignments.map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName, taxFromGross: taxFromGross,
                                                     held: carry.held, counted: carry.counted, paidAhead: carry.paidAhead, now: next.addingTimeInterval(-1), calendar: calendar)
             // What really went out or was promised. Paying for something it was assigned to counts once, and a repair or a tax
             // payment comes out of its pot (what was in it, and what this month's Net put in) before anything else.
@@ -294,7 +307,7 @@ enum NetCarry {
             let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - max(0, spent[NetAllocator.flexibleName] ?? 0, promised[NetAllocator.flexibleName] ?? 0)
             func went(without over: [String: Double]) -> Double { used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promised[$1] ?? 0) } + saved }
             // A pot keeps what the plan put in it, if the month's money reached that far and wasn't spent on something else.
-            let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal, nextKey = calendar.monthKey(for: next)
+            let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal
             var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved, inPot = carry.assigned
             /// What goes in each pot from the plan (`known` may be in its balance already), and what's left for everything else, had `over` not
             /// been spent.

@@ -45,21 +45,61 @@ extension BudgetCategory {
     }
     private static func isThisMonth(_ allocation: NetAllocation) -> Bool { allocation.monthKey == Calendar.books.monthKey(for: .now) }
 
-    /// A name is in use again: what used to be known about it no longer applies.
-    static func forget(_ kind: LineChangeInfo.Kind, _ name: String, in context: ModelContext) {
-        for change in all(LineChange.self, context) where change.kind == kind.rawValue && same(change.fromName, name) { context.delete(change) }
+    // MARK: The plan in months gone by
+
+    /// Call before changing a line's amount, kind or due day: months before this one keep what it was (`PlanLine.past`). A line first
+    /// added this month is still being set up, and has nothing to keep.
+    static func keepPast(of line: BudgetCategory, now: Date = .now) {
+        line.pastPlansJSON = pastPlans(of: line, now: now).stored
+    }
+    private static func pastPlans(of line: BudgetCategory, now: Date = .now) -> [PastPlan] {
+        let calendar = Calendar.books, month = calendar.startOfMonth(for: now), plan = line.planLine
+        guard line.createdAt < month, let last = lastMonth(now), (plan.past.last?.through ?? "") < last else { return plan.past }
+        return plan.past + [PastPlan(through: last, line: plan)]
+    }
+    private static func lastMonth(_ now: Date) -> String? {
+        let calendar = Calendar.books
+        return calendar.date(byAdding: .month, value: -1, to: calendar.startOfMonth(for: now)).map { calendar.monthKey(for: $0) }
+    }
+    /// A line added to a budget that was already in use: earlier months' plans didn't have it. Call after its amount and kind are set.
+    /// - Parameter taken: what a deleted line whose name it takes planned while it was there (`takeName`).
+    static func startPlan(of line: BudgetCategory, taking taken: [PastPlan], in context: ModelContext, now: Date = .now) {
+        let month = Calendar.books.startOfMonth(for: now)
+        guard let last = lastMonth(now), all(BudgetCategory.self, context).contains(where: { $0.id != line.id && $0.createdAt < month }) else { return }
+        var plan = line.planLine; plan.past = [PastPlan(through: last, line: plan, limit: 0)]
+        line.pastPlansJSON = PastPlan.adding(taken, to: plan).stored
+    }
+    /// A name is in use again: what used to be known about it no longer applies. Names that led there go on to where it led.
+    /// - Returns: what a deleted line of that name planned.
+    @discardableResult static func forget(_ kind: LineChangeInfo.Kind, _ name: String, in context: ModelContext) -> [PastPlan] {
+        let changes = all(LineChange.self, context).filter { $0.kind == kind.rawValue }, gone = changes.filter { same($0.fromName, name) }.sorted { $0.changedAt < $1.changedAt }
+        if let newest = gone.last, let next = newest.toName {
+            for change in changes where change.toName.map({ same($0, name) }) == true && change.changedAt <= newest.changedAt && !same(change.fromName, name) {
+                if same(change.fromName, next) { context.delete(change) } else { change.toName = next }
+            }
+        }
+        gone.forEach { context.delete($0) }
+        return [PastPlan](stored: gone.last { $0.pastPlansJSON != nil }?.pastPlansJSON)
     }
     /// A new line takes over whatever is still saved under its name, however that was capitalized.
-    static func takeName(_ name: String, in context: ModelContext) {
-        forget(.line, name, in: context)
+    /// - Returns: what a deleted line of that name planned, for `startPlan`.
+    @discardableResult static func takeName(_ name: String, in context: ModelContext) -> [PastPlan] {
+        let taken = forget(.line, name, in: context)
         let used = Set(all(Transaction.self, context).filter { !$0.isIncome && $0.ledgerScope == "personal" }.flatMap { $0.splitParts.map(\.category) } + all(MerchantRule.self, context).filter { $0.scope == "personal" }.map(\.category))
         for other in used where same(other, name) && other != name { moveEntries(from: other, to: name, in: context) }
+        return taken
     }
-    private static func record(_ kind: LineChangeInfo.Kind, from old: String, to new: String?, removed: Bool, in context: ModelContext) {
-        if let new, !removed { forget(kind, new, in: context) }
-        if let new, same(old, new) { return }     // only the capitals changed
+    /// - Parameter past: what a deleted line planned, if no other line took that over.
+    /// - Returns: what a deleted line whose name was taken planned.
+    @discardableResult private static func record(_ kind: LineChangeInfo.Kind, from old: String, to new: String?, removed: Bool, past: [PastPlan] = [], in context: ModelContext) -> [PastPlan] {
+        var taken: [PastPlan] = []
+        if let new, !removed { taken = forget(kind, new, in: context) }
+        if let new, same(old, new) { return taken }     // only the capitals changed
         forget(kind, old, in: context)
-        context.insert(LineChange(kind: kind, from: old, to: new, removed: removed))
+        let change = LineChange(kind: kind, from: old, to: new, removed: removed)
+        change.pastPlansJSON = past.stored
+        context.insert(change)
+        return taken
     }
 
     // MARK: Lines
@@ -82,7 +122,7 @@ extension BudgetCategory {
             if same(settings.taxLineName, old) { settings.taxLineName = new }
             if same(settings.surplusTarget, old) { settings.surplusTarget = new }
         }
-        record(.line, from: old, to: new, removed: false, in: context)
+        line.pastPlansJSON = PastPlan.adding(record(.line, from: old, to: new, removed: false, in: context), to: line.planLine).stored
     }
 
     /// Entries (whole and split), remembered merchants and paused purchases.
@@ -139,7 +179,13 @@ extension BudgetCategory {
         for settings in all(FinanceSettings.self, context) where same(settings.surplusTarget, name) && !goalKeepsIt {
             settings.surplusTarget = destination?.isFund == true ? destination!.name : ""
         }
-        record(.line, from: name, to: destination?.name, removed: true, in: context)
+        // What it planned in earlier months stays part of them: with the line that takes its entries, or under its own name. A deleted
+        // fund's is free again instead, unless its money went to another fund or a goal.
+        var past = pastPlans(of: line)
+        if let destination, !line.isFund || movesBalance {
+            destination.pastPlansJSON = PastPlan.adding(past, to: destination.planLine).stored; past = []
+        } else if line.isFund, !goalKeepsIt { past = [] }
+        record(.line, from: name, to: destination?.name, removed: true, past: past, in: context)
         context.delete(line)
     }
 

@@ -33,10 +33,11 @@ struct LineHistory: Equatable {
     /// The name itself if it never changed; nil if the line was deleted (and its entries kept their name).
     func current(_ name: String, renamesOnly: Bool = false) -> String? {
         var name = name, visited = Set<String>()
-        while let change = byName[name.lowercased()], visited.insert(name.lowercased()).inserted {
+        var since = Date.distantPast
+        while let change = byName[name.lowercased()], change.at >= since, visited.insert(name.lowercased()).inserted {
             if change.removed, renamesOnly { return nil }
             guard let next = change.to else { return nil }
-            name = next
+            name = next; since = change.at     // a name freed by an older rename is another line's now
         }
         return name
     }
@@ -44,9 +45,10 @@ struct LineHistory: Equatable {
     /// Whether a name's changes end in a deletion, whatever it was renamed to first.
     func endsDeleted(_ name: String) -> Bool {
         var name = name, visited = Set<String>()
-        while let change = byName[name.lowercased()], visited.insert(name.lowercased()).inserted {
+        var since = Date.distantPast
+        while let change = byName[name.lowercased()], change.at >= since, visited.insert(name.lowercased()).inserted {
             guard !change.removed, let next = change.to else { return true }
-            name = next
+            name = next; since = change.at
         }
         return false
     }
@@ -54,8 +56,6 @@ struct LineHistory: Equatable {
     /// The live line an entry with this category belongs to, when its own name is no longer a line. Nil when there's
     /// nothing to correct.
     func correction(for category: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
-        // The first line on the way is the one: a name freed by an older rename can be another line's now.
-        if !live.contains(category), let next = change(of: category), !(next.removed && renamesOnly), let to = next.to, live.contains(to) { return to }
         guard !live.contains(category), let now = lineNow(for: category, live: live, renamesOnly: renamesOnly), now != category else { return nil }
         return now
     }

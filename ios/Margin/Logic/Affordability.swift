@@ -45,12 +45,14 @@ enum Affordability {
     ///   - held: what funds and the tax reserve held when the month began, by line (`NetCarry.Carry`).
     ///   - counted: how much of what the plan puts in each fund `held` may include already (`NetCarry.Carry`).
     ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
-    static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
+    ///   - next: next month's plan, if it's another one: what a bill paid early is for.
+    static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], next: [PlanLine]? = nil, assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
                           held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .books) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let month = calendar.startOfMonth(for: now), entries = entries.matchingRefunds(calendar: calendar)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) && !$0.undoesPurchase(before: month) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        let nextByName = next.map { Dictionary($0.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a }) } ?? byName
         let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
         var flexible = 0.0, over: [String: Double] = [:], prepaid: [String: Double] = [:]
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
@@ -70,8 +72,8 @@ enum Affordability {
             else {
                 let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
                 over[category] = beyond
-                if let due = line.dueDay {
-                    let early = min(beyond, line.monthlyLimit, BillPayments.early(category, dueDay: due, planned: line.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
+                if let bill = nextByName[category], let due = bill.dueDay, !bill.isFlexible, !bill.isFund {
+                    let early = min(beyond, bill.monthlyLimit, BillPayments.early(category, dueDay: due, planned: bill.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
                     if early > halfCent { prepaid[category] = early; over[category] = beyond - early }
                 }
             }

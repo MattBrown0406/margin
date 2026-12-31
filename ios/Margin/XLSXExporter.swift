@@ -82,8 +82,8 @@ enum XLSXExporter {
 
         var budgetRows: [[WorkbookCell]] = [[.text("Group"), .text("Category"), .text("Planned"), .text("Personal spent"), .text("Remaining")]]
         for category in categories.inPlanOrder {
-            let spent = spentOfBudget[category.name] ?? 0
-            budgetRows.append([.text(category.groupName), .text(category.name), .number(category.monthlyLimit), .number(spent), .number(category.monthlyLimit - spent)])
+            let spent = spentOfBudget[category.name] ?? 0, planned = category.planLine.planned(in: calendar.monthKey(for: reportMonth)).monthlyLimit
+            budgetRows.append([.text(category.groupName), .text(category.name), .number(planned), .number(spent), .number(planned - spent)])
         }
 
         let grouped = Dictionary(grouping: byCategory) { "\($0.ledgerScope.capitalized) — \($0.category)" }
@@ -92,7 +92,7 @@ enum XLSXExporter {
 
         let summaryRows: [[WorkbookCell]] = [
             [.text("STABILIS MONTHLY REPORT")],
-            [.text("Report month"), .text(reportMonth.formatted(.dateTime.month(.wide).year()))],
+            [.text("Report month"), .text(Calendar.books.text(reportMonth, .dateTime.month(.wide).year()))],
             [.text("Business gross received"), .number(gross)],
             [.text("Business expenses"), .number(businessSpend)],
             [.text("Net transferred to personal"), .number(net)],
@@ -197,7 +197,7 @@ enum XLSXExporter {
     private static func xmlSafe(_ string: String) -> String {
         String(String.UnicodeScalarView(string.unicodeScalars.filter { [0x9, 0xA, 0xD].contains($0.value) || (0x20...0xD7FF).contains($0.value) || (0xE000...0xFFFD).contains($0.value) || $0.value >= 0x10000 }))
     }
-    private static func date(_ value: Date) -> String { value.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)) }
+    private static func date(_ value: Date) -> String { Calendar.books.text(value, .dateTime.year().month(.twoDigits).day(.twoDigits)) }
     private static func xmlData(_ string: String) -> Data { Data(string.utf8) }
     private static let xmlHeader = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
 

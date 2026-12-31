@@ -101,7 +101,7 @@ private struct TaxPlanSections: View {
                 let gap = plan.monthlyToSave - line.monthlyLimit
                 Label(gap > 1 ? "Your \(line.name) line plans \(line.monthlyLimit.money) a month. Raise it by \(gap.money)." : "Your \(line.name) line (\(line.monthlyLimit.money) a month) keeps up.",
                       systemImage: gap > 1 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.subheadline).foregroundStyle(gap > 1 ? Color.marginCoral : .green)
-                if gap > 1 { Button("Set \(line.name) to \(plan.monthlyToSave.rounded(.up).money)") { line.monthlyLimit = plan.monthlyToSave.rounded(.up); try? context.save() } }
+                if gap > 1 { Button("Set \(line.name) to \(plan.monthlyToSave.rounded(.up).money)") { BudgetEditor.keepPast(of: line); line.monthlyLimit = plan.monthlyToSave.rounded(.up); try? context.save() } }
             }
         } header: { Text("Tax reserve") } footer: { Text("Net you assign to taxes and tax set aside from job payments add to the reserve; payments come out of it.") }
 

@@ -126,6 +126,9 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         #expect(LineHistory([change("Fuel", "Gas", 11), change("Fuel", "Petrol", 10), change("Petrol", "Car", 12)]).correction(for: "Gas", live: ["Car"]) == "Car")
         #expect(LineHistory([change("Fuel", "Gas", 1), change("Gas", nil, removed: true, 2)]).correction(for: "Gas", live: ["Rent"]) == nil)     // deleted, name kept
         #expect(conflict.correction(for: "Gym", live: ["Petrol"]) == nil)
+        // A name used again: what was renamed before it was is somewhere else, and what was renamed to it since is here.
+        let reused = LineHistory([change("Groceries", "Food", 1), change("Food", "Food & home", 2), change("Dining", "Food", 3)]), lines: Set = ["Food", "Food & home"]
+        #expect(reused.correction(for: "Groceries", live: lines) == "Food & home"); #expect(reused.correction(for: "Dining", live: lines) == "Food")
         #expect(LineHistory([LineChangeInfo(kind: .goal, from: "Trip", to: "Rome", at: d(2026, 1, 1))]).isEmpty)
     }
     @Test func lateEntriesFindTheirLine() {

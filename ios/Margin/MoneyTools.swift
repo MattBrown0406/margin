@@ -137,6 +137,15 @@ enum NetAssignment {
         let key = Calendar.books.monthKey(for: now)
         return allocations.filter { isFromNet($0.kind) && $0.monthKey == key }
     }
+    /// Deleted lines, with what they planned while they were there. (A name that's a line again has that line's plan.)
+    static func removedLines(besides lines: [BudgetCategory]) -> [PlanLine] {
+        guard let context = lines.lazy.compactMap(\.modelContext).first, let changes = try? context.fetch(FetchDescriptor<LineChange>()) else { return [] }
+        let gone = changes.filter { $0.kind == LineChangeInfo.Kind.line.rawValue && $0.removed && $0.pastPlansJSON != nil }
+        // Two devices may each have deleted it.
+        return Dictionary(grouping: gone) { $0.fromName.lowercased() }.values.compactMap { $0.max { $0.changedAt < $1.changedAt } }.map {
+            PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON))
+        }.sorted { $0.name < $1.name }
+    }
     /// Net received in earlier months that's still here and unassigned (see `NetCarry`).
     /// - Parameter nets: the transfers to work it out for, if they aren't the recorded ones (an edit being made).
     static func carry(entries: [LedgerEntry], nets: [(date: Date, amount: Double)]? = nil, categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?,
@@ -146,7 +155,7 @@ enum NetAssignment {
         if let tax = categories.first(where: { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }) {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
         }
-        return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine),
+        return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: NetAssignment.removedLines(besides: categories),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
                        balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
@@ -254,11 +263,12 @@ struct RolloverCard: View {
     private var leftover: Double {
         let prev = transactions.filter { Calendar.books.isSameMonth($0.date, previousMonth) }
         guard !prev.isEmpty else { return 0 }
-        let flexibleNames = Set(categories.filter(\.isFlexible).map(\.name))
+        let everyday = categories.map(\.planLine).planned(in: previousKey, removed: NetAssignment.removedLines(besides: categories)).filter(\.isFlexible)
+        let flexibleNames = Set(everyday.map(\.name))
         let personalSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
         let flexibleSpend = max(0, transactions.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.books.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.books.startOfMonth(for: previousMonth)) }.total)
         let net = prev.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount }
-        let flexibleLeft = categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
+        let flexibleLeft = everyday.reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
         let spokenFor: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
         let setAside = allocations.filter { $0.monthKey == previousKey && spokenFor.contains($0.kind) }.reduce(0) { $0 + $1.amount }
         // A rollover already made for that month (perhaps on another device whose settings haven't synced yet).

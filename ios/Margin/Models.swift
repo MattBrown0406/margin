@@ -71,6 +71,8 @@ import SwiftData
     var leanOriginalLimit: Double?
     var leanTrimmedLimit: Double?
     var leanUntilMonthKey: String = ""
+    /// What the line planned in months before it was edited (`PlanLine.past`).
+    var pastPlansJSON: String?
 
     init(name: String, icon: String, monthlyLimit: Double, colorHex: String, isFlexible: Bool = true,
          groupName: String = "Everyday", dueDay: Int? = nil, isFund: Bool = false,
@@ -165,6 +167,8 @@ extension Array where Element == MileageTrip {
     var toName: String?
     var removed: Bool = false
     var changedAt: Date = Date.distantPast
+    /// What a deleted line planned while it was there, when its plan didn't move to another line (`PlanLine.past`).
+    var pastPlansJSON: String?
 
     init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
         self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
@@ -257,7 +261,12 @@ extension Transaction {
 }
 
 extension BudgetCategory {
-    var planLine: PlanLine { PlanLine(name: name, monthlyLimit: monthlyLimit, isFlexible: isFlexible, dueDay: dueDay, isFund: isFund) }
+    var planLine: PlanLine { PlanLine(name: name, monthlyLimit: monthlyLimit, isFlexible: isFlexible, dueDay: dueDay, isFund: isFund, past: [PastPlan](stored: pastPlansJSON)) }
+}
+
+extension [PastPlan] {
+    init(stored: String?) { self = stored.flatMap { try? JSONDecoder().decode([PastPlan].self, from: Data($0.utf8)) } ?? [] }
+    var stored: String? { isEmpty ? nil : (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } }
 }
 
 /// Categories offered for the business ledger. Personal categories come from the user's budget.
@@ -392,7 +401,13 @@ enum StarterBudget {
         if ownWages == 0 { ownWages = other.ownWages }
         if withholding == 0 { withholding = other.withholding }
         // The later year's figures, as one: an amount and whether it was a high-income year belong together.
-        if other.priorTaxYear > priorTaxYear || (other.priorTaxYear == priorTaxYear && priorYearTax == 0 && other.priorYearTax > 0) {
+        // For the same year, whichever has the amount; if only one of them says high income, it was one.
+        let (mine, theirs) = (EstimatedTax.priorTaxYear(entered: priorTaxYear), EstimatedTax.priorTaxYear(entered: other.priorTaxYear))
+        if mine == theirs {
+            if priorYearTax == 0 { priorYearTax = other.priorYearTax }
+            priorYearHighIncome = priorYearHighIncome || other.priorYearHighIncome
+            priorTaxYear = max(priorTaxYear, other.priorTaxYear)
+        } else if theirs > mine {
             priorYearTax = other.priorYearTax; priorYearHighIncome = other.priorYearHighIncome; priorTaxYear = other.priorTaxYear
         }
         includeQBI = includeQBI || other.includeQBI

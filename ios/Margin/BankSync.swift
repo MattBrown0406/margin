@@ -402,7 +402,8 @@ struct BankAccountsView: View {
         }
         #endif
         .confirmationDialog("Disconnect \(pendingDisconnect?.institutionName ?? "bank")?", isPresented: Binding(get: { pendingDisconnect != nil }, set: { if !$0 { pendingDisconnect = nil } }), titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { if let connection = pendingDisconnect { Task { await disconnect(connection) } } }
+            // Taken now: closing the dialog clears it, and SwiftUI may do that before running the button.
+            if let connection = pendingDisconnect { Button("Disconnect", role: .destructive) { Task { await disconnect(connection) } } }
         } message: { Text("Stabilis stops syncing this bank. Transactions you already imported stay in your ledger.") }
     }
 

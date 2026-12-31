@@ -2,6 +2,23 @@ import SwiftUI
 import SwiftData
 import Combine
 
+/// Keeps the widget's numbers current. Its own view, so they're worked out when the money or the day changes and not each time
+/// the app switches tabs.
+private struct WidgetUpdater: View {
+    let day: Date
+    @Query private var transactions: [Transaction]
+    @Query private var categories: [BudgetCategory]
+    @Query private var settings: [FinanceSettings]
+    @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    private struct Update: Equatable { let snapshot: WidgetSnapshot; let day: Date }
+    var body: some View {
+        // The day is part of it, so coming back to the app always publishes, even the same numbers.
+        let update = Update(snapshot: NetAssignment.widgetSnapshot(entries: transactions.ledgerEntries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settings), now: day), day: day)
+        Color.clear.onChange(of: update, initial: true) { _, new in WidgetBridge.publish(new.snapshot) }
+    }
+}
+
 struct RootView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -22,11 +39,6 @@ struct RootView: View {
     @State private var referenceDay = Date.now
     @State private var selectedTab = 0
     @State private var showAdd = false
-
-    private var widgetSnapshot: WidgetSnapshot {
-        let entries = transactions.ledgerEntries
-        return NetAssignment.widgetSnapshot(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(financeSettings), now: referenceDay)
-    }
 
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
     private var toReview: Int {
@@ -64,6 +76,7 @@ struct RootView: View {
     var body: some View {
         ledgerTabs
             .background { LockWindow() }
+            .background { WidgetUpdater(day: referenceDay) }
             // The lock has its own window; this only covers the moment before that window exists.
             .overlay { if lock.isLocked { Color.marginCream.ignoresSafeArea() } }
             // From a tapped reminder. Shown underneath the lock if there is one.
@@ -73,14 +86,12 @@ struct RootView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { router.screen = nil } } }
                 }
             }
-            .onChange(of: widgetSnapshot, initial: true) { _, snapshot in WidgetBridge.publish(snapshot) }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                 referenceDay = Date.now
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     referenceDay = Date.now
-                    WidgetBridge.publish(widgetSnapshot)
                 }
                 if phase == .active { Task { await bank.autoSync() } }
                 if phase == .background { BankRefresh.schedule() }
@@ -703,6 +714,7 @@ struct AddEntryView: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
     @Query private var categories: [BudgetCategory]
     @State private var saveError: String?
+    @State private var saved = false
     let transactions: [Transaction]
     /// Starts the expense form filled in (a paused purchase that's now being bought).
     struct Prefill { var title: String; var amount: Double; var category: String? }
@@ -777,7 +789,7 @@ struct AddEntryView: View {
         category = remembered
     }
     private func saveEntry() {
-        guard canSave else { return }
+        guard canSave, !saved else { return }       // a second tap while the sheet closes isn't a second entry
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         // Commit this entry and its learned rule together. A failed save can be retried
         // without leaving duplicate pending inserts in the app's shared context.
@@ -796,6 +808,7 @@ struct AddEntryView: View {
                 if let netValue = Double(moneyInput: net) { writer.insert(Transaction(title: name, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
             }
             try writer.save()
+            saved = true
             onSaved()
             dismiss()
         } catch {

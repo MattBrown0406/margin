@@ -172,6 +172,74 @@ import Testing
         #expect(whole.category == "groceries"); #expect(BudgetEditor.usesLine(part, "groceries")); #expect(work.category == "Groceries")
         #expect(try !tidy())
     }
+    // MARK: The plan in months gone by
+
+    /// A budget in use since last spring.
+    private func used(_ name: String, _ limit: Double, kind: LineKind = .everyday) -> BudgetCategory { let made = line(name, limit, kind: kind); made.createdAt = month(-8); return made }
+    private func month(_ offset: Int) -> Date { Calendar.books.date(byAdding: .month, value: offset, to: Calendar.books.startOfMonth(for: .now))! }
+    private func planned(_ offset: Int) throws -> [String: Double] {
+        let lines = try all(BudgetCategory.self), key = Calendar.books.monthKey(for: month(offset))
+        return Dictionary(uniqueKeysWithValues: lines.map(\.planLine).planned(in: key, removed: NetAssignment.removedLines(besides: lines)).map { ($0.name, $0.monthlyLimit) })
+    }
+    private func leftOver() throws -> Double {
+        NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: [], taxPayments: [], settings: nil).money
+    }
+    private func paid(_ net: Double, _ spent: [(String, Double)]) {
+        for back in 1...6 {
+            context.insert(Transaction(title: "Pay", amount: net, date: month(-back).addingTimeInterval(86_400), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net"))
+            for (name, amount) in spent { context.insert(Transaction(title: "Shop", amount: amount, date: month(-back).addingTimeInterval(3 * 86_400), category: name, ledgerScope: "personal")) }
+        }
+    }
+
+    @Test func anEditCountsFromThisMonthOn() throws {
+        let rent = used("Rent", 3000, kind: .fixed), food = used("Food", 2000)
+        paid(6000, [("Rent", 3000), ("Food", 2000)]); try context.save()
+        #expect(try leftOver() == 6000)
+        for limit in [3000.0, 2500, 1000] { BudgetEditor.keepPast(of: food); food.monthlyLimit = limit }     // changed their mind twice
+        #expect(try planned(-1)["Food"] == 2000); #expect(try planned(0)["Food"] == 1000); #expect(try leftOver() == 6000)
+        // A line added today wasn't in those months.
+        let car = line("Car", 1000, kind: .fund); BudgetEditor.startPlan(of: car, taking: [], in: context)
+        #expect(try planned(-1)["Car"] == 0); #expect(try planned(0)["Car"] == 1000); #expect(try leftOver() == 6000)
+        // A renamed one was, under its new name.
+        BudgetEditor.keepPast(of: rent); rent.monthlyLimit = 10; BudgetEditor.rename(rent, to: "Home", in: context); try context.save()
+        #expect(try planned(-3)["Home"] == 3000); #expect(try leftOver() == 6000)
+    }
+    @Test func aBudgetStillBeingSetUpHasNoPast() throws {
+        let food = line("Food", 700); BudgetEditor.keepPast(of: food); food.monthlyLimit = 900
+        let car = line("Car", 100); BudgetEditor.startPlan(of: car, taking: [], in: context)
+        #expect(food.pastPlansJSON == nil); #expect(car.pastPlansJSON == nil); #expect(try planned(-2) == ["Food": 900, "Car": 100])
+    }
+    @Test func aDeletedLinesPlanStaysWithItsMonths() throws {
+        _ = used("Rent", 3000, kind: .fixed); let food = used("Food", 2000), loan = used("Loan", 400, kind: .fixed), dining = used("Dining", 300)
+        paid(5700, [("Rent", 3000), ("Food", 2000), ("Dining", 300)]); try context.save()      // the loan's payments were never recorded
+        #expect(try leftOver() == 0)
+        BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
+        #expect(try leftOver() == 0); #expect(try planned(-1)["Loan"] == 400); #expect(try planned(0)["Loan"] == nil)
+        BudgetEditor.delete(dining, movingTo: food, in: context); try context.save()
+        #expect(try leftOver() == 0); #expect(food.monthlyLimit == 2000); #expect(try planned(-1)["Food"] == 2300); #expect(try planned(0)["Food"] == 2000)
+        // The name comes back: it was there then, at its old amount.
+        let taken = BudgetEditor.takeName("Loan", in: context), again = line("Loan", 50, kind: .fixed)
+        BudgetEditor.startPlan(of: again, taking: taken, in: context); try context.save()
+        #expect(try planned(-1)["Loan"] == 400); #expect(try planned(0)["Loan"] == 50); #expect(try leftOver() == 0)
+    }
+    /// What the plan put in a fund wasn't spent: deleting the fund frees it.
+    @Test func aDeletedFundsMoneyIsFreeAgain() throws {
+        _ = used("Rent", 3000, kind: .fixed); let car = used("Car", 500, kind: .fund), trip = used("Trip", 100, kind: .fund)
+        paid(3600, [("Rent", 3000)]); try context.save()
+        #expect(try leftOver() == 0)
+        BudgetEditor.delete(trip, movingTo: car, in: context); try context.save()
+        #expect(try leftOver() == 0); #expect(try planned(-1)["Car"] == 600)
+        BudgetEditor.delete(car, movingTo: nil, in: context); try context.save()
+        #expect(try leftOver() == 3600)
+    }
+    @Test func olderNamesFollowTheLineWhenItsNameIsUsedAgain() throws {
+        let food = line("Groceries"), dining = line("Dining")
+        BudgetEditor.rename(food, to: "Food", in: context); BudgetEditor.rename(food, to: "Food & home", in: context); BudgetEditor.rename(dining, to: "Food", in: context); try context.save()
+        let late = tx(20, "Groceries"), later = tx(30, "Dining")
+        _ = try tidy()
+        #expect(late.category == "Food & home"); #expect(later.category == "Food")
+    }
+
     @Test func siriAndOldNamesFindTheRenamedLine() throws {
         let personal = line("Personal"), fuel = line("Fuel"); _ = line("Aardvark")
         BudgetEditor.rename(personal, to: "Me", in: context); BudgetEditor.rename(fuel, to: "Gas", in: context); try context.save()
@@ -219,6 +287,12 @@ import Testing
         #expect(other.priorYearTax == 30_000 && other.priorTaxYear == 2026)
         settings.absorb({ let old = FinanceSettings(); old.priorYearTax = 5000; old.priorYearHighIncome = true; return old }())
         #expect(settings.priorYearTax == 30_000 && !settings.priorYearHighIncome)
+        // The amount typed before the year was kept, and the same year's switch on another device: both stay, whichever is kept.
+        for swapped in [false, true] {
+            let amount = FinanceSettings(), high = FinanceSettings(); amount.priorYearTax = 18_000; high.setPrior(highIncome: true, for: 2026)
+            let (kept, gone) = swapped ? (high, amount) : (amount, high); kept.absorb(gone)
+            #expect(kept.taxProfile(for: 2026).priorYearTax == 18_000 && kept.taxProfile(for: 2026).priorYearHighIncome)
+        }
     }
     @Test func pausedThingsStartWaiting() throws {
         let item = PauseItem(title: "Shoes", amount: 90); context.insert(item); try context.save()

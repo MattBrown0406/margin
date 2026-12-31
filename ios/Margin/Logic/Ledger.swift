@@ -29,6 +29,50 @@ struct PlanLine: Equatable {
     var isFlexible: Bool
     var dueDay: Int? = nil
     var isFund: Bool = false
+    /// What it was before it was edited, oldest first. Months gone by keep the plan they were lived with: a line raised, added or
+    /// trimmed today doesn't change what was left over last spring.
+    var past: [PastPlan] = []
+
+    /// The line as it was planned in a month ("2026-11").
+    func planned(in month: String) -> PlanLine {
+        guard let then = past.first(where: { $0.through >= month }) else { return self }
+        return PlanLine(name: name, monthlyLimit: then.limit, isFlexible: then.isFlexible, dueDay: then.dueDay, isFund: then.isFund, past: past)
+    }
+}
+
+/// A budget line's plan up to and including a month, kept when it's edited in a later one.
+struct PastPlan: Codable, Equatable {
+    var through: String
+    var limit: Double
+    var isFlexible: Bool
+    var isFund: Bool
+    var dueDay: Int?
+
+    init(through: String, line: PlanLine, limit: Double? = nil) {
+        self.through = through; self.limit = limit ?? line.monthlyLimit; isFlexible = line.isFlexible; isFund = line.isFund; dueDay = line.dueDay
+    }
+
+    /// The history of a line that takes over another's: the two plans together, month by month.
+    static func adding(_ other: [PastPlan], to line: PlanLine) -> [PastPlan] {
+        guard !other.isEmpty else { return line.past }
+        return Set((line.past + other).map(\.through)).sorted().map { month in
+            let mine = line.planned(in: month)
+            return PastPlan(through: month, line: mine, limit: mine.monthlyLimit + (other.first { $0.through >= month }?.limit ?? 0))
+        }
+    }
+}
+
+extension [PlanLine] {
+    /// The whole plan as it was in a month gone by.
+    /// - Parameter removed: lines deleted since, with what they were (`past`).
+    func planned(in month: String, removed: [PlanLine] = []) -> [PlanLine] {
+        map { $0.planned(in: month) } + removed.compactMap { line in
+            // What was in a deleted fund was dealt with when it went; its amounts were paid out like any bill's.
+            guard !contains(where: { $0.name == line.name }), line.past.contains(where: { $0.through >= month }) else { return nil }
+            var then = line.planned(in: month); then.isFund = false
+            return then
+        }
+    }
 }
 
 extension Calendar {
@@ -48,7 +92,7 @@ extension Calendar {
     /// A date's words ("December", "Jan 3") in this calendar's time zone. `formatted` alone uses the device's, where
     /// midnight on the 1st can be the month before.
     func text(_ date: Date, _ style: Date.FormatStyle) -> String {
-        var style = style; style.timeZone = timeZone
+        var style = style; style.timeZone = timeZone; style.calendar = self
         return date.formatted(style)
     }
     /// The first moment of the next day: "today or earlier" for entries stored at a time of day (bank imports are noon).

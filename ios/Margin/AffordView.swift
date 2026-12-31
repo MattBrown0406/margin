@@ -145,9 +145,9 @@ private struct AffordForm: View {
             flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, wentPastPlan: safe.beyondPlan, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
             flexibleCategories: largest.filter(\.isFlexible).prefix(35).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
             bills: largest.filter { $0.dueDay != nil }.prefix(35).compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
-            forecast: facts.forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), stillHereFromEarlier: $0.carriedIn, receivedNet: $0.receivedNet, planned: $0.planned, stillNeeded: $0.stillNeeded, receivedLeftAfterPlan: max(0, $0.cumulative), bookedNotReceived: $0.expectedNet) },
+            forecast: facts.forecast.map { .init(month: Calendar.books.monthKey(for: $0.monthStart), stillHereFromEarlier: $0.carriedIn, receivedNet: $0.receivedNet, planned: $0.planned, stillNeeded: $0.stillNeeded, receivedLeftAfterPlan: max(0, $0.cumulative), bookedNotReceived: $0.expectedNet) },
             peaceNumber: goal.map { .init(saved: $0.saved, target: $0.target) },
-            purchase: .init(description: description, amount: amount, month: targetMonth.formatted(.dateTime.year().month(.twoDigits))),
+            purchase: .init(description: description, amount: amount, month: Calendar.books.monthKey(for: targetMonth)),
             verdict: verdict)
     }
 }

@@ -158,7 +158,12 @@ struct AppLockSection: View {
         let method = AppLock.methodName
         Section {
             Toggle("Require \(method)", isOn: Binding(get: { AppLock.isEnabled }, set: { on in
-                Task { message = await lock.setEnabled(on); await Reminders.reschedule(context: context) }
+                Task {
+                    message = await lock.setEnabled(on)
+                    // Ones already in Notification Center were written with names and amounts.
+                    if AppLock.isEnabled { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+                    await Reminders.reschedule(context: context)
+                }
             })).accessibilityIdentifier("appLock")
             if AppLock.isEnabled { Toggle("Show Safe to Spend in the widget and Siri", isOn: Binding(get: { lock.showsAmounts }, set: { lock.showsAmounts = $0 })) }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
