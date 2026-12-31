@@ -463,6 +463,7 @@ struct AssignNetView: View {
         for allocation in batch {
             switch AllocationTarget.Kind(rawValue: allocation.kind) {
             case .fund where !allocation.byHand, .extra where !allocation.byHand: addToFundOrGoal(allocation.target, amount: -allocation.amount, categories: categories, goals: goals)
+            case .fund, .extra: BudgetEditor.takenBack(allocation, in: context)
             default: break
             }
             context.delete(allocation)

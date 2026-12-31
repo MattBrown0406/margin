@@ -114,7 +114,7 @@ private struct TaxPlanSections: View {
             MoneyField(title: "Total federal tax for \(String(year - 1))", value: Binding(get: { settings.taxProfile(for: year).priorYearTax }, set: { settings.setPrior(tax: $0, for: year) }))
             Toggle("AGI for \(String(year - 1)) was over $150,000", isOn: Binding(get: { settings.taxProfile(for: year).priorYearHighIncome }, set: { settings.setPrior(highIncome: $0, for: year) }))
             Toggle("Include the 20% QBI deduction", isOn: $settings.includeQBI)
-            Picker("Tax reserve budget line", selection: Binding(get: { settings.taxLineName }, set: { name in BudgetEditor.edit(in: context) { settings.taxLineName = name }; try? BudgetEditor.save(context) })) {
+            Picker("Tax reserve budget line", selection: Binding(get: { settings.taxLineName }, set: { name in BudgetEditor.chooseTaxLine(name, settings: settings, in: context); try? BudgetEditor.save(context) })) {
                 // A fund has savings of its own; as the tax line too, there'd be no telling them from the reserve.
                 ForEach(Array(Set(categories.filter { !$0.isFund }.map(\.name) + [settings.taxLineName])).sorted(), id: \.self) { Text($0).tag($0) }
             }

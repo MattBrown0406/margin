@@ -338,14 +338,19 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
     }
 
     @Test func aFundPaysOnlyWhileItHoldsSomething() {
-        // $700 in the car fund; a $1,200 repair empties it. A $250 expense on December 6 comes from the account, then $400 is put back on the 14th.
-        let pay = [net(9000, d(2026, 11, 2)), net(9000, d(2026, 12, 2))], entries = pay + [spend(1200, "Car fund", d(2026, 11, 20)), spend(250, "Car fund", d(2026, 12, 6))]
-        func held(_ day: Int) -> Double? {
-            let assigned = [NetAssigned(month: "2026-12", target: "Car fund", kind: "extra", amount: 400, date: d(2026, 12, day))]
-            return Facts(entries, assigned: assigned, balances: ["Car fund": 400], balancesAt: ["Car fund": d(2026, 11, 21, 0)], fundPaid: ["Car fund": ["2026-11": 700]], now: d(2027, 1, 5)).carry.held["Car fund"]
+        // $700 in the car fund; a $1,200 repair empties it. A $250 expense comes on December 6, and $400 is put back.
+        let pay = [net(9000, d(2026, 11, 2)), net(9000, d(2026, 12, 2)), net(9000, d(2027, 1, 2))], repair = spend(1200, "Car fund", d(2026, 11, 20)), expense = spend(250, "Car fund", d(2026, 12, 6))
+        func carry(_ month: Int, _ day: Int, _ spending: [LedgerEntry]) -> NetCarry.Carry {
+            let back = month == 1 ? d(2027, 1, day) : d(2026, month, day)
+            let assigned = [NetAssigned(month: Calendar.books.monthKey(for: back), target: "Car fund", kind: "extra", amount: 400, date: back)]
+            return Facts(pay + spending, assigned: assigned, balances: ["Car fund": 400], balancesAt: ["Car fund": d(2026, 11, 21, 0)], fundPaid: ["Car fund": ["2026-11": 700]], now: d(2027, 2, 5)).carry
         }
-        // On top of the $400: $300 of the plan's own monthly amounts, still in the account. Put back before the expense, the fund paid for it.
-        #expect(held(14) == 700 && held(4) == 450)
+        // Put back that month, before or after, it paid: so December counted it (`Affordability.spokenFor`), and the 1st changes nothing.
+        let before = carry(12, 4, [repair, expense]), after = carry(12, 14, [repair, expense])
+        #expect(before == after); #expect((carry(12, 14, [repair]).held["Car fund"] ?? 0) - (after.held["Car fund"] ?? 0) == 250)
+        // Put back in January, it can't have paid for December's: only the plan's $300 for that month could, and the account paid the rest.
+        let big = spend(600, "Car fund", d(2026, 12, 6)), without = carry(1, 14, [repair]), with = carry(1, 14, [repair, big])
+        #expect((without.held["Car fund"] ?? 0) - (with.held["Car fund"] ?? 0) == 300 && without.money - with.money == 300)
     }
 
     @Test func aBalanceLoweredWithNoPurchaseAddsNothing() {

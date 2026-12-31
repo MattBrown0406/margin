@@ -214,6 +214,46 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         change(rent, to: .fund, balance: 0); #expect(try left() == 712); #expect(rent.fundBalance == 0); #expect(try total(carried()) == before)
         #expect(try all(NetAllocation.self).filter { $0.target == "Rent" }.map(\.amount) == [288])
     }
+    /// What an everyday line spent was paid from the Net the everyday lines share. Made a fund or a bill, it isn't free to assign again.
+    @Test(arguments: [LineKind.fund, .fixed], [150.0, 340]) func aSpentEverydayLineMadeSomethingElseLeavesWhatItPaid(to kind: LineKind, spent: Double) throws {
+        _ = assignedMonth(); let everyday = try all(BudgetCategory.self).filter(\.isFlexible), fun = try #require(everyday.first), others = everyday.dropFirst().reduce(0) { $0 + $1.monthlyLimit }
+        let pot = others + fun.monthlyLimit; buy(spent, fun.name, 0, day: 0); let before = total(try carried()); #expect(try left() == 0)
+        change(fun, to: kind, balance: 0)
+        let own = kind == .fund ? spent : max(spent, fun.monthlyLimit), rest = min(others, pot - own)
+        #expect(try all(NetAllocation.self).filter { $0.target == fun.name }.reduce(0) { $0 + $1.amount } == own)
+        #expect(try all(NetAllocation.self).filter { $0.target == NetAllocator.flexibleName }.reduce(0) { $0 + $1.amount } == rest)
+        #expect(try left() == pot - own - rest); #expect(try total(carried()) == before)
+    }
+    /// Nothing was assigned yet: the Net that paid for it isn't there to fill the new fund and be left over as well.
+    @Test(arguments: [LineKind.everyday, .fixed]) func aSpentLineMadeAFundCountsWhatNetPaid(was kind: LineKind) throws {
+        _ = assignedMonth(); for allocation in try all(NetAllocation.self).filter({ $0.monthKey == key(0) }) { context.delete(allocation) }
+        let line = try #require(try all(BudgetCategory.self).first { $0.kind == kind }), limit = line.monthlyLimit; buy(150, line.name, 0, day: 0); #expect(try left() == 1900)
+        change(line, to: .fund, balance: 0)
+        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: line.name, kind: "fund", amount: limit)); line.fundBalance += limit
+        #expect(try left() == 1900 - limit - 150)
+    }
+    /// Undoing the assignment that paid for it doesn't offer it again.
+    @Test func undoingWhatANewFundSpentGivesNothingBack() throws {
+        let (rent, _, _) = assignedMonth(); buy(288, "Rent", 0, day: 0); change(rent, to: .fund, limit: 0, balance: 0); #expect(try left() == 712)
+        let paid = try #require(try all(NetAllocation.self).first { $0.target == "Rent" && $0.monthKey == key(0) }); BudgetEditor.takenBack(paid, in: context); context.delete(paid)
+        #expect(try left() == 712)
+    }
+    /// Everything was assigned, most of it to a fund, and then a bill was paid that nothing was assigned to: the fund has that much less. (Bills
+    /// of the month before that were never recorded were most likely paid, so their money isn't there for it.)
+    @Test func aBillPaidFromWhatWasAssignedElsewhereCounts() throws {
+        line("Rent", 1000, .fixed); line("Gym", 65, .fixed); let trip = line("Trip", 100, .fund)
+        net(2000, 2); net(2000, 1); buy(1000, "Rent", 1, day: 12); buy(65, "Gym", 1, day: 20); give(100, trip, 1); give(1735, trip, 1, "extra")
+        context.insert(NetAllocation(batchID: UUID(), date: month(-1).addingTimeInterval(9 * 86_400), monthStart: month(-1), target: "Rent", kind: "planned", amount: 1000))
+        let carry = try carried(); #expect(total(carry) == 2000 - 1165 + 100 + 2000 - 1065); #expect(carry.money == 0)
+    }
+    /// Another line chosen for taxes: what was assigned to the first is that line's, and what the other was given is for taxes.
+    @Test func anotherTaxLineTakesWhatItWasGiven() throws {
+        let (rent, _, trip) = assignedMonth(); line("Taxes", 150, .fixed); let settings = FinanceSettings(); settings.taxLineName = "Taxes"; context.insert(settings)
+        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: "Taxes", kind: "tax", amount: 150))
+        BudgetEditor.chooseTaxLine(rent.name, settings: settings, in: context); let mine = try all(NetAllocation.self).filter { $0.monthKey == key(0) }
+        #expect(mine.filter { $0.target == "Taxes" }.map(\.kind) == ["planned"]); #expect(mine.filter { $0.target == rent.name }.allSatisfy { $0.kind == "tax" }); #expect(settings.taxLineName == rent.name)
+        #expect(mine.filter { $0.target == trip.name }.allSatisfy { $0.kind == "fund" })
+    }
     /// The everyday lines share one pot: it covers what the new one was overspent by, so that isn't kept for it twice.
     @Test func anOverspentFundMadeEverydayLeavesWhatThePotCovers() throws {
         let (_, _, trip) = assignedMonth(); buy(284, "Trip", 0, day: 0); change(trip, to: .everyday)

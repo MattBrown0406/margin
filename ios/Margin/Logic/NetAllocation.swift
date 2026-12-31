@@ -445,6 +445,8 @@ enum NetCarry {
             }
             // That was taken by spending over the plan: this month's, or an earlier month's that only shows now (Net had been assigned).
             let trimmed = max(0, counting - left - unspent - held.values.reduce(0, +))
+            // The rest went on this month's plan, whether or not every purchase was recorded: it isn't there for next month's.
+            account = min(account, max(0, left + unspent + held.values.reduce(0, +) - inPots))
             for line in pots {
                 let more = elsewhere(line, nextKey); fromNet[line.name] = min(fromNet[line.name] ?? 0, held[line.name] ?? 0) + rolled(line, nextKey)
                 held[line.name, default: 0] += more; inPots += more
@@ -469,7 +471,8 @@ enum NetCarry {
             var most = max(0, typed - added.reduce(0) { $0 + $1.amount }), least = most, paidSince = 0.0
             let changes = added.map { (date: calendar.startOfDay(for: $0.date ?? at), in: $0.amount, out: 0.0) }
                 + (potPurchases[pot.name] ?? []).filter { $0.date < thisMonth && !reflected($0) }.map { (date: $0.date, in: 0.0, out: $0.amount) }
-            for change in changes.sorted(by: { $0.date < $1.date }) {
+            // Within a month, what's put in pays for its purchases whichever came first, as it does while the month lasts (`Affordability.spokenFor`).
+            for change in changes.sorted(by: { (calendar.startOfMonth(for: $0.date), $0.out > 0 ? 1 : 0, $0.date) < (calendar.startOfMonth(for: $1.date), $1.out > 0 ? 1 : 0, $1.date) }) {
                 if change.out < 0 { let back = min(-change.out, paidSince); most -= change.out; least += back; paidSince -= back; continue }
                 let paid = min(change.out, least); paidSince += paid
                 most = max(0, most + change.in - change.out); least = least + change.in - paid
@@ -494,9 +497,11 @@ enum NetCarry {
             fromNet[pot.name, default: 0] += taken - fromHere
             }
             // The balance shows what's left after this month's purchases, not that it paid for all of them.
-            if outOf(pot, { $0.date >= thisMonth && reflected($0) }) > 0.005 {
-                let still = min(max(0, balances[pot.name] ?? 0), max(0, outOf(pot) { $0.date >= thisMonth && !reflected($0) }))
-                carry.paysThisMonth[pot.name] = max(0, paidBack(pot, only: key) + still - new.planned - new.extra) + (carry.unmoved[pot.name] ?? 0)
+            func isThisMonths(_ entry: LedgerEntry) -> Bool { entry.date >= thisMonth && !entry.undoesPurchase(before: thisMonth) }
+            if outOf(pot, { isThisMonths($0) && reflected($0) }) > 0.005 {
+                let still = min(max(0, balances[pot.name] ?? 0), max(0, outOf(pot) { isThisMonths($0) && !reflected($0) }))
+                // (Below zero, what was put in is still there: the purchases were paid some other way.)
+                carry.paysThisMonth[pot.name] = paidBack(pot, only: key) + still - new.planned - new.extra + (carry.unmoved[pot.name] ?? 0)
             }
         }
         var start = State(carry: carry, account: account, inPots: inPots, byHandLeft: byHandLeft, kept: kept.sorted(), fromNet: fromNet, potPaid: potPaid, taxLine: pots.first { isTax($0.name) }?.name ?? "")
@@ -512,6 +517,7 @@ enum NetCarry {
             // A balance typed since the refund has it already.
             let there = -(potPurchases[name] ?? []).filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) && reflected($0) && paidByPot($0) }.total
             carry.held[name, default: 0] += max(0, amount - there)
+            if let pays = carry.paysThisMonth[name] { carry.paysThisMonth[name] = pays + max(0, amount - there) }
         }
         return (start, carry)
     }
