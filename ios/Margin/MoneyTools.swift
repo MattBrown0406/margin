@@ -18,6 +18,7 @@ struct MoneyFacts {
     let carry: NetCarry.Carry
     /// This month's Net, and what's carried in, that no assignment has a use for yet.
     let leftToAssign: Double
+    let spokenFor: Affordability.SpokenFor
     let coverage: PlanCoverage
     /// How much of the flexible budget received money pays for; nil when no pay has been recorded.
     let funding: FlexibleFunding?
@@ -51,8 +52,8 @@ struct MoneyFacts {
         taxFromGrossThisMonth = min(taxLine, byMonth[calendar.monthKey(for: now)] ?? 0)
         let expected = BookedJob.expectedIncome(bookedJobs, entries: entries)
         carry = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)
-        leftToAssign = NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
-        let spokenFor = NetAssignment.spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
+        spokenFor = NetAssignment.spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
+        leftToAssign = NetAssignment.leftToAssign(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, spokenFor: spokenFor, now: now)
         plannedFromNetThisMonth = max(0, planned - taxFromGrossThisMonth - carry.paidAheadTotal)
         forecast = CashFlowForecast.months(entries: entries, booked: expected, plannedMonthly: planned, now: now, count: months,
                                            carriedIn: carry.money, paycheck: NetAssignment.paycheck(settings), paidAhead: carry.paidAheadTotal, taxLine: taxLine, setAsideByMonth: byMonth, setAsideRate: rate, spokenFor: spokenFor)
@@ -248,9 +249,12 @@ enum NetAssignment {
         let given = allocations.filter { $0.monthKey == key && $0.target == fund.name && [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains($0.kind) }.reduce(0) { $0 + $1.amount }
         return FundBalance.unshown(fund.fundBalance, held: carry.held[fund.name] ?? 0, given: given, entries: entries.filter { $0.isPersonalExpense && $0.category == fund.name }, now: now)
     }
-    static func leftToAssign(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil, now: Date = .now) -> Double {
-        max(0, monthNet(entries, now: now) + (known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)).money
-            - assignedThisMonth(allocations, now: now).reduce(0) { $0 + $1.amount })
+    /// Net that's here and has no job yet. What was spent past the plan, or on a line that's gone, isn't here any more.
+    static func leftToAssign(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil,
+                             spokenFor worked: Affordability.SpokenFor? = nil, now: Date = .now) -> Double {
+        let carry = known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)
+        let spokenFor = worked ?? spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: now)
+        return max(0, monthNet(entries, now: now) + carry.money - assignedThisMonth(allocations, now: now).reduce(0) { $0 + $1.amount } - spokenFor.notAssigned)
     }
 }
 
@@ -388,6 +392,7 @@ struct AssignNetView: View {
                 let carried = facts.carry.money
                 if carried > 0.005 { LabeledContent("Still here from earlier, not yet assigned", value: carried.money) }
                 LabeledContent("Already assigned", value: thisMonth.reduce(0) { $0 + $1.amount }.money)
+                if facts.spokenFor.notAssigned > 0.005 { LabeledContent("Spent beyond your plan", value: facts.spokenFor.notAssigned.money) }
                 LabeledContent("Left to assign", value: left.money).bold()
             } footer: { Text("Assigning doesn’t move money. It decides what this month’s Net is for, so bills and taxes are covered before it gets spent.") }
 

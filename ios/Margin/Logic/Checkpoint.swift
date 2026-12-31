@@ -37,8 +37,8 @@ extension NetCarry {
         func own(taxLineName: String) -> [String: Double] {
             Dictionary(lines.filter { $0.isFund || isTax($0.name) }.map { ($0.name, (balances[$0.name] ?? 0) - recorded($0.name)) }, uniquingKeysWith: { a, _ in a })
         }
-        /// The plan of the months before one, by the lines there are now.
-        func plan(before month: String) -> [String] {
+        /// The plan of the months before one, by the lines there are now, and what became of the ones that are gone.
+        func plan(before month: String, ended: (String) -> PotEnd) -> [String] {
             let parts = month.split(separator: "-").compactMap { Int($0) }, year = parts.first ?? 0, number = parts.last ?? 1
             let previous = number > 1 ? String(format: "%04d-%02d", year, number - 1) : String(format: "%04d-12", year - 1)
             func text(_ line: PlanLine, _ kind: String) -> String {
@@ -47,13 +47,18 @@ extension NetCarry {
                 let rest = line.past.contains { $0.through == previous } ? [] : ["\(last.monthlyLimit) \(last.isFlexible) \(last.isFund) \(last.dueDay ?? 0)"]
                 return ([line.name, kind] + past + rest).joined(separator: "|")
             }
-            return (lines.map { text($0, isTax($0.name) ? "tax" : $0.isFund ? "fund" : "") } + removed.map { text($0, "gone") }).sorted()
+            return (lines.map { text($0, isTax($0.name) ? "tax" : $0.isFund ? "fund" : "") } + removed.map { text($0, "gone \(ended($0.name))") }).sorted()
         }
         /// What came in and went out before a month, whatever line it's under.
         func totals(before month: String, calendar: Calendar) -> Totals {
             guard let start = calendar.startOfMonth(key: month) else { return Totals() }
             let past = entries.filter { $0.date < start }
             return Totals(net: nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: past.count)
+        }
+        /// How many purchases and refunds each line had before a month.
+        func counts(before month: String, calendar: Calendar) -> [String: Int] {
+            guard let start = calendar.startOfMonth(key: month) else { return [:] }
+            return Dictionary(entries.filter { $0.date < start && $0.isPersonalExpense }.map { ($0.category, 1) }, uniquingKeysWith: +)
         }
         /// Only what's from before a month. The entries, only as far back as months followed from `since` look.
         func before(_ month: String, since: String? = nil, calendar: Calendar) -> Records {
@@ -128,6 +133,19 @@ extension NetCarry {
             if change > 0 { state.carry.money = ((carry.money + change) * 100).rounded() / 100 } else { less(&state.carry.unspent); less(&state.carry.money) }
             return state
         }
+        /// This, with what edits made on another device did, from the same beginning. What both took out of a fund was there only once: it's where
+        /// this has it.
+        func adding(edits: State, since base: State) -> State {
+            var edits = edits, twice = 0.0
+            for (name, had) in base.carry.held where name != taxLine { twice += max(0, had - (carry.held[name] ?? 0) - (edits.carry.held[name] ?? 0)) }
+            let freed = min(twice, max(0, edits.carry.money - base.carry.money))
+            edits.carry.money -= freed; edits.account -= freed; edits.carry.freed = max(0, edits.carry.freed - freed); edits.inPots += twice; twice -= freed
+            for name in edits.carry.held.keys.sorted() where twice > 0.005 {
+                let part = min(twice, max(0, (edits.carry.held[name] ?? 0) - (base.carry.held[name] ?? 0))); edits.carry.held[name, default: 0] -= part; edits.inPots -= part; twice -= part
+            }
+            var both = adding(edits, since: base); both.carry.freed = carry.freed + max(0, edits.carry.freed - base.carry.freed)
+            return both
+        }
         /// This, with what changed in the records of earlier months since.
         func adding(_ now: State, since then: State) -> State {
             guard now != then else { return self }
@@ -168,12 +186,43 @@ extension NetCarry {
         var totals: Totals?
         /// The lines there were.
         var lines: [String] = []
+        /// `Records.counts` right after the edit.
+        var counts: [String: Int]?
+        /// How the month began before it was edited at all on this device: `state` less what the edits did.
+        var base: Base?
         /// `Records.own` right after the edit, and when each balance had been typed.
         var own: [String: Double] = [:]
         var typedAt: [String: Date] = [:]
         /// Of each fund's purchases, what its balance came down for: before the month, by month, and in it.
         var fundPaid: [String: [String: Double]] = [:]
         var paidNow: [String: Double] = [:]
+        /// `own` and `typedAt` as `records` was worked out by, if another device's edits have been added to them since (`adding`).
+        var ownThen: [String: Double]?
+        var typedThen: [String: Date]?
+
+        struct Base: Codable, Equatable {
+            var state: State
+            var own: [String: Double] = [:]
+            var typedAt: [String: Date] = [:]
+        }
+        /// Two devices edited the plan in the same month, neither knowing of the other's edits: what both did.
+        func adding(_ other: Checkpoint) -> Checkpoint {
+            guard let base = other.base else { return self }
+            var both = self; both.ownThen = ownThen ?? own; both.typedThen = typedThen ?? typedAt; both.state = state.adding(edits: other.state, since: base.state)
+            for name in Set(base.own.keys).union(other.own.keys) {
+                guard let now = other.own[name] else { both.own[name] = nil; both.typedAt[name] = nil; continue }
+                both.own[name, default: 0] += now - (base.own[name] ?? 0)
+            }
+            for (name, at) in other.typedAt where base.typedAt[name] != at { both.typedAt[name] = max(at, both.typedAt[name] ?? at) }
+            return both
+        }
+        /// A line's entries are all somewhere else than when the plan was edited here, or under a name that's no line's: another device moved them
+        /// with a line it renamed or deleted. The months can't be worked out again from them.
+        func wereEntriesMoved(_ records: Records, _ calendar: Calendar) -> Bool {
+            guard let counts else { return false }
+            let now = records.counts(before: month, calendar: calendar), known = Set((records.lines + records.removed).map(\.name))
+            return counts.contains { $0.value > 2 && now[$0.key] == nil } || now.keys.contains { counts[$0] == nil && !known.contains($0) }
+        }
     }
 
     /// The last edit up to `now`, and how its month began.
@@ -188,7 +237,7 @@ extension NetCarry {
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)
         for point in points {
             // (An older one was only ever a step to the next, by whatever plan.)
-            let comparable = asStep || point.month != points.last?.month || point.plan == records.plan(before: point.month)
+            let comparable = asStep || point.month != points.last?.month || (point.plan == records.plan(before: point.month, ended: ended) && !point.wereEntriesMoved(records, calendar))
             guard comparable else { last = (point, point.totals.map { point.state.adding(records.totals(before: point.month, calendar: calendar), since: $0) } ?? point.state); continue }
             last = (point, point.records.map { point.state.adding(earlier(point, records, from: last, ended, calendar), since: $0) } ?? point.state)
         }
@@ -198,8 +247,8 @@ extension NetCarry {
     private static func earlier(_ point: Checkpoint, _ records: Records, from last: (point: Checkpoint, state: State)?, _ ended: (String) -> PotEnd, _ calendar: Calendar) -> State {
         guard let start = calendar.startOfMonth(key: point.month) else { return State() }
         var past = records.before(point.month, since: last?.point.month, calendar: calendar)
-        past.balances = Dictionary(past.lines.map { ($0.name, max(0, (point.own[$0.name] ?? 0) + (point.paidNow[$0.name] ?? 0) + past.recorded($0.name))) }, uniquingKeysWith: { a, _ in a })
-        past.balancesAt = point.typedAt.mapValues { min($0, start) }; past.fundPaid = point.fundPaid
+        past.balances = Dictionary(past.lines.map { ($0.name, max(0, ((point.ownThen ?? point.own)[$0.name] ?? 0) + (point.paidNow[$0.name] ?? 0) + past.recorded($0.name))) }, uniquingKeysWith: { a, _ in a })
+        past.balancesAt = (point.typedThen ?? point.typedAt).mapValues { min($0, start) }; past.fundPaid = point.fundPaid
         return follow(past, from: last, ended: ended, now: start, calendar: calendar).start
     }
     /// How this month began: what a checkpoint keeps when the plan is about to be edited.
@@ -209,11 +258,13 @@ extension NetCarry {
     /// How many edits (of a month each) are followed one by one.
     static let checkpointsKept = 24
     /// The checkpoints with this month's in place, right after the edit. `state` is how the month began, by the plan as it is now.
-    static func keeping(_ state: State, in checkpoints: [Checkpoint], _ records: Records, ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> [Checkpoint] {
+    /// - Parameter base: how it began before the edit.
+    static func keeping(_ state: State, base: Checkpoint.Base? = nil, in checkpoints: [Checkpoint], _ records: Records, ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> [Checkpoint] {
         let key = calendar.monthKey(for: now), before = checkpoints.filter { $0.month < key }.sorted { $0.month < $1.month }
         var point = Checkpoint(month: key, state: state, own: records.own(taxLineName: records.taxLineName), typedAt: records.balancesAt)
         point.fundPaid = records.fundPaid.mapValues { $0.filter { $0.key < key } }.filter { !$0.value.isEmpty }; point.paidNow = records.fundPaid.compactMapValues { $0[key] }
-        point.plan = records.plan(before: key); point.totals = records.totals(before: key, calendar: calendar); point.lines = records.lines.map(\.name)
+        point.plan = records.plan(before: key, ended: ended); point.totals = records.totals(before: key, calendar: calendar); point.lines = records.lines.map(\.name)
+        point.counts = records.counts(before: key, calendar: calendar); point.base = base
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)      // before any are left out
         point.records = earlier(point, records, from: latest(before, records, ended, now, calendar, asStep: true), ended, calendar)
         var kept = before + [point]

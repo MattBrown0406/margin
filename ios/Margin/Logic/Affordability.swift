@@ -35,6 +35,8 @@ enum Affordability {
         /// What everything but everyday spending has had of this month's money: paid, or assigned if that's more. (A fund's own balance pays
         /// first.)
         var elsewhere = 0.0
+        /// Spending over the plan that nothing was assigned for: it came out of Net that would otherwise be left to assign.
+        var notAssigned = 0.0
         /// Money that has really gone past what the plan allowed for it, so this month's plan can't use it either.
         var overspent: Double { over.values.reduce(0, +) + paidAhead.values.reduce(0, +) }
     }
@@ -93,8 +95,15 @@ enum Affordability {
         let elsewhere = Set(given.keys).union(spent.keys).union(short.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
             sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? held[name] ?? 0 : 0), given[name] ?? 0)
         }
+        /// Assigned to a line past what the plan has for it, which pays for spending over the plan. (What a pot was given is taken off its already.)
+        let covered = Dictionary(assigned.filter { !saves.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +).reduce(into: [String: Double]()) { sums, line in
+            let planned = line.key == NetAllocator.flexibleName ? everyday : pots.contains(line.key) ? 0 : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0))
+            sums[line.key] = max(0, line.value - planned)
+        }
+        let notAssigned = over.merging(prepaid, uniquingKeysWith: +).reduce(0) { $0 + max(0, $1.value - (covered[$1.key] ?? 0)) }
         let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere)
+        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere,
+                         notAssigned: (notAssigned * 100).rounded() / 100)
     }
 
     /// Net assigned past what the plan needs: extra sent to a fund or goal, or a fund given more than its line.

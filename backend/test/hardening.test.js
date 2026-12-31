@@ -399,10 +399,12 @@ test('health reports the Apple credentials and an unreadable data file', async (
     const [status, fresh] = await health();
     assert.deepEqual([status, fresh.ok, fresh.appleRevocation], [200, true, 'misconfigured']);
     assert.equal(JSON.stringify(fresh).includes('is wrong'), false, 'the reason stays in the log');
-    await fs.writeFile(file, '{"users":');
-    const logs = [], original = console.warn; console.warn = line => logs.push(line);
-    try { const [bad, body] = await health(); assert.deepEqual([bad, body.ok], [503, false]); } finally { console.warn = original; }
-    assert.equal(await fs.readFile(file, 'utf8'), '{"users":', 'an unreadable file is left for someone to look at');
+    for (const broken of ['{"users":', '{}', '[]', 'null', '{"users":[]}']) {
+      await fs.writeFile(file, broken);
+      const logs = [], original = console.warn; console.warn = line => logs.push(line);
+      try { const [bad, body] = await health(); assert.deepEqual([bad, body.ok], [503, false], broken); } finally { console.warn = original; }
+      assert.equal(await fs.readFile(file, 'utf8'), broken, 'an unreadable file is left for someone to look at');
+    }
   } finally { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); }
 });
 

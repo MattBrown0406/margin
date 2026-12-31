@@ -201,6 +201,9 @@ struct BookJobView: View {
     /// payments marked "not this one" and its place in the forecast all stay attached.
     var job: BookedJob? = nil
     @State private var recorded = false
+    /// What the booking had when the sheet opened.
+    @State private var shown: (title: String, gross: String, net: String, date: Date)?
+    @State private var problem: String?
     @State private var title = ""; @State private var gross = ""; @State private var net = ""; @State private var date = Date()
     /// The last Net estimate Margin filled in; once the person types something else, stop overwriting it.
     @State private var autoNet = ""
@@ -227,10 +230,11 @@ struct BookJobView: View {
             Text(job?.status == "paid" ? "This job has paid. Net is the total you expect to reach your personal account for it, transfers already made included."
                  : "Net is what you still expect to reach your personal account. It’s listed as booked, and counts once it arrives.")
         }
-    }.numberPadDone().navigationTitle("Edit booking").navigationBarTitleDisplayMode(.inline)
+    }.numberPadDone().navigationTitle("Edit booking").saveProblem($problem).navigationBarTitleDisplayMode(.inline)
      .onAppear {
-        guard let job, title.isEmpty else { return }
+        guard let job, shown == nil else { return }
         title = job.title; gross = String(format: "%.2f", job.expectedGross); net = String(format: "%.2f", job.expectedNet); date = job.expectedDate
+        shown = (title, gross, net, date)
      }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -240,10 +244,17 @@ struct BookJobView: View {
         LabeledContent(title) { TextField("0", text: text).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel(title).accessibilityIdentifier(id) }
     }
     private func saveEdit() {
+        // What the person left alone takes what the booking has now: another device may have changed it while this was open.
+        if let job, job.modelContext != nil, !job.isDeleted, let shown {
+            if title == shown.title { title = job.title }
+            if gross == shown.gross { gross = String(format: "%.2f", job.expectedGross) }
+            if net == shown.net { net = String(format: "%.2f", job.expectedNet) }
+            if date == shown.date { date = job.expectedDate }
+        }
         guard let job, job.modelContext != nil, !job.isDeleted, let grossValue = Double(moneyInput: gross), let netValue = planningNumber(net) else { return }
         job.title = title.trimmingCharacters(in: .whitespaces); job.expectedGross = grossValue; job.expectedNet = netValue
         if date != job.expectedDate { job.expectedDate = Calendar.books.entryDate(for: date) }
-        try? context.save(); dismiss()
+        close()
     }
 
     private var addForm: some View { NavigationStack { Form {
@@ -259,7 +270,7 @@ struct BookJobView: View {
             Text(netRate.map { "Pre-filled at \(Int(($0 * 100).rounded()))% of Gross, what has reached your personal account over the last year." } ?? "Pre-filled at 60% of Gross until Stabilis learns your usual transfer.")
         }
         Section { Button("Book job") { save() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
-    }.numberPadDone().navigationTitle("Book a job").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
+    }.numberPadDone().navigationTitle("Book a job").saveProblem($problem).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
         guard let grossValue = Double(moneyInput: gross) else { return }
@@ -267,8 +278,9 @@ struct BookJobView: View {
         guard !recorded else { return }     // a second tap while the sheet closes
         recorded = true
         context.insert(BookedJob(title: title.trimmingCharacters(in: .whitespaces), expectedGross: grossValue, expectedNet: netValue, expectedDate: date))
-        try? context.save(); dismiss()
+        close()
     }
+    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false } }
 }
 
 /// Turns a booked job into the real Gross receipt (and optionally its first Net transfer).
@@ -279,6 +291,7 @@ struct MarkJobPaidView: View {
     @State private var gross = ""; @State private var date = Date(); @State private var net = ""; @State private var netDate = Date()
     @State private var existingJobID: UUID?
     @State private var recorded = false
+    @State private var problem: String?
 
     private var canSave: Bool { existingJobID != nil || (Double(moneyInput: gross) != nil && (net.isEmpty || Double(moneyInput: net) != nil)) }
 
@@ -301,14 +314,14 @@ struct MarkJobPaidView: View {
             header: { Text("Net transfer — optional") } footer: { Text("Leave blank until money actually moves to your personal account.") }
         }
         Section { Button(existingJobID == nil ? "Record payment" : "Link payment") { save() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
-    }.numberPadDone().navigationTitle(job.title).onAppear { gross = String(format: "%.2f", job.expectedGross) }
+    }.numberPadDone().navigationTitle(job.title).saveProblem($problem).onAppear { gross = String(format: "%.2f", job.expectedGross) }
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
         guard job.modelContext != nil, !job.isDeleted else { dismiss(); return }
         if let existingJobID {
             job.status = "paid"; job.paidJobID = existingJobID
-            try? context.save(); dismiss(); return
+            close(); return
         }
         guard let grossValue = Double(moneyInput: gross) else { return }
         guard !recorded else { return }     // a second tap while the sheet closes
@@ -317,6 +330,7 @@ struct MarkJobPaidView: View {
         context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
         if let netValue = Double(moneyInput: net) { context.insert(Transaction(title: job.title, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
         job.status = "paid"; job.paidJobID = jobID
-        try? context.save(); dismiss()
+        close()
     }
+    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false } }
 }

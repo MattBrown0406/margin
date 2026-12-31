@@ -41,6 +41,7 @@
 		7BE7E6CCBE62942D0AFDE2EC /* BudgetEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 635F90B94531CE9ADC67F26E /* BudgetEditorTests.swift */; };
 		C747FC5C5E88707E8A4F45EE /* PlanEditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8BCE399F806AD3A62D1DBA4 /* PlanEditTests.swift */; };
 		64E525E3F169DB6A9D3B886C /* PartialSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A972A824ED86AD4CEC588695 /* PartialSyncTests.swift */; };
+		55CB9AA481712BF2FF0FD636 /* TwoDeviceEditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F8776C7B673AD739CE3A36C /* TwoDeviceEditTests.swift */; };
 		7D49427DC70F2F991E7A3E48 /* WeeklyCheckIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7116DEA0146859CDEB6A9364 /* WeeklyCheckIn.swift */; };
 		7E84A668C7645630FE549082 /* SplitViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75298663C7B03EBA58EC9CEE /* SplitViews.swift */; };
 		83EE9FF9D7C41DE228681204 /* MonthCloseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 637BFC85CF1096538DF5A778 /* MonthCloseView.swift */; };
@@ -142,6 +143,7 @@
 		635F90B94531CE9ADC67F26E /* BudgetEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetEditorTests.swift; sourceTree = "<group>"; };
 		E8BCE399F806AD3A62D1DBA4 /* PlanEditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanEditTests.swift; sourceTree = "<group>"; };
 		A972A824ED86AD4CEC588695 /* PartialSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartialSyncTests.swift; sourceTree = "<group>"; };
+		1F8776C7B673AD739CE3A36C /* TwoDeviceEditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TwoDeviceEditTests.swift; sourceTree = "<group>"; };
 		637BFC85CF1096538DF5A778 /* MonthCloseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthCloseView.swift; sourceTree = "<group>"; };
 		65516D2DCEFFEEA709443F9A /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		6AB188AB96D73CF95E4D5A9E /* ReceivedMoneyAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceivedMoneyAppTests.swift; sourceTree = "<group>"; };
@@ -216,6 +218,7 @@
 				635F90B94531CE9ADC67F26E /* BudgetEditorTests.swift */,
 				E8BCE399F806AD3A62D1DBA4 /* PlanEditTests.swift */,
 				A972A824ED86AD4CEC588695 /* PartialSyncTests.swift */,
+				1F8776C7B673AD739CE3A36C /* TwoDeviceEditTests.swift */,
 				6AB188AB96D73CF95E4D5A9E /* ReceivedMoneyAppTests.swift */,
 			);
 			name = MarginTests;
@@ -554,6 +557,7 @@
 				7BE7E6CCBE62942D0AFDE2EC /* BudgetEditorTests.swift in Sources */,
 				C747FC5C5E88707E8A4F45EE /* PlanEditTests.swift in Sources */,
 				64E525E3F169DB6A9D3B886C /* PartialSyncTests.swift in Sources */,
+				55CB9AA481712BF2FF0FD636 /* TwoDeviceEditTests.swift in Sources */,
 				9F05DB4EC46932FF95BBCFE1 /* ReceivedMoneyAppTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

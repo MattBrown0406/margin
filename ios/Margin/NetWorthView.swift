@@ -189,6 +189,9 @@ private struct AssetEditView: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
     let asset: Asset?
     @State private var name = ""; @State private var kind = "cash"; @State private var value = ""
+    /// What the asset had when the sheet opened.
+    @State private var shown: (name: String, kind: String, value: String)?
+    @State private var problem: String?
 
     private var amount: Double? { planningNumber(value) }
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
@@ -199,17 +202,23 @@ private struct AssetEditView: View {
         TextField("Name (e.g. Savings, 401(k), Home)", text: $name)
         Picker("Type", selection: $kind) { Text("Cash & savings").tag("cash"); Text("Investments & retirement").tag("investment"); Text("Home or property").tag("property"); Text("Vehicle").tag("vehicle"); Text("Other").tag("other") }
         LabeledContent("Value") { TextField("0", text: $value).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
-    }.numberPadDone().navigationTitle(asset?.name ?? "Add asset")
-     .onAppear { if let asset { name = asset.name; kind = asset.kind; value = String(format: "%.2f", asset.value) } }
+    }.numberPadDone().navigationTitle(asset?.name ?? "Add asset").saveProblem($problem)
+     .onAppear { if let asset, shown == nil { name = asset.name; kind = asset.kind; value = String(format: "%.2f", asset.value); shown = (name, kind, value) } }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
             Button("Save") {
                 if let asset, asset.modelContext == nil || asset.isDeleted { dismiss(); return }
+                // What the person left alone takes what the asset has now: another device may have changed it while this was open.
+                if let asset, let shown {
+                    if name == shown.name { name = asset.name }
+                    if kind == shown.kind { kind = asset.kind }
+                    if value == shown.value { value = String(format: "%.2f", asset.value) }
+                }
                 guard let amount else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespaces)
                 if let asset { asset.name = trimmed; asset.kind = kind; asset.value = amount } else { context.insert(Asset(name: trimmed, kind: kind, value: amount)) }
-                try? context.save(); dismiss()
+                problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() }
             }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || amount == nil)
         }
      } } }

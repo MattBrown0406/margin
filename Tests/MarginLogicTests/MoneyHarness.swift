@@ -61,7 +61,7 @@ struct PlanFacts {
                                          elsewhere: spokenFor.elsewhere)
         } else { funding = nil }
         safe = SafeToSpend.compute(entries: entries, lines: plan, funding: funding, now: now, calendar: rc)
-        leftToAssign = max(0, received + carry.money - mine.reduce(0) { $0 + $1.amount })
+        leftToAssign = max(0, received + carry.money - mine.reduce(0) { $0 + $1.amount } - spokenFor.notAssigned)
     }
 
     func afford(_ amount: Double, _ month: Date) -> AffordabilityVerdict {

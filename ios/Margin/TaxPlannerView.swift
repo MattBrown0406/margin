@@ -115,7 +115,8 @@ private struct TaxPlanSections: View {
             Toggle("AGI for \(String(year - 1)) was over $150,000", isOn: Binding(get: { settings.taxProfile(for: year).priorYearHighIncome }, set: { settings.setPrior(highIncome: $0, for: year) }))
             Toggle("Include the 20% QBI deduction", isOn: $settings.includeQBI)
             Picker("Tax reserve budget line", selection: Binding(get: { settings.taxLineName }, set: { name in BudgetEditor.edit(in: context) { settings.taxLineName = name }; try? BudgetEditor.save(context) })) {
-                ForEach(Array(Set(categories.map(\.name) + [settings.taxLineName])).sorted(), id: \.self) { Text($0).tag($0) }
+                // A fund has savings of its own; as the tax line too, there'd be no telling them from the reserve.
+                ForEach(Array(Set(categories.filter { !$0.isFund }.map(\.name) + [settings.taxLineName])).sorted(), id: \.self) { Text($0).tag($0) }
             }
         } header: { Text("About you") } footer: {
             Text("Uses \(String(TaxYearTable.forYear(year).year)) federal brackets and standard deduction, 15.3% self-employment tax (Social Security up to $\(Int(TaxYearTable.forYear(year).socialSecurityWageBase).formatted())), and a flat state rate. QBI phase-outs and credits aren’t modeled. A planning estimate, not tax advice; confirm with your tax preparer.")
@@ -146,7 +147,7 @@ private struct RecordTaxPaymentView: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
     let reserve: Double; let suggestedFederal: Double; let suggestedState: Double; let year: Int
     @State private var amount = ""; @State private var date = Date(); @State private var isState = false; @State private var fromReserve = true
-    @State private var taxYear = 0; @State private var recorded = false
+    @State private var taxYear = 0; @State private var recorded = false; @State private var problem: String?
 
     var body: some View { NavigationStack { Form {
         Section {
@@ -160,7 +161,7 @@ private struct RecordTaxPaymentView: View {
             Text(fromReserve && reserve > 0.005 ? "The reserve holds \(reserve.moneyExact). Anything past that is taken from your Net." : "This leaves your Net alone. If it was paid from your personal account, also add it as an expense under your tax line.")
         } }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
-    }.numberPadDone().navigationTitle("Tax payment")
+    }.numberPadDone().navigationTitle("Tax payment").saveProblem($problem)
      .onAppear { taxYear = year; let due = isState ? suggestedState : suggestedFederal; if due > 0 { amount = String(format: "%.2f", due) } }
      .onChange(of: isState) { let due = isState ? suggestedState : suggestedFederal; amount = due > 0 ? String(format: "%.2f", due) : "" }
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
@@ -171,6 +172,6 @@ private struct RecordTaxPaymentView: View {
         recorded = true
         let used = fromReserve ? min(max(0, reserve), value) : 0
         context.insert(EstimatedTaxPayment(date: date, amount: value, taxYear: taxYear, isState: isState, reserveUsed: used))
-        try? context.save(); dismiss()
+        problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false }
     }
 }

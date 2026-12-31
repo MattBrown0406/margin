@@ -184,6 +184,49 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         let after = try carried(); #expect(after.money == before.money && total(after) == total(before), "\(after) not \(before)")
     }
 
+    /// Three months that came out even, with $600 in the fund, and this month's $1,900 all assigned.
+    private func assignedMonth() -> (rent: BudgetCategory, food: BudgetCategory, trip: BudgetCategory) {
+        let rent = line("Rent", 1000, .fixed), food = line("Food", 500), trip = line("Trip", 200, .fund); line("Fun", 200)
+        for back in 1...3 { net(1900, back); buy(1000, "Rent", back); buy(500, "Food", back); buy(200, "Fun", back); give(200, trip, back) }
+        context.insert(Transaction(title: "Pay", amount: 1900, date: month(0), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net"))
+        for (amount, target, kind) in [(1000.0, "Rent", "planned"), (700, NetAllocator.flexibleName, "flexible"), (200, "Trip", "fund")] { context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: target, kind: kind, amount: amount)) }
+        trip.fundBalance += 200; return (rent, food, trip)
+    }
+    private func left() throws -> Double { try context.save(); return (NetAssignment.leftToAssign(in: context) * 100).rounded() / 100 }
+
+    /// What was spent this month is never offered again, whatever becomes of the line it was spent on.
+    @Test func moneySpentIsntLeftToAssign() throws {
+        let (_, food, trip) = assignedMonth(); #expect(try left() == 0)
+        buy(500, "Trip", 0, day: 0); #expect(try left() == 0)
+        BudgetEditor.delete(trip, movingTo: nil, in: context); #expect(try left() == 300)      // of 800
+        buy(400, "Food", 0, day: 0); #expect(try left() == 300)
+        BudgetEditor.delete(food, movingTo: nil, in: context); #expect(try left() == 400)      // and 100 of 500
+    }
+    @Test func aSpentFundMadeABillLeavesTheRest() throws {
+        let (_, _, trip) = assignedMonth(); buy(500, "Trip", 0, day: 0); change(trip, to: .fixed); #expect(try left() == 300)
+    }
+    @Test func aPaidBillThatsDeletedLeavesNothing() throws {
+        let (rent, _, _) = assignedMonth(); buy(1000, "Rent", 0, day: 0); BudgetEditor.delete(rent, movingTo: nil, in: context); #expect(try left() == 0)
+    }
+    /// What was paid stays paid: the new fund starts with what its balance says, and the rest can be assigned.
+    @Test func aPartlyPaidBillMadeAFundLeavesTheRest() throws {
+        let (rent, _, _) = assignedMonth(); buy(288, "Rent", 0, day: 0); let before = total(try carried())
+        change(rent, to: .fund, balance: 0); #expect(try left() == 712); #expect(rent.fundBalance == 0); #expect(try total(carried()) == before)
+        #expect(try all(NetAllocation.self).filter { $0.target == "Rent" }.map(\.amount) == [288])
+    }
+    /// The everyday lines share one pot: it covers what the new one was overspent by, so that isn't kept for it twice.
+    @Test func anOverspentFundMadeEverydayLeavesWhatThePotCovers() throws {
+        let (_, _, trip) = assignedMonth(); buy(284, "Trip", 0, day: 0); change(trip, to: .everyday)
+        #expect(try all(NetAllocation.self).filter { $0.target == NetAllocator.flexibleName }.reduce(0) { $0 + $1.amount } == 900); #expect(try left() == 600)
+    }
+    /// A refund of last month's purchase comes back as money to assign, so it can't also count as less spent on the bill this month.
+    @Test func anOldRefundCountsOnce() throws {
+        let (rent, _, _) = assignedMonth(); buy(1000, "Rent", 0, day: 0)
+        let old = try #require(try all(Transaction.self).filter { $0.category == "Rent" && $0.date < month(0) }.max { $0.date < $1.date }); old.title = "Repair"
+        context.insert(Transaction(title: "Repair", amount: -200, date: month(0), category: "Rent", ledgerScope: "personal")); #expect(try left() == 200)
+        BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: rent); rent.monthlyLimit = 700 }; #expect(try left() == 200)
+    }
+
     /// Any run of edits: not a cent appears or goes missing. Money in a fund stays in one, is free to assign, or stays in the goal of its name; what the
     /// everyday lines left stays, and no other fund changes. (Of savings from before the records, none becomes Net to assign that wasn't there.)
     @Test(arguments: 0..<8) func anyRunOfEditsKeepsEveryDollar(part: Int) throws {

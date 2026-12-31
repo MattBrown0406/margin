@@ -21,6 +21,19 @@ struct TransactionEditView: View {
     @State private var loadedJobID: UUID?
     @State private var loaded = false
     @State private var split = SplitDraft()
+    /// What the entry had when the sheet opened, and the split as it was shown.
+    @State private var shown: Fields?
+    @State private var shownSplit = SplitDraft()
+    @State private var problem: String?
+
+    /// The entry as the form shows it.
+    struct Fields: Equatable {
+        var title: String, amount: String, isRefund: Bool, date: Date, scope: String, category: String, essential: Bool, parts: [SplitPart]
+        init(_ tx: Transaction) {
+            title = tx.title; amount = String(format: "%.2f", abs(tx.amount)); isRefund = !tx.isIncome && tx.amount < 0; date = tx.date
+            scope = tx.ledgerScope; category = tx.category; essential = tx.isEssential; parts = tx.isIncome ? [] : tx.splitParts
+        }
+    }
 
     private var personalNames: [String] { categories.inPlanOrder.map(\.name) }
     /// The ledger's categories, plus the entry's own if it no longer exists (so the picker is never empty or invalid).
@@ -81,7 +94,7 @@ struct TransactionEditView: View {
                 }
             }
         }
-    }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry")
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry").saveProblem($problem)
      .onAppear(perform: load)
      .onChange(of: scope) {
         guard loaded else { return }
@@ -96,16 +109,30 @@ struct TransactionEditView: View {
 
     private func load() {
         guard !loaded else { return }
-        title = tx.title; amount = String(format: "%.2f", abs(tx.amount)); isRefund = !tx.isIncome && tx.amount < 0; date = tx.date
-        scope = tx.ledgerScope; category = tx.category; essential = tx.isEssential; jobID = tx.jobID; loadedJobID = tx.jobID
-        if !tx.isIncome { split = SplitDraft(parts: tx.splitParts) }
+        let now = Fields(tx)
+        title = now.title; amount = now.amount; isRefund = now.isRefund; date = now.date
+        scope = now.scope; category = now.category; essential = now.essential; jobID = tx.jobID; loadedJobID = tx.jobID
+        split = SplitDraft(parts: now.parts); shownSplit = split; shown = now
         loaded = true
+    }
+    /// Fields the person left alone take what the entry has now: another device, or a bank sync, may have changed it while this was open.
+    private func takeNewer() {
+        guard let shown, case let now = Fields(tx), now != shown else { return }
+        if title == shown.title { title = now.title }
+        if amount == shown.amount { amount = now.amount }
+        if isRefund == shown.isRefund { isRefund = now.isRefund }
+        if date == shown.date { date = now.date }
+        if essential == shown.essential { essential = now.essential }
+        // Where it's filed is one choice: the ledger, its category and the split.
+        if scope == shown.scope, category == shown.category, split == shownSplit { scope = now.scope; category = now.category; split = SplitDraft(parts: now.parts); shownSplit = split }
+        self.shown = now
     }
 
     private func save() {
         // iCloud de-duplication can remove this copy while the sheet is open; writing to it then would crash.
         guard tx.modelContext != nil, !tx.isDeleted else { dismiss(); return }
-        guard let value else { return }
+        takeNewer()
+        guard canSave, let value else { return }
         let originalTitle = tx.title, oldDate = tx.date
         tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if date != oldDate { tx.date = Calendar.books.entryDate(for: date) }
@@ -135,7 +162,14 @@ struct TransactionEditView: View {
                 }
             }
         }
-        try? context.save(); dismiss()
+        problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() }
+    }
+}
+
+extension View {
+    /// Says that a form couldn't be saved. It stays open with what was typed.
+    func saveProblem(_ problem: Binding<String?>) -> some View {
+        alert("That wasn’t saved", isPresented: Binding(get: { problem.wrappedValue != nil }, set: { if !$0 { problem.wrappedValue = nil } })) { Button("OK", role: .cancel) {} } message: { Text(problem.wrappedValue ?? "") }
     }
 }
 

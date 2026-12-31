@@ -248,6 +248,17 @@ private struct DebtEditView: View {
     let onFiguresChanged: () -> Void
     @State private var name = ""; @State private var kind = "card"; @State private var balance = ""; @State private var apr = ""; @State private var minimum = ""
     @State private var confirmDelete = false
+    /// What the debt had when the sheet opened.
+    @State private var shown: Fields?
+    @State private var problem: String?
+
+    private struct Fields: Equatable {
+        var name: String, kind: String, balance: String, apr: String, minimum: String
+        init(_ debt: Debt) {
+            name = debt.name; kind = debt.kind; balance = String(format: "%.2f", debt.balance)
+            apr = debt.apr.formatted(.number.precision(.fractionLength(0...3)).grouping(.never)); minimum = String(format: "%.2f", debt.minimumPayment)
+        }
+    }
 
     /// A balance may be 0 (paid off); a rate is 0–100%; a minimum may be 0.
     private func amountOrZero(_ text: String) -> Double? {
@@ -270,14 +281,15 @@ private struct DebtEditView: View {
             LabeledContent("Minimum payment") { TextField("0", text: $minimum).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
         } footer: { Text("Find these on your latest statement. Use the purchase APR for cards.") }
         if debt != nil { Section { Button("Delete debt", role: .destructive) { confirmDelete = true } } }
-    }.numberPadDone().navigationTitle(debt == nil ? "Add debt" : "Edit debt")
+    }.numberPadDone().navigationTitle(debt == nil ? "Add debt" : "Edit debt").saveProblem($problem)
      .onAppear {
         guard let debt else { return }
-        name = debt.name; kind = debt.kind; balance = String(format: "%.2f", debt.balance)
-        apr = debt.apr.formatted(.number.precision(.fractionLength(0...3)).grouping(.never)); minimum = String(format: "%.2f", debt.minimumPayment)
+        guard shown == nil else { return }
+        let now = Fields(debt); shown = now
+        name = now.name; kind = now.kind; balance = now.balance; apr = now.apr; minimum = now.minimum
      }
      .confirmationDialog("Delete \(debt?.name ?? "debt")?", isPresented: $confirmDelete, titleVisibility: .visible) {
-        Button("Delete", role: .destructive) { if let debt { context.delete(debt); try? context.save() }; dismiss() }
+        Button("Delete", role: .destructive) { if let debt { context.delete(debt) }; close() }
      }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -286,6 +298,15 @@ private struct DebtEditView: View {
 
     private func save() {
         if let debt, debt.modelContext == nil || debt.isDeleted { dismiss(); return }
+        // Fields the person left alone take what the debt has now: a payment, or the bank, may have changed it while this was open.
+        if let debt, let shown, case let now = Fields(debt), now != shown {
+            if name == shown.name { name = now.name }
+            if kind == shown.kind { kind = now.kind }
+            if balance == shown.balance { balance = now.balance }
+            if apr == shown.apr { apr = now.apr }
+            if minimum == shown.minimum { minimum = now.minimum }
+            self.shown = now
+        }
         guard let balanceValue = amountOrZero(balance), let rateValue = rate, let minimumValue = amountOrZero(minimum) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if let debt {
@@ -294,8 +315,9 @@ private struct DebtEditView: View {
             if changed { onFiguresChanged() }
         }
         else { context.insert(Debt(name: trimmed, kind: kind, balance: balanceValue, apr: rateValue, minimumPayment: minimumValue, customRank: nextRank)) }
-        try? context.save(); dismiss()
+        close()
     }
+    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } }
 }
 
 private struct DebtPaymentView: View {
@@ -303,7 +325,7 @@ private struct DebtPaymentView: View {
     let debt: Debt; let planLine: BudgetCategory?
     /// What the plan has this debt getting for the rest of this month (minimum, plus extra and rolled-over payments).
     let suggested: Double
-    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true; @State private var recorded = false
+    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true; @State private var recorded = false; @State private var problem: String?
 
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
@@ -323,7 +345,7 @@ private struct DebtPaymentView: View {
             Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates the next time you open Net worth after the bank posts it.", systemImage: "building.columns").font(.caption) }
         }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
-    }.numberPadDone().navigationTitle(debt.name)
+    }.numberPadDone().navigationTitle(debt.name).saveProblem($problem)
      .onAppear { let value = suggested > 0.005 ? suggested : min(debt.balance, debt.minimumPayment); amount = value > 0 ? String(format: "%.2f", value) : "" }
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
@@ -335,6 +357,6 @@ private struct DebtPaymentView: View {
         // A bank-linked balance comes from the bank; the payment only counts toward this month here.
         if debt.linkedAccountID != nil { debt.countTowardMonth(value, on: date) } else { debt.recordPayment(value, on: date) }
         if recordExpense, let planLine, planLine.modelContext != nil, !planLine.isDeleted { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
-        try? context.save(); dismiss()
+        problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false }
     }
 }

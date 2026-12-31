@@ -38,6 +38,8 @@ export class FileStore {
   // so sessions minted under that scheme (which carry no `gen`) stay ended. The field is dropped on the next write.
   async read() {
     let data; try { data = JSON.parse(await fs.readFile(this.file, 'utf8')); } catch (error) { if (error.code === 'ENOENT') data = { users: {} }; else throw error; }
+    // Not what this service writes: nothing is made of it, so nothing is saved over it either.
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !data.users || typeof data.users !== 'object' || Array.isArray(data.users)) throw new Error('The data file has no users in it');
     if (!data.sessionGenerations || typeof data.sessionGenerations !== 'object') data.sessionGenerations = {};
     if (!Array.isArray(data.pendingAppleRevocations)) data.pendingAppleRevocations = [];
     if (data.revocations && typeof data.revocations === 'object') for (const userId of Object.keys(data.revocations)) if (!(userId in Object.prototype) && !Object.hasOwn(data.sessionGenerations, userId)) data.sessionGenerations[userId] = 1;

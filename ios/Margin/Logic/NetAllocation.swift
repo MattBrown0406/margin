@@ -347,9 +347,14 @@ enum NetCarry {
             let byHand = pots.reduce(0) { $0 + (kept.contains($1.name) ? max(0, $1.monthlyLimit - (isTax($1.name) ? taxFromGross : 0) - given(assignments, to: $1).planned) : 0) }
             let arrived = lateNets.map(\.date).min().map(calendar.startOfDay(for:)) ?? next
             let sinceArrival = Dictionary(spending.filter { $0.date >= arrived }.map { (line($0.category), $0.amount) }, uniquingKeysWith: +)
+            /// What was assigned to a line, less what of it paid for `over`.
+            func promisedTo(_ name: String, without over: [String: Double]) -> Double {
+                let given = promised[name] ?? 0, planned = name == NetAllocator.flexibleName ? lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } : lines.filter { $0.name == name && !$0.isFund }.reduce(0) { $0 + $1.monthlyLimit } - (carry.paidAhead[name] ?? 0)
+                return given - min(over[name] ?? 0, max(0, given - max(0, planned)))
+            }
             /// What this month passes on, had `over` not been spent.
             func passedOn(without over: [String: Double]) -> Double {
-                let went = used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promised[$1] ?? 0) } + saved
+                let went = used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promisedTo($1, without: over)) } + saved
                 // Past the plan and whatever went beyond it, and past what really went out if that's more.
                 let surplus = max(0, before - max(went, max(0, plan - taxFromGross - carry.paidAheadTotal) + spokenFor.now - over.values.reduce(0, +)))
                 // What was left of the earlier money when the late pay arrived (spending past zero was paid some other way), and what
@@ -358,14 +363,14 @@ enum NetCarry {
                 let since = max(0, sinceArrival.reduce(0) { $0 + $1.value - min(over[$1.key] ?? 0, max(0, $1.value)) }) + saved + used.reduce(0) { $0 + max(0, (promised[$1] ?? 0) - max(0, spent[$1] ?? 0)) }
                 let lateLeft = min(late, max(0, leftBefore + late - since))
                 // Never more than what's unassigned, however the month went.
-                return min(surplus + lateLeft, max(0, before + late - allGiven))
+                return min(surplus + lateLeft, max(0, before + late - allGiven + promised.keys.reduce(0) { $0 + (promised[$1] ?? 0) - promisedTo($1, without: over) }))
             }
             var left = passedOn(without: [:]); let overTotal = spokenFor.over.values.reduce(0, +)
             // Only what the flexible lines left: a bill or a fund with nothing recorded was most likely still paid.
             // Assigning money to them doesn't spend it.
             let everydayPlan = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }, everydaySpent = max(0, spent[NetAllocator.flexibleName] ?? 0), everyday = everydayPlan - everydaySpent
             let onlyPromised = max(0, min(everydayPlan, promised[NetAllocator.flexibleName] ?? 0) - everydaySpent)
-            func went(without over: [String: Double]) -> Double { used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promised[$1] ?? 0) } + saved }
+            func went(without over: [String: Double]) -> Double { used.reduce(0) { $0 + max(0, (spent[$1] ?? 0) - (over[$1] ?? 0), promisedTo($1, without: over)) } + saved }
             // A pot keeps what the plan put in it, if the month's money reached that far and wasn't spent on something else.
             let reached = before + 0.005 >= plan - taxFromGross - carry.paidAheadTotal
             var held: [String: Double] = [:], counted = carry.counted, unmoved = carry.unmoved, inPot = carry.assigned
