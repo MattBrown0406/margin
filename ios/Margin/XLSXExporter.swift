@@ -201,7 +201,10 @@ enum XLSXExporter {
     private static func columnName(_ number: Int) -> String { var n = number, result = ""; while n > 0 { n -= 1; result = String(UnicodeScalar(65 + n % 26)!) + result; n /= 26 }; return result }
     /// Escapes markup and drops characters XML 1.0 forbids (e.g. control codes in bank merchant names),
     /// any of which would make Excel reject the whole workbook as corrupt.
-    private static func escape(_ string: String) -> String { xmlSafe(string).replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;") }
+    /// (Literally: an accent or emoji mark after "&" makes one character of both, which isn't found otherwise.)
+    static func escape(_ string: String) -> String {
+        [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;")].reduce(xmlSafe(string)) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
+    }
     private static func xmlSafe(_ string: String) -> String {
         String(String.UnicodeScalarView(string.unicodeScalars.filter { [0x9, 0xA, 0xD].contains($0.value) || (0x20...0xD7FF).contains($0.value) || (0xE000...0xFFFD).contains($0.value) || $0.value >= 0x10000 }))
     }

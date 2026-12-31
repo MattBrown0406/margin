@@ -123,12 +123,14 @@ private struct TaxPlanSections: View {
             Text("Uses \(String(TaxYearTable.forYear(year).year)) federal brackets and standard deduction, 15.3% self-employment tax (Social Security up to $\(Int(TaxYearTable.forYear(year).socialSecurityWageBase).formatted())), and a flat state rate. QBI phase-outs and credits aren’t modeled. A planning estimate, not tax advice; confirm with your tax preparer.")
         }
 
-        if !yearPayments.isEmpty {
-            Section("Payments in \(String(year))") {
-                ForEach(yearPayments) { payment in
+        // Every year's: one recorded for another year than the planner's still counts against the reserve.
+        ForEach(Set(payments.map(\.taxYear)).sorted { ($0 == year ? 1 : 0, $0) > ($1 == year ? 1 : 0, $1) }, id: \.self) { taxYear in
+            let paid = payments.filter { $0.taxYear == taxYear }
+            Section("Payments for \(String(taxYear))") {
+                ForEach(paid) { payment in
                     HStack { Text(payment.date.formatted(date: .abbreviated, time: .omitted)); Text(payment.isState ? "State" : "IRS").foregroundStyle(.secondary); Spacer(); Text(payment.amount.moneyExact).bold() }
                 }.onDelete { offsets in
-                    for payment in offsets.map({ yearPayments[$0] }) {
+                    for payment in offsets.map({ paid[$0] }) {
                         context.delete(payment)
                     }
                     try? context.save()

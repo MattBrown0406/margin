@@ -417,6 +417,10 @@ import Testing
         // Cash is untouched: the business kept all it received.
         #expect(text.contains("Retained in business</t></is></c><c r=\"B6\" s=\"2\"><v>5000.0</v>"))
     }
+    /// Markup with an accent or emoji mark right after it is one character to Swift. It's still markup in the file.
+    @Test(arguments: ["A & B", "A &\u{FE0F} B", "A &\u{0301} B", "A <\u{FE0F}b> \"\u{0301}c", "A\u{0} & B"]) func aWorkbookIsValidWhateverTheText(title: String) {
+        let parser = XMLParser(data: Data("<t a=\"\(XLSXExporter.escape(title))\">\(XLSXExporter.escape(title))</t>".utf8)); #expect(parser.parse(), "\(title.unicodeScalars.map(\.value))")
+    }
     /// Driven in December for a job that pays in January, and a December refund of a November purchase: as the app shows them.
     @Test func theWorkbookAgreesWithTheAppAcrossMonths() throws {
         func on(_ y: Int, _ m: Int, _ d: Int) -> Date { Calendar.current.date(from: DateComponents(year: y, month: m, day: d, hour: 12))! }

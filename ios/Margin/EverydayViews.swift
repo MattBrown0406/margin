@@ -223,6 +223,7 @@ struct TaxSetAsideCard: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     @Query private var bookedJobs: [BookedJob]
+    @State private var answeredAt = Date.distantPast
     let transactions: [Transaction]
 
     var body: some View {
@@ -255,9 +256,14 @@ struct TaxSetAsideCard: View {
     }
 
     @ViewBuilder private func setAsideButtons(_ job: Transaction, amount: Double) -> some View {
-        Button("Set aside \(amount.money)") { JobTaxSetAside.record(job, amount: amount, in: context) }.buttonStyle(.borderedProminent).tint(.marginInk)
-        Button("Not now") { JobTaxSetAside.record(job, amount: 0, in: context) }.buttonStyle(.bordered)
+        Button("Set aside \(amount.money)") { answer(job, amount) }.buttonStyle(.borderedProminent).tint(.marginInk)
+        Button("Not now") { answer(job, 0) }.buttonStyle(.bordered)
             .accessibilityLabel("Not now: don’t set aside tax for \(job.title)")
+    }
+    /// The next job takes this one's place at once: a second tap meant for this one isn't an answer about that one.
+    private func answer(_ job: Transaction, _ amount: Double) {
+        guard abs(answeredAt.timeIntervalSinceNow) > 0.7 else { return }
+        answeredAt = .now; JobTaxSetAside.record(job, amount: amount, in: context)
     }
 }
 
