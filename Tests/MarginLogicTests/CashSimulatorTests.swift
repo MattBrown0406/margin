@@ -64,9 +64,16 @@ struct Levers {
     var extraAssign = true
     var manyMonths = true
     var startingBalances = true
+    var years = false
 }
 
 @Suite struct CashSimulatorTests {
+
+    /// Histories longer than a year: what came in long ago still counts, and never for more than is there.
+    @Test func yearsOfMoneyNeverCountMoreThanIsThere() {
+        let f = run(rounds: 500, seed: 0x7EA5, levers: Levers(refunds: false, years: true), label: "years")
+        #expect(f.isEmpty, "\(f.prefix(3))")
+    }
 
     private func run(rounds: Int, seed: UInt64, levers: Levers, label: String) -> [String] {
         var failures: [String] = []
@@ -97,7 +104,7 @@ struct Levers {
             var habit: [String: Int] = [:], lowers: [String: Bool] = [:], stale: [String: Bool] = [:]
             for f in funds { habit[f] = Int(p.roll(0...2)); lowers[f] = p.chance(60); stale[f] = p.chance(20) && !levers.knowsWhenTyped }
 
-            let months = levers.manyMonths ? Int(p.roll(1...15)) : Int(p.roll(1...3))
+            let months = levers.years ? Int(p.roll(13...40)) : levers.manyMonths ? Int(p.roll(1...15)) : Int(p.roll(1...3))
             let endMonth = p.chance(30) ? d(2027, 1, 1, 0) : d(2026, 12, 1, 0)
             let now = utc.date(byAdding: .day, value: Int(p.roll(0...20)), to: endMonth)!.addingTimeInterval(12 * 3600)
 

@@ -114,7 +114,7 @@ struct NetWorthView: View {
         .sheet(item: $editing) { AssetEditView(asset: $0) }
     }
 
-    private var thisMonthKey: String { Calendar.current.monthKey(for: .now) }
+    private var thisMonthKey: String { Calendar.books.monthKey(for: .now) }
     private var currentSnapshot: NetWorthSnapshot? { snapshots.last { $0.monthKey == thisMonthKey } }
     private var previousSnapshot: NetWorthSnapshot? { snapshots.last { $0.monthKey < thisMonthKey } }
     private var monthChange: Double? { previousSnapshot.map { (assetsTotal - debtsTotal) - $0.netWorth } }
@@ -179,7 +179,7 @@ struct NetWorthView: View {
             guard abs(snapshot.assets - owned) > 0.005 || abs(snapshot.debts - owed) > 0.005 else { return }
             snapshot.assets = owned; snapshot.debts = owed; snapshot.updatedAt = .now
         } else {
-            context.insert(NetWorthSnapshot(monthStart: Calendar.current.startOfMonth(for: .now), assets: owned, debts: owed))
+            context.insert(NetWorthSnapshot(monthStart: Calendar.books.startOfMonth(for: .now), assets: owned, debts: owed))
         }
         try? context.save()
     }

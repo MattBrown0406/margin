@@ -46,7 +46,7 @@ enum Affordability {
     ///   - counted: how much of what the plan puts in each fund `held` may include already (`NetCarry.Carry`).
     ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
     static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
-                          held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
+                          held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .books) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let month = calendar.startOfMonth(for: now), entries = entries.matchingRefunds(calendar: calendar)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) && !$0.undoesPurchase(before: month) }
@@ -109,11 +109,11 @@ enum Affordability {
     /// - Parameters:
     ///   - safe, forecast: built with this month's `FlexibleFunding` and `spokenFor`.
     ///   - tracksPay: false for someone who has never recorded Net, who has only the plan to go by.
-    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .current) -> AffordabilityVerdict {
+    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .books) -> AffordabilityVerdict {
         let name: (Date) -> String = { calendar.text($0, .dateTime.month(.wide)) }
         let monthsAway = calendar.monthsBetween(now, month), currentStart = calendar.startOfMonth(for: now)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
-        let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast)
+        let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast, calendar: calendar)
 
         if monthsAway <= 0 {
             // Sums of cents carry tiny floating-point error, so under half a cent is nothing.
@@ -184,7 +184,7 @@ enum Affordability {
     }
 
     /// The first month from `start` the purchase would fit in if booked work paid on time, and a line saying so.
-    private static func ifBookedPays(amount: Double, from start: Date, now currentStart: Date, safe: SafeToSpend, forecast: [ForecastMonth]) -> (month: Date?, note: [String]) {
+    private static func ifBookedPays(amount: Double, from start: Date, now currentStart: Date, safe: SafeToSpend, forecast: [ForecastMonth], calendar: Calendar) -> (month: Date?, note: [String]) {
         guard CashFlowForecast.booked(forecast) > halfCent else { return (nil, []) }
         let fits = forecast.first { month in
             guard month.monthStart >= start else { return false }
@@ -194,6 +194,6 @@ enum Affordability {
         }
         let through = forecast.filter { $0.monthStart <= (fits?.monthStart ?? .distantFuture) }, booked = CashFlowForecast.booked(through)
         guard let fits, booked > halfCent else { return (nil, ["Booked, not received yet: \(CashFlowForecast.booked(forecast).money). It isn’t counted here."]) }
-        return (fits.monthStart, ["Booked, not received yet: \(booked.money). If it all pays on time, this would fit in \(fits.monthStart.formatted(.dateTime.month(.wide)))."])
+        return (fits.monthStart, ["Booked, not received yet: \(booked.money). If it all pays on time, this would fit in \(calendar.text(fits.monthStart, .dateTime.month(.wide)))."])
     }
 }

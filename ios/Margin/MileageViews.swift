@@ -7,12 +7,12 @@ struct MileageView: View {
     @Query(sort: \MileageTrip.date, order: .reverse) private var trips: [MileageTrip]
     @Query(sort: \Transaction.date, order: .reverse) private var transactions: [Transaction]
     @Query private var bookedJobs: [BookedJob]
-    @State private var year = Calendar.current.component(.year, from: .now)
+    @State private var year = Calendar.books.component(.year, from: .now)
     @State private var adding = false
     @State private var editing: MileageTrip?
     @State private var editingTx: Transaction?
 
-    private func yearOf(_ date: Date) -> Int { Calendar.current.component(.year, from: date) }
+    private func yearOf(_ date: Date) -> Int { Calendar.books.component(.year, from: date) }
 
     var body: some View {
         let entries = trips.entries(bookings: bookedJobs), mine = entries.filter { yearOf($0.date) == year }
@@ -83,7 +83,7 @@ struct MileageView: View {
     }
     /// Paid jobs from the last year and bookings still to pay, plus whichever one the drive is already on.
     private func jobChoices(for trip: MileageTrip?) -> [TripEditView.Job] {
-        let cutoff = Calendar.current.date(byAdding: .year, value: -1, to: .now) ?? .distantPast
+        let cutoff = Calendar.books.date(byAdding: .year, value: -1, to: .now) ?? .distantPast
         let paid = transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && ($0.date >= cutoff || $0.jobID == trip?.jobID) }
             .map { TripEditView.Job(id: $0.jobID!, name: "\($0.title) · \($0.date.formatted(date: .abbreviated, time: .omitted))") }
         let booked = bookedJobs.filter { $0.isOpen || $0.id == trip?.jobID }.sorted { $0.expectedDate < $1.expectedDate }
@@ -94,7 +94,7 @@ struct MileageView: View {
 
 enum MileageRateNote {
     static func text(year: Int) -> String {
-        let used = MileageRate.on(Calendar.current.date(from: DateComponents(year: year, month: 1, day: 1)) ?? .now).rate
+        let used = MileageRate.on(Calendar.books.date(from: DateComponents(year: year, month: 1, day: 1)) ?? .now).rate
         return "This version of Stabilis doesn’t have the IRS rate for \(String(year)). It uses \(used.label), the nearest one it knows, as a stand-in, so treat the deduction as an estimate until you update the app or check irs.gov."
     }
 }
@@ -121,7 +121,7 @@ struct TripEditView: View {
             if let total {
                 let rate = MileageRate.on(date), entry = MileageEntry(date: date, miles: total)
                 LabeledContent("\(total.formatted(.number.precision(.fractionLength(0...2)))) miles at \(rate.rate.label)", value: entry.deduction().moneyExact).bold().accessibilityIdentifier("tripDeduction")
-                if !rate.isPublished { Text(MileageRateNote.text(year: Calendar.current.component(.year, from: date))).font(.caption).foregroundStyle(Color.marginCoral) }
+                if !rate.isPublished { Text(MileageRateNote.text(year: Calendar.books.component(.year, from: date))).font(.caption).foregroundStyle(Color.marginCoral) }
             } else if !miles.isEmpty { Text("Enter miles as a number, up to \(Int(MileageLog.maxMiles).formatted()) for one drive.").font(.caption).foregroundStyle(Color.marginCoral) }
         } footer: { Text(roundTrip ? "Enter the distance there; Stabilis counts it both ways." : "The IRS rate for the date you drove is used.") }
         Section {
@@ -152,7 +152,7 @@ struct TripEditView: View {
         let place = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trip {
             guard trip.modelContext != nil, !trip.isDeleted else { dismiss(); return }
-            if date != trip.date { trip.date = Calendar.current.entryDate(for: date) }
+            if date != trip.date { trip.date = Calendar.books.entryDate(for: date) }
             trip.miles = total; trip.isRoundTrip = roundTrip; trip.purpose = reason; trip.destination = place; trip.jobID = jobID
         } else { context.insert(MileageTrip(date: date, miles: total, isRoundTrip: roundTrip, purpose: reason, destination: place, jobID: jobID)) }
         do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }

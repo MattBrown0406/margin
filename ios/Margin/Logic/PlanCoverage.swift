@@ -15,7 +15,7 @@ struct PlanCoverage: Equatable {
 
     /// - Parameter lines: the plan, for when in a month its money is needed: a line with a due day on that day, flexible lines
     ///   evenly, and anything else by the last day.
-    static func compute(months: [ForecastMonth], lines: [PlanLine], taxLineName: String, paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> PlanCoverage {
+    static func compute(months: [ForecastMonth], lines: [PlanLine], taxLineName: String, paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .books) -> PlanCoverage {
         guard let last = months.last, lines.contains(where: { $0.monthlyLimit > 0 }) else { return PlanCoverage() }
         func lastDay(of month: Date) -> Date { calendar.date(byAdding: DateComponents(month: 1, day: -1), to: month) ?? month }
         guard let short = CashFlowForecast.firstUncovered(months) else { return PlanCoverage(through: lastDay(of: last.monthStart)) }
@@ -43,7 +43,7 @@ struct PlanCoverage: Equatable {
     private func name(_ month: Date, _ now: Date, _ calendar: Calendar) -> String {
         calendar.component(.year, from: month) == calendar.component(.year, from: now) ? calendar.text(month, .dateTime.month(.wide)) : calendar.text(month, .dateTime.month(.wide).year())
     }
-    func headline(now: Date, calendar: Calendar = .current) -> String {
+    func headline(now: Date, calendar: Calendar = .books) -> String {
         guard let through else {
             guard let nextMonth else { return "Add a budget to see how far your pay goes." }
             if beyondPlan > 0.005 { return "\(beyondPlan.money) has gone past \(name(nextMonth, now, calendar))’s plan." }
@@ -53,7 +53,7 @@ struct PlanCoverage: Equatable {
         return "What you’ve received covers your plan through \(endsMonth ? name(through, now, calendar) : calendar.text(through, .dateTime.month(.wide).day()))."
     }
     /// What comes after that, without booked work.
-    func detail(now: Date, calendar: Calendar = .current) -> String? {
+    func detail(now: Date, calendar: Calendar = .books) -> String? {
         guard let nextMonth, needed > 0.005 else { return nil }
         if through == nil { return "\(needed.money) more to cover the month." }
         return "\(covered > 0.005 ? "The rest of " : "")\(name(nextMonth, now, calendar)) needs \(needed.money)\(covered > 0.005 ? " more" : "")." + (beyondPlan > 0.005 ? " \(beyondPlan.money) has gone past its plan." : "")

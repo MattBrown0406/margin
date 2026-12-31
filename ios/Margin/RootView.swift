@@ -25,8 +25,7 @@ struct RootView: View {
 
     private var widgetSnapshot: WidgetSnapshot {
         let entries = transactions.ledgerEntries
-        return WidgetSnapshot(entries: entries, lines: categories.map(\.planLine),
-                              funding: NetAssignment.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(financeSettings), now: referenceDay), now: referenceDay)
+        return NetAssignment.widgetSnapshot(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(financeSettings), now: referenceDay)
     }
 
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
@@ -206,13 +205,11 @@ struct TodayView: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
-    private var personalExpenses: [Transaction] { transactions.posted(inMonthThrough: referenceDay).filter { !$0.isIncome && $0.ledgerScope == "personal" } }
-    private var monthExpenses: Double { personalExpenses.reduce(0) { $0 + $1.amount } }
     private var facts: MoneyFacts {
         MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList))
     }
     private var greeting: String {
-        switch Calendar.current.component(.hour, from: .now) { case 5..<12: "Good morning"; case 12..<17: "Good afternoon"; default: "Good evening" }
+        switch Calendar.books.component(.hour, from: .now) { case 5..<12: "Good morning"; case 12..<17: "Good afternoon"; default: "Good evening" }
     }
 
     var body: some View {
@@ -254,6 +251,8 @@ struct TodayView: View {
                 RolloverCard(transactions: transactions, categories: categories)
                 LeanRestoreCard(categories: categories)
                 if facts.tracksPay, facts.planned > 0 { NavigationLink { LeanPlanView() } label: { CoverageCard(facts: facts) }.buttonStyle(.plain).accessibilityHint("Shows what could wait") }
+                // By the budget's rule: a refund of an earlier month's purchase doesn't lower what this month spent.
+                let monthExpenses = facts.entries.personalSpendingThisMonth(through: referenceDay).values.reduce(0, +)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack { Text("Personal spending this month").font(.headline); Spacer(); Text(monthExpenses.money).bold() }
                     ProgressView(value: min(max(monthExpenses, 0) / max(1, categories.reduce(0) { $0 + $1.monthlyLimit }), 1)).tint(.marginLime).scaleEffect(y: 2)
@@ -387,47 +386,50 @@ struct InterventionIncomeView: View {
     let transactions: [Transaction]
     @State private var selectedGross: Transaction?
     private var month: [Transaction] { transactions.posted(inMonthThrough: .now) }
-    private func isThisMonth(_ date: Date) -> Bool { Calendar.current.isDate(date, equalTo: .now, toGranularity: .month) }
+    private func isThisMonth(_ date: Date) -> Bool { Calendar.books.isDate(date, equalTo: .now, toGranularity: .month) }
     /// This month's jobs, plus recent jobs still waiting on a personal transfer — otherwise a job paid
     /// late in a month vanishes on the 1st and its Net can never be recorded.
     private var recentGross: [Transaction] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -90, to: .now) ?? .distantPast
-        let end = Calendar.current.endOfDay(for: .now)
+        let cutoff = Calendar.books.date(byAdding: .day, value: -90, to: .now) ?? .distantPast
+        let end = Calendar.books.endOfDay(for: .now)
         return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.date >= cutoff && $0.date < end }.sorted { $0.date > $1.date }
     }
-    private var grossEntries: [Transaction] { recentGross.filter { isThisMonth($0.date) || $0.netTransfers(in: transactions).isEmpty } }
-    /// Older jobs that already have a transfer stay reachable so a later installment can be recorded.
-    private var earlierEntries: [Transaction] { recentGross.filter { !isThisMonth($0.date) && !$0.netTransfers(in: transactions).isEmpty } }
     private var gross: Double { month.filter { $0.isIncome && $0.incomeKind == "gross" }.reduce(0) { $0 + $1.amount } }
     private var net: Double { month.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount } }
 
     var body: some View {
         // Set-aside rates per tax year and decisions per job, worked out once for every card.
-        let settings = FinanceSettings.pick(settingsList), shown = grossEntries + earlierEntries, trips = allTrips.entries(bookings: bookedJobs)
+        let shown = recentGross, jobs = Set(shown.compactMap(\.jobID)), linked = transactions.filter { $0.jobID.map(jobs.contains) ?? false }
+        let transfers = Dictionary(grouping: linked.filter { $0.isIncome && $0.incomeKind == "net" }, by: \.jobID).mapValues { $0.sorted { $0.date < $1.date } }
+        let costs = Dictionary(grouping: linked.filter { !$0.isIncome && $0.ledgerScope == "business" }, by: \.jobID)
+        let isCurrent: (Transaction) -> Bool = { job in isThisMonth(job.date) || job.jobID.flatMap { transfers[$0] } == nil }
+        // Older jobs that already have a transfer stay reachable so a later installment can be recorded.
+        let grossEntries = shown.filter(isCurrent), earlierEntries = shown.filter { !isCurrent($0) }
+        let settings = FinanceSettings.pick(settingsList), trips = allTrips.entries(bookings: bookedJobs)
         let rates = Dictionary(uniqueKeysWithValues: Set(shown.map(JobTaxSetAside.year(of:))).map { ($0, JobTaxSetAside.rate(transactions: transactions, trips: trips, settings: settings, year: $0)) })
         let decisions = Dictionary(grouping: allocations.filter(JobTaxSetAside.isDecision), by: \.target)
+        let card = { (job: Transaction) in jobCard(job, recorded: job.jobID.flatMap { transfers[$0] } ?? [], costs: job.jobID.flatMap { costs[$0] } ?? [], rates: rates, decisions: decisions, trips: trips) }
         VStack(alignment: .leading, spacing: 14) {
             Text("Income is recorded when an intervention pays—not on a payroll schedule.").font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 IncomeTotalCard(title: "GROSS", amount: gross, note: "Received by business", dark: true)
                 IncomeTotalCard(title: "NET", amount: net, note: "Transferred personal", dark: false)
             }
-            ForEach(grossEntries) { jobCard($0, rates: rates, decisions: decisions, trips: trips) }
+            ForEach(grossEntries) { card($0) }
             if grossEntries.isEmpty { ContentUnavailableView("No intervention income", systemImage: "briefcase", description: Text("Use Add to record money when a job pays.")) }
             if !earlierEntries.isEmpty {
-                DisclosureGroup("Earlier jobs (\(earlierEntries.count))") { VStack(spacing: 12) { ForEach(earlierEntries) { jobCard($0, rates: rates, decisions: decisions, trips: trips) } }.padding(.top, 8) }.tint(.marginInk)
+                DisclosureGroup("Earlier jobs (\(earlierEntries.count))") { VStack(spacing: 12) { ForEach(earlierEntries) { card($0) } }.padding(.top, 8) }.tint(.marginInk)
             }
         }.sheet(item: $selectedGross) { RecordNetTransferView(grossEntry: $0, transactions: transactions) }
     }
 
-    private func jobCard(_ job: Transaction, rates: [Int: Double], decisions: [String: [NetAllocation]], trips: [MileageEntry]) -> some View {
-        let end = Calendar.current.endOfDay(for: .now)
-        let recorded = job.netTransfers(in: transactions)
+    private func jobCard(_ job: Transaction, recorded: [Transaction], costs: [Transaction], rates: [Int: Double], decisions: [String: [NetAllocation]], trips: [MileageEntry]) -> some View {
+        let end = Calendar.books.endOfDay(for: .now)
         let transfers = recorded.filter { $0.date < end }
         let scheduled = recorded.filter { $0.date >= end }
         return VStack(alignment: .leading, spacing: 10) {
             HStack { VStack(alignment: .leading) { Text(job.title).font(.headline); Text(job.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(job.amount.money).bold() }
-            let spentOnJob = transactions.filter { $0.date < end && !$0.isIncome && $0.ledgerScope == "business" && $0.jobID != nil && $0.jobID == job.jobID }.reduce(0) { $0 + $1.amount }
+            let spentOnJob = costs.filter { $0.date < end }.reduce(0) { $0 + $1.amount }
             let driven = MileageLog.summary(trips.filter { $0.jobID != nil && $0.jobID == job.jobID && $0.date < end })
             if spentOnJob != 0 || driven.miles > 0 {
                 let profit = job.amount - spentOnJob - driven.deduction
@@ -469,7 +471,7 @@ struct RecordNetTransferView: View {
     /// Transfers already recorded (e.g. a bank import left "Not linked") that aren't tied to any job's Gross.
     private var unlinkedTransfers: [Transaction] {
         let grossJobIDs = Set(transactions.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap(\.jobID))
-        let from = Calendar.current.date(byAdding: .day, value: -3, to: grossEntry.date) ?? grossEntry.date
+        let from = Calendar.books.date(byAdding: .day, value: -3, to: grossEntry.date) ?? grossEntry.date
         return transactions.filter { $0.isIncome && $0.incomeKind == "net" && $0.date >= from && !($0.jobID.map(grossJobIDs.contains) ?? false) }
     }
 
@@ -603,7 +605,7 @@ struct ActivityView: View {
                       return abs(t.amount - gone.amount) < 0.005 && abs(t.date.timeIntervalSince(gone.date)) <= 3 * 86_400
                   }), let twinID = twin.jobID?.uuidString else { continue }
             setAside.target = twinID; claimed.insert(twinID)
-            setAside.monthStart = Calendar.current.startOfMonth(for: twin.date); setAside.monthKey = Calendar.current.monthKey(for: twin.date)
+            setAside.monthStart = Calendar.books.startOfMonth(for: twin.date); setAside.monthKey = Calendar.books.monthKey(for: twin.date)
             orphaned.removeAll { $0.id == setAside.id }
         }
         let kept = orphaned.filter { $0.kind == AllocationKinds.grossTax }.reduce(0) { $0 + $1.amount }
@@ -624,7 +626,7 @@ struct ReportsView: View {
     private var net: Double { month.filter { $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount } }
     private var businessExpense: Double { month.filter { !$0.isIncome && $0.ledgerScope == "business" }.reduce(0) { $0 + $1.amount } }
     private var personalExpense: Double { month.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount } }
-    private var year: Int { Calendar.current.component(.year, from: .now) }
+    private var year: Int { Calendar.books.component(.year, from: .now) }
     private var postedEntries: [LedgerEntry] { transactions.ledgerEntries.posted(through: .now) }
     private var trips: [MileageEntry] { allTrips.entries(bookings: bookedJobs).driven(through: .now) }
     private var yearJobs: [JobSummary] { JobProfit.summaries(entries: postedEntries, trips: trips, year: year) }
@@ -685,9 +687,9 @@ struct TransactionRow: View {
     private var amountPrefix: String { tx.isIncome || tx.amount < 0 ? "+" : "−" }
     private var category: String { tx.splitParts.map(\.category).joined(separator: " + ") }
     /// Dated ahead: it hasn't happened, and counts from its day.
-    private var isScheduled: Bool { tx.date >= Calendar.current.endOfDay(for: .now) }
+    private var isScheduled: Bool { tx.date >= Calendar.books.endOfDay(for: .now) }
     private var detail: String {
-        let day = tx.date.formatted(Calendar.current.isDate(tx.date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
+        let day = tx.date.formatted(Calendar.books.isDate(tx.date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
         return "\(isScheduled ? "Scheduled for " : "")\(day) · \(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))"
     }
     var body: some View { HStack(spacing: 13) {
@@ -719,7 +721,7 @@ struct AddEntryView: View {
     private var categoryOptions: [String] { scope == "business" ? businessCategoryNames : personalCategoryNames }
     /// Recent jobs a business expense can be charged to, for per-job profit.
     private var recentJobs: [Transaction] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
+        let cutoff = Calendar.books.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
         return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && $0.date >= cutoff }.sorted { $0.date > $1.date }
     }
     private var hasTitle: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

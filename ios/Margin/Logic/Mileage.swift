@@ -26,7 +26,7 @@ struct MileageRate: Equatable {
 
     /// The rate for a day. `isPublished` is false when the IRS rate for that day isn't in this version of the app; the
     /// nearest one known is used as a stand-in and must be labelled that way.
-    static func on(_ day: Date, calendar: Calendar = .current) -> (rate: MileageRate, isPublished: Bool) {
+    static func on(_ day: Date, calendar: Calendar = .books) -> (rate: MileageRate, isPublished: Bool) {
         let key = calendar.dayKey(for: day)
         if let match = published.first(where: { $0.from <= key && key <= $0.through }) { return (match, true) }
         return (key > published[0].through ? published[0] : published[published.count - 1], false)
@@ -43,7 +43,7 @@ struct MileageEntry: Equatable, Identifiable {
     var jobID: UUID? = nil
 
     /// The standard-rate deduction, to the cent. A deduction, not money spent: it never touches a balance.
-    func deduction(calendar: Calendar = .current) -> Double {
+    func deduction(calendar: Calendar = .books) -> Double {
         // Hundredths of a mile times tenths of a cent, rounded once.
         let hundredths = (max(0, miles) * 100).rounded()
         return (hundredths * Double(MileageRate.on(date, calendar: calendar).rate.tenthsOfCent) / 1000).rounded() / 100
@@ -72,7 +72,7 @@ enum MileageLog {
         /// Some trips fall on days whose IRS rate this version doesn't have.
         var usesFallback = false
     }
-    static func summary(_ trips: [MileageEntry], calendar: Calendar = .current) -> Summary {
+    static func summary(_ trips: [MileageEntry], calendar: Calendar = .books) -> Summary {
         Summary(miles: (trips.reduce(0) { $0 + $1.miles } * 100).rounded() / 100,
                 deduction: (trips.reduce(0) { $0 + $1.deduction(calendar: calendar) } * 100).rounded() / 100,
                 usesFallback: trips.contains { !MileageRate.on($0.date, calendar: calendar).isPublished })
@@ -91,14 +91,14 @@ enum MileageLog {
         return words.contains(where: carWords.contains) || words == ["shell"] || carPhrases.contains { text.contains(" \($0) ") }
     }
     /// Business expenses in the same years as the trips that may be counted twice.
-    static func possibleDoubleCounts(expenses: [LedgerEntry], trips: [MileageEntry], calendar: Calendar = .current) -> [LedgerEntry] {
+    static func possibleDoubleCounts(expenses: [LedgerEntry], trips: [MileageEntry], calendar: Calendar = .books) -> [LedgerEntry] {
         let years = Set(trips.map { calendar.component(.year, from: $0.date) })
         return expenses.filter { $0.isBusinessExpense && $0.amount > 0 && years.contains(calendar.component(.year, from: $0.date)) && looksLikeCarCost($0.title) }
     }
 }
 
 extension Sequence where Element == MileageEntry {
-    func driven(through day: Date, calendar: Calendar = .current) -> [MileageEntry] {
+    func driven(through day: Date, calendar: Calendar = .books) -> [MileageEntry] {
         let end = calendar.endOfDay(for: day)
         return filter { $0.date < end }
     }

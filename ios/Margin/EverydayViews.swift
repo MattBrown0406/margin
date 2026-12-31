@@ -30,7 +30,7 @@ struct TransactionEditView: View {
     }
     /// Jobs a business expense can be charged to: recent ones, plus the one it's already charged to.
     private var jobs: [Transaction] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
+        let cutoff = Calendar.books.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
         return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && ($0.date >= cutoff || $0.jobID == tx.jobID) }
     }
     private var value: Double? { Double(moneyInput: amount) }
@@ -108,14 +108,14 @@ struct TransactionEditView: View {
         guard let value else { return }
         let originalTitle = tx.title, oldDate = tx.date
         tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if date != oldDate { tx.date = Calendar.current.entryDate(for: date) }
+        if date != oldDate { tx.date = Calendar.books.entryDate(for: date) }
         if tx.isIncome {
             tx.amount = value
             // A job's tax set-aside keeps its amount (that money really moved; Undo on the job card changes it) and
             // follows the job to its corrected month.
             if tx.incomeKind == "gross", let id = tx.jobID?.uuidString, oldDate != date {
                 for decision in allocations where decision.target == id && JobTaxSetAside.isDecision(decision) {
-                    decision.monthStart = Calendar.current.startOfMonth(for: date); decision.monthKey = Calendar.current.monthKey(for: date)
+                    decision.monthStart = Calendar.books.startOfMonth(for: date); decision.monthKey = Calendar.books.monthKey(for: date)
                 }
             }
         } else {
@@ -147,7 +147,7 @@ enum JobTaxSetAside {
 
     /// The tax year a job's Gross belongs to: its own year (a job paid in early January counts toward the new year, even
     /// while last year's last installment is still due).
-    static func year(of job: Transaction) -> Int { Calendar.current.component(.year, from: job.date) }
+    static func year(of job: Transaction) -> Int { Calendar.books.component(.year, from: job.date) }
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
     static func rate(transactions: [Transaction], trips: [MileageEntry], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
@@ -166,15 +166,15 @@ enum JobTaxSetAside {
     }
     /// Recent Gross payments, since the feature started, with no decision yet; newest first.
     static func pending(transactions: [Transaction], allocations: [NetAllocation], since: Date?, now: Date = .now) -> [Transaction] {
-        let cutoff = max(Calendar.current.date(byAdding: .day, value: -offerDays, to: now) ?? .distantPast, since.map { Calendar.current.startOfDay(for: $0) } ?? .distantPast)
+        let cutoff = max(Calendar.books.date(byAdding: .day, value: -offerDays, to: now) ?? .distantPast, since.map { Calendar.books.startOfDay(for: $0) } ?? .distantPast)
         let decided = Set(allocations.filter(isDecision).map(\.target))
-        return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.amount > 0 && $0.date >= cutoff && $0.date < Calendar.current.endOfDay(for: now) && $0.jobID.map { !decided.contains($0.uuidString) } == true }
+        return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.amount > 0 && $0.date >= cutoff && $0.date < Calendar.books.endOfDay(for: now) && $0.jobID.map { !decided.contains($0.uuidString) } == true }
             .sorted { $0.date > $1.date }
     }
     /// Records the decision. The set-aside belongs to the month the job paid, so it covers that month's tax line.
     @MainActor static func record(_ job: Transaction, amount: Double, in context: ModelContext) {
         guard let id = job.jobID?.uuidString else { return }
-        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: Calendar.current.startOfMonth(for: job.date), target: id,
+        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: Calendar.books.startOfMonth(for: job.date), target: id,
                                      kind: amount > 0 ? AllocationKinds.grossTax : AllocationKinds.grossTaxSkipped, amount: max(0, amount)))
         try? context.save()
     }
@@ -273,7 +273,7 @@ enum Reminders {
         let allocations = (try? context.fetch(FetchDescriptor<NetAllocation>())) ?? []
         let payments = (try? context.fetch(FetchDescriptor<EstimatedTaxPayment>())) ?? []
         let trips = ((try? context.fetch(FetchDescriptor<MileageTrip>())) ?? []).entries(bookings: (try? context.fetch(FetchDescriptor<BookedJob>())) ?? [])
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         let entries = transactions.ledgerEntries
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }

@@ -21,7 +21,7 @@ enum JobProfit {
     /// Jobs (Gross receipts) dated in the requested year, newest first. Business expenses count toward a job
     /// when they carry its jobID; refunds are negative expenses and reduce the total.
     /// - Parameter trips: with bookings already resolved to their jobs (`MileageLog.resolve`).
-    static func summaries(entries: [LedgerEntry], trips: [MileageEntry] = [], year: Int? = nil, calendar: Calendar = .current) -> [JobSummary] {
+    static func summaries(entries: [LedgerEntry], trips: [MileageEntry] = [], year: Int? = nil, calendar: Calendar = .books) -> [JobSummary] {
         entries.filter { entry in
             entry.isGross && entry.jobID != nil && (year.map { calendar.component(.year, from: entry.date) == $0 } ?? true)
         }
@@ -86,7 +86,7 @@ enum ScheduleC {
     /// Line 9: the standard mileage rate times business miles.
     static let carLine = (line: "9", label: "Car and truck expenses")
 
-    static func report(entries: [LedgerEntry], trips: [MileageEntry] = [], year: Int, calendar: Calendar = .current) -> ScheduleCReport {
+    static func report(entries: [LedgerEntry], trips: [MileageEntry] = [], year: Int, calendar: Calendar = .books) -> ScheduleCReport {
         let inYear = entries.filter { calendar.component(.year, from: $0.date) == year }
         var spent: [String: (label: String, amount: Double, meals: Double)] = [:]
         for expense in inYear where expense.isBusinessExpense {

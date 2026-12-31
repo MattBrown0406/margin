@@ -44,7 +44,7 @@ enum SteadyPaycheck {
     ///   - buffer: what's in the income buffer today, including Net already received this month.
     ///   - forecast: `CashFlowForecast.months`, whose `expectedNet` is Net booked and not received.
     static func plan(entries: [LedgerEntry], chosenPaycheck: Double, buffer: Double, plannedMonthly: Double,
-                     forecast: [ForecastMonth], now: Date, calendar: Calendar = .current) -> SteadyPaycheckPlan {
+                     forecast: [ForecastMonth], now: Date, calendar: Calendar = .books) -> SteadyPaycheckPlan {
         let current = calendar.startOfMonth(for: now)
         let nets = entries.filter { $0.isNet && $0.ledgerScope == "personal" && $0.date < current }
         let windowStart = calendar.date(byAdding: .month, value: -historyMonths, to: current) ?? current

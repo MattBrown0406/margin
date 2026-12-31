@@ -7,7 +7,7 @@ struct SpendingExplanationView: View {
 
     var body: some View {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.appGroup)
-        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
+        let yesterday = Calendar.books.date(byAdding: .day, value: -1, to: .now) ?? .now
         let previous = [WidgetSnapshot.load(from: defaults), WidgetSnapshot.previous(from: defaults)]
             .compactMap { $0 }.first { $0.isFor(yesterday) }
         let change = SpendingChange.explain(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: funding, previous: previous, now: .now)
@@ -64,7 +64,7 @@ struct PaymentDelayView: View {
     }
 
     @ViewBuilder private func result(job: BookedJobInfo, cash: Double) -> some View {
-        let calendar = Calendar.current, now = Date.now
+        let calendar = Calendar.books, now = Date.now
         let today = calendar.startOfDay(for: now)
         let original = max(today, calendar.startOfDay(for: job.expectedDate))
         let delayed = calendar.date(byAdding: .day, value: 7 * weeks, to: original) ?? original

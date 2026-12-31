@@ -13,7 +13,8 @@ struct SplitPart: Codable, Equatable {
 enum PurchaseSplit {
     private struct Stored: Codable { var scope: String; var parts: [SplitPart] }
 
-    static func cents(_ amount: Double) -> Int { Int((amount * 100).rounded()) }
+    /// (An amount no one can have, say from Shortcuts, stops at the largest the app takes: converting it would crash.)
+    static func cents(_ amount: Double) -> Int { amount.isFinite ? Int((min(max(amount, -Double.largestMoney), Double.largestMoney) * 100).rounded()) : 0 }
 
     /// - Parameter others: what goes to categories other than the entry's own. Nil (nothing to save) when there are none.
     static func encode(_ others: [SplitPart], scope: String) -> String? {

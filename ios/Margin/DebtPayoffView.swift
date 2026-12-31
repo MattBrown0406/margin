@@ -20,7 +20,7 @@ struct DebtPayoffView: View {
 
 /// The month a 1-based plan month falls in (month 1 is this month).
 func payoffDate(_ month: Int, from now: Date = .now) -> Date {
-    Calendar.current.date(byAdding: .month, value: month - 1, to: Calendar.current.startOfMonth(for: now)) ?? now
+    Calendar.books.date(byAdding: .month, value: month - 1, to: Calendar.books.startOfMonth(for: now)) ?? now
 }
 
 private struct DebtPayoffList: View {

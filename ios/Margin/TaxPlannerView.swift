@@ -67,7 +67,7 @@ private struct TaxPlanSections: View {
 
         Section {
             LabeledContent("Profit so far", value: plan.ytdProfit.money)
-            let driven = MileageLog.summary(trips.driven(through: .now).filter { Calendar.current.component(.year, from: $0.date) == year })
+            let driven = MileageLog.summary(trips.driven(through: .now).filter { Calendar.books.component(.year, from: $0.date) == year })
             if driven.miles > 0 { Text("After a \(driven.deduction.money) mileage deduction, which isn’t cash spent.\(driven.usesFallback ? " It uses the latest IRS rate this version knows." : "")").font(.caption).foregroundStyle(.secondary) }
             LabeledContent("Projected for \(String(plan.taxYear))", value: plan.projectedProfit.money)
             LabeledContent("Self-employment tax", value: plan.estimate.selfEmploymentTax.money)

@@ -42,7 +42,7 @@ enum XLSXExporter {
     }
     static func makeWorkbook(transactions: [Transaction], categories: [BudgetCategory], trips: [MileageTrip], bookings: [BookedJob], reportMonth: Date = .now,
                              close: Reconciliation? = nil) -> Data {
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         let periodEnd = calendar.dateInterval(of: .month, for: reportMonth)?.end ?? reportMonth
         let cutoff = close == nil ? calendar.endOfDay(for: reportMonth) : periodEnd
         let reportTransactions = transactions.filter { $0.date < cutoff }

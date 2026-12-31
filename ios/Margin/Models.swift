@@ -33,7 +33,7 @@ import SwiftData
     init(title: String, amount: Double, date: Date = .now, category: String, isIncome: Bool = false,
          isEssential: Bool = true, ledgerScope: String = "personal", incomeKind: String? = nil,
          jobID: UUID? = nil) {
-        self.id = UUID(); self.title = title; self.amount = amount; self.date = Calendar.current.entryDate(for: date)
+        self.id = UUID(); self.title = title; self.amount = amount; self.date = Calendar.books.entryDate(for: date)
         self.category = category; self.isIncome = isIncome; self.isEssential = isEssential
         self.splitCategory = nil; self.splitAmount = nil
         self.externalID = nil; self.externalAccountID = nil; self.isPending = false
@@ -142,7 +142,7 @@ import SwiftData
     var createdAt: Date = Date.distantPast
 
     init(date: Date, miles: Double, isRoundTrip: Bool, purpose: String, destination: String, jobID: UUID?) {
-        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.miles = miles; self.isRoundTrip = isRoundTrip
+        self.id = UUID(); self.date = Calendar.books.entryDate(for: date); self.miles = miles; self.isRoundTrip = isRoundTrip
         self.purpose = purpose; self.destination = destination; self.jobID = jobID; self.createdAt = .now
     }
 }
@@ -194,7 +194,7 @@ extension Array where Element == LineChange {
 
     init(title: String, expectedGross: Double, expectedNet: Double, expectedDate: Date) {
         self.id = UUID(); self.title = title; self.expectedGross = expectedGross; self.expectedNet = expectedNet
-        self.expectedDate = Calendar.current.entryDate(for: expectedDate); self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
+        self.expectedDate = Calendar.books.entryDate(for: expectedDate); self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
     }
 
     var isOpen: Bool { status == "booked" }
@@ -210,7 +210,7 @@ extension Array where Element == LineChange {
 }
 
 extension Array where Element == Transaction {
-    func posted(inMonthThrough day: Date, calendar: Calendar = .current) -> [Transaction] {
+    func posted(inMonthThrough day: Date, calendar: Calendar = .books) -> [Transaction] {
         let period = calendar.startOfMonth(for: day)..<calendar.endOfDay(for: day)
         return filter { period.contains($0.date) }
     }
@@ -282,11 +282,11 @@ enum StarterBudget {
         // Changes without any lines mean the person's own budget is still syncing: leave out what they renamed or deleted.
         let changes = (try? context.fetch(FetchDescriptor<LineChange>())) ?? []
         let lines = changes.history(), goals = changes.history(.goal)
-        let targetDate = Calendar.current.date(byAdding: .month, value: 8, to: .now)
+        let targetDate = Calendar.books.date(byAdding: .month, value: 8, to: .now)
         let seedCategories = [
             BudgetCategory(name: "Giving", icon: "heart", monthlyLimit: 300, colorHex: "72BFA0", isFlexible: false, groupName: "Giving"),
             BudgetCategory(name: "Peace Number", icon: "shield.fill", monthlyLimit: 1050, colorHex: "72BFA0", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 25000, fundTargetDate: targetDate),
-            BudgetCategory(name: "Car repairs", icon: "wrench.fill", monthlyLimit: 150, colorHex: "5F8FA3", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 1800, fundTargetDate: Calendar.current.date(byAdding: .month, value: 10, to: .now)),
+            BudgetCategory(name: "Car repairs", icon: "wrench.fill", monthlyLimit: 150, colorHex: "5F8FA3", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 1800, fundTargetDate: Calendar.books.date(byAdding: .month, value: 10, to: .now)),
             BudgetCategory(name: "Mortgage", icon: "house.fill", monthlyLimit: 2650, colorHex: "264653", isFlexible: false, groupName: "Housing", dueDay: 3),
             BudgetCategory(name: "Utilities", icon: "bolt.fill", monthlyLimit: 450, colorHex: "264653", isFlexible: false, groupName: "Housing", dueDay: 12),
             BudgetCategory(name: "Groceries", icon: "cart.fill", monthlyLimit: 700, colorHex: "E9C46A", groupName: "Food"),
@@ -440,7 +440,7 @@ enum StarterBudget {
     }
     var info: DebtInfo {
         DebtInfo(id: id, name: name, balance: balance, apr: apr, minimumPayment: minimumPayment, customRank: customRank,
-                 paidThisMonth: paidMonthKey == Calendar.current.monthKey(for: .now) ? paidThisMonth : 0)
+                 paidThisMonth: paidMonthKey == Calendar.books.monthKey(for: .now) ? paidThisMonth : 0)
     }
     /// Records a payment made on `date`: it lowers the balance and, if it's this month's, counts toward this month.
     func recordPayment(_ amount: Double, on date: Date, now: Date = .now) {
@@ -449,7 +449,7 @@ enum StarterBudget {
     }
     /// A payment on a bank-linked debt, whose balance comes from the bank: counts toward this month only.
     func countTowardMonth(_ amount: Double, on date: Date, now: Date = .now) {
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         (paidMonthKey, paidThisMonth) = DebtPayoff.tally(month: paidMonthKey, paid: paidThisMonth, adding: amount,
                                                          paymentMonth: calendar.monthKey(for: date), currentMonth: calendar.monthKey(for: now))
     }
@@ -477,11 +477,11 @@ enum StarterBudget {
     var updatedAt: Date = Date.distantPast
 
     init(monthStart: Date, assets: Double, debts: Double) {
-        self.id = UUID(); self.monthStart = monthStart; self.monthKey = Calendar.current.monthKey(for: monthStart)
+        self.id = UUID(); self.monthStart = monthStart; self.monthKey = Calendar.books.monthKey(for: monthStart)
         self.assets = assets; self.debts = debts; self.updatedAt = .now
     }
     var netWorth: Double { assets - debts }
-    var month: Date { Calendar.current.startOfMonth(key: monthKey) ?? monthStart }
+    var month: Date { Calendar.books.startOfMonth(key: monthKey) ?? monthStart }
 }
 
 /// Part of the month's Net assigned to a plan line. One assignment (`batchID`) can be undone as a whole.
@@ -500,7 +500,7 @@ enum StarterBudget {
     var byHand: Bool = false
 
     init(batchID: UUID, date: Date, monthStart: Date, target: String, kind: String, amount: Double) {
-        self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.current.monthKey(for: monthStart)
+        self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.books.monthKey(for: monthStart)
         self.target = target; self.kind = kind; self.amount = amount
     }
 }
@@ -509,7 +509,7 @@ enum StarterBudget {
 /// out of it, plus any correction.
 enum TaxReserve {
     static func balance(adjustment: Double, allocations: [NetAllocation], payments: [EstimatedTaxPayment], now: Date = .now) -> Double {
-        let end = Calendar.current.endOfDay(for: now)
+        let end = Calendar.books.endOfDay(for: now)
         let funded = allocations.filter { $0.date < end && AllocationKinds.fundsTaxReserve($0.kind) }.reduce(0) { $0 + $1.amount }
         let used = EstimatedTaxPayment.posted(payments, through: now).reduce(0) { $0 + $1.reserveUsed }
         return adjustment + funded - used
@@ -517,7 +517,7 @@ enum TaxReserve {
     /// Set aside from jobs paid after `year`: in January, while last year's final payment is still being planned, it's this
     /// year's tax and can't also pay for last year's.
     static func setAside(after year: Int, allocations: [NetAllocation], now: Date = .now) -> Double {
-        let end = Calendar.current.endOfDay(for: now)
+        let end = Calendar.books.endOfDay(for: now)
         return allocations.filter { $0.kind == AllocationKinds.grossTax && $0.date < end && (Int($0.monthKey.prefix(4)) ?? year) > year }.reduce(0) { $0 + $1.amount }
     }
 }
@@ -532,7 +532,7 @@ enum TaxReserve {
     var reserveUsed: Double = 0
 
     init(date: Date, amount: Double, taxYear: Int, isState: Bool, reserveUsed: Double) {
-        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
+        self.id = UUID(); self.date = Calendar.books.entryDate(for: date); self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
     }
 }
 
@@ -591,7 +591,7 @@ func addToFundOrGoal(_ name: String, amount: Double, categories: [BudgetCategory
 
 extension EstimatedTaxPayment {
     static func posted(_ payments: [EstimatedTaxPayment], through day: Date) -> [EstimatedTaxPayment] {
-        let end = Calendar.current.endOfDay(for: day)
+        let end = Calendar.books.endOfDay(for: day)
         return payments.filter { $0.date < end }
     }
 }

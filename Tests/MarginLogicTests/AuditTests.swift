@@ -416,3 +416,33 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(EstimatedTax.priorTaxApplies(entered: 2026, plannerYear: 2027))
     }
 }
+
+@Suite struct AuditReceivedMoneyTests {
+    private let plan = [PlanLine(name: "Rent", monthlyLimit: 3000, isFlexible: false, dueDay: 1), PlanLine(name: "Food", monthlyLimit: 1000, isFlexible: true)]
+    /// $14,000 thirteen months ago, then $4,000 a month, all spent to a $4,000 plan: $10,000 is there on December 31 and on January 1.
+    @Test func moneyFromLongAgoIsStillHere() {
+        var entries = [rN(14_000, rD(2025, 12, 5))]
+        for back in 0...12 {
+            let start = rc.date(byAdding: .month, value: back, to: rD(2025, 12, 1))!
+            if back > 0 { entries.append(rN(4000, start.addingTimeInterval(19 * 86_400))) }
+            entries += [rS(3000, "Rent", start), rS(1000, "Food", start.addingTimeInterval(10 * 86_400))]
+        }
+        #expect(PlanFacts(plan: plan, entries: entries, now: rD(2026, 12, 31)).carry.money == 10_000)
+        let january = PlanFacts(plan: plan, entries: entries, now: rD(2027, 1, 1))
+        #expect(january.carry.money == 10_000 && january.funding?.awaitingPay == 0 && january.safe.safeToday > 0)
+    }
+    @Test func theWidgetCountsPayFromItsDay() {
+        let now = rD(2026, 12, 5), later = FlexibleFunding(limit: 1000, awaitingPay: 0)
+        let snapshot = WidgetSnapshot(entries: [], lines: plan, funding: FlexibleFunding(limit: 0, awaitingPay: 4000), laterFunding: [.init(day: 7, funding: later)], now: now, calendar: rc)
+        #expect(snapshot.safeToSpend(at: rD(2026, 12, 6), calendar: rc)?.safeToday == 0)
+        for day in [7, 8] { #expect((snapshot.safeToSpend(at: rD(2026, 12, day), calendar: rc)?.safeToday ?? 0) > 0) }
+        // One saved by an earlier version has none.
+        let old = try? JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(WidgetSnapshot(entries: [], lines: plan, now: now, calendar: rc)))
+        #expect(old?.laterFunding == nil && old != nil)
+    }
+    @Test func anImpossibleAmountDoesNotCrash() {
+        for amount in [1e17, -1e17, .infinity, .nan] { #expect(PurchaseSplit.parts(amount: amount, category: "Food", stored: nil, scope: "personal").count == 1) }
+        #expect(PurchaseSplit.cents(Double.largestMoney) == 1 << 52 && PurchaseSplit.cents(12.34) == 1234)
+    }
+    @Test func savedMonthsAreGregorian() { #expect(Calendar.books.identifier == .gregorian && Calendar.books.timeZone == Calendar.current.timeZone) }
+}

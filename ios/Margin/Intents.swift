@@ -16,10 +16,10 @@ enum WidgetBridge {
     static func publish(from context: ModelContext, now: Date = .now) throws -> SafeToSpend {
         let transactions = try context.fetch(FetchDescriptor<Transaction>()), categories = try context.fetch(FetchDescriptor<BudgetCategory>())
         let entries = transactions.ledgerEntries, lines = categories.map(\.planLine)
-        let funding = NetAssignment.funding(entries: entries, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()), taxPayments: try context.fetch(FetchDescriptor<EstimatedTaxPayment>()),
-                                            settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
-        publish(WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now))
-        return SafeToSpend.compute(entries: entries, lines: lines, funding: funding, now: now)
+        let snapshot = NetAssignment.widgetSnapshot(entries: entries, categories: categories, allocations: try context.fetch(FetchDescriptor<NetAllocation>()), taxPayments: try context.fetch(FetchDescriptor<EstimatedTaxPayment>()),
+                                                    settings: FinanceSettings.pick(try context.fetch(FetchDescriptor<FinanceSettings>())), now: now)
+        publish(snapshot)
+        return SafeToSpend.compute(entries: entries, lines: lines, funding: snapshot.funding, now: now)
     }
 }
 
@@ -39,7 +39,7 @@ struct LogExpenseIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let cents = (amount * 100).rounded() / 100
-        guard cents > 0, cents.isFinite else { throw $amount.needsValueError("How much was it?") }
+        guard cents > 0, cents < Double.largestMoney else { throw $amount.needsValueError("How much was it?") }
         // Its own context: an expense that couldn't be saved must not wait in the app's and be saved after the person repeats it.
         let context = ModelContext(MarginStore.shared); context.autosaveEnabled = false
         guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>()), history: try context.fetch(FetchDescriptor<LineChange>()).history()) else {

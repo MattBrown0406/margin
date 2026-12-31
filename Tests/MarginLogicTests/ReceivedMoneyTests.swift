@@ -298,12 +298,12 @@ private func ledger(_ dice: inout Dice, now: Date) -> (entries: [LedgerEntry], a
     }
 
     @Test func taxPaidLongAgoIsStillGone() {
-        // $500 a month set aside for two years; $6,000 paid 14 months ago, as an expense, in the tax planner, or both.
+        // $500 a month set aside for two years; $5,000 of the $5,500 there by then paid 14 months ago, as an expense, in the tax planner, or both.
         var setAside: [String: Double] = [:], pay: [LedgerEntry] = []
         for back in 1...24 { let month = utc.date(byAdding: .month, value: -back, to: d(2026, 12, 5))!; setAside[utc.monthKey(for: month)] = 500; pay.append(net(1500, month)) }
-        let expense = [spend(6000, "Tax reserve", d(2025, 10, 15))], planner = [(date: d(2025, 10, 12), amount: 6000.0, fromReserve: 6000.0)]
+        let expense = [spend(5000, "Tax reserve", d(2025, 10, 15))], planner = [(date: d(2025, 10, 12), amount: 5000.0, fromReserve: 5000.0)]
         for (more, paid) in [(expense, []), ([], planner), (expense, planner)] {
-            #expect(Facts(pay + more, setAside: setAside, balances: ["Tax reserve": 12_000], taxPaid: paid, now: d(2026, 12, 10)).carry.held["Tax reserve"] == 6000)
+            #expect(Facts(pay + more, setAside: setAside, balances: ["Tax reserve": 12_000], taxPaid: paid, now: d(2026, 12, 10)).carry.held["Tax reserve"] == 7000)
         }
     }
 

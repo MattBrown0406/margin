@@ -43,7 +43,7 @@ extension BudgetCategory {
     private static func namesLine(_ allocation: NetAllocation) -> Bool {
         allocation.kind != AllocationTarget.Kind.flexible.rawValue && !JobTaxSetAside.isDecision(allocation)
     }
-    private static func isThisMonth(_ allocation: NetAllocation) -> Bool { allocation.monthKey == Calendar.current.monthKey(for: .now) }
+    private static func isThisMonth(_ allocation: NetAllocation) -> Bool { allocation.monthKey == Calendar.books.monthKey(for: .now) }
 
     /// A name is in use again: what used to be known about it no longer applies.
     static func forget(_ kind: LineChangeInfo.Kind, _ name: String, in context: ModelContext) {
@@ -196,7 +196,7 @@ extension BudgetCategory {
     static func recordMoved(_ amount: Double, to name: String, left: Double, in context: ModelContext, now: Date = .now) {
         let amount = (min(amount, left) * 100).rounded() / 100
         guard amount > 0.005 else { return }
-        let month = Calendar.current.startOfMonth(for: now), key = Calendar.current.monthKey(for: now), batch = UUID()
+        let month = Calendar.books.startOfMonth(for: now), key = Calendar.books.monthKey(for: now), batch = UUID()
         let fund = all(BudgetCategory.self, context).first { $0.isFund && same($0.name, name) }, target = fund?.name ?? name
         let given = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.kind == AllocationTarget.Kind.fund.rawValue && $0.target == target }.reduce(0) { $0 + $1.amount }
         let planned = (min(amount, max(0, (fund?.monthlyLimit ?? 0) - given)) * 100).rounded() / 100, extra = ((amount - planned) * 100).rounded() / 100

@@ -62,5 +62,5 @@ enum LeanPlan {
         return abs(current - trimmed) < 0.005 && abs(original - trimmed) >= 0.005
     }
     /// The lean stretch a line was trimmed for has passed.
-    static func isOver(until monthKey: String, now: Date, calendar: Calendar = .current) -> Bool { !monthKey.isEmpty && calendar.monthKey(for: now) > monthKey }
+    static func isOver(until monthKey: String, now: Date, calendar: Calendar = .books) -> Bool { !monthKey.isEmpty && calendar.monthKey(for: now) > monthKey }
 }

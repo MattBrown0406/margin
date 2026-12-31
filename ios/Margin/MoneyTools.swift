@@ -30,7 +30,7 @@ struct MoneyFacts {
 
     init(transactions: [Transaction], categories: [BudgetCategory], bookedJobs: [BookedJob], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], trips: [MileageTrip], settings: FinanceSettings?,
          now: Date = .now, months: Int = 6) {
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         entries = transactions.ledgerEntries
         lines = categories.map(\.planLine)
         planned = categories.reduce(0) { $0 + $1.monthlyLimit }
@@ -130,18 +130,18 @@ enum NetAssignment {
         monthNet(personalNets(entries), now: now)
     }
     static func monthNet(_ nets: [(date: Date, amount: Double)], now: Date = .now) -> Double {
-        let calendar = Calendar.current, start = calendar.startOfMonth(for: now), end = calendar.endOfDay(for: now)
+        let calendar = Calendar.books, start = calendar.startOfMonth(for: now), end = calendar.endOfDay(for: now)
         return nets.filter { $0.date >= start && $0.date < end }.reduce(0) { $0 + $1.amount }
     }
     static func assignedThisMonth(_ allocations: [NetAllocation], now: Date = .now) -> [NetAllocation] {
-        let key = Calendar.current.monthKey(for: now)
+        let key = Calendar.books.monthKey(for: now)
         return allocations.filter { isFromNet($0.kind) && $0.monthKey == key }
     }
     /// Net received in earlier months that's still here and unassigned (see `NetCarry`).
     /// - Parameter nets: the transfers to work it out for, if they aren't the recorded ones (an edit being made).
     static func carry(entries: [LedgerEntry], nets: [(date: Date, amount: Double)]? = nil, categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?,
                       now: Date = .now) -> NetCarry.Carry {
-        let calendar = Calendar.current, taxLineName = settings?.taxLineName ?? "Tax reserve", setAside = taxSetAside(entries: entries, allocations: allocations, now: now)
+        let calendar = Calendar.books, taxLineName = settings?.taxLineName ?? "Tax reserve", setAside = taxSetAside(entries: entries, allocations: allocations, now: now)
         var balances = Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundBalance) }, uniquingKeysWith: +)
         if let tax = categories.first(where: { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }) {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
@@ -159,7 +159,7 @@ enum NetAssignment {
     }
     /// Last month's unspent flexible money, less what has since been moved to a fund.
     static func unspent(_ carry: NetCarry.Carry, allocations: [NetAllocation], now: Date = .now) -> Double {
-        let calendar = Calendar.current, previous = calendar.date(byAdding: .month, value: -1, to: calendar.startOfMonth(for: now)).map { calendar.monthKey(for: $0) }
+        let calendar = Calendar.books, previous = calendar.date(byAdding: .month, value: -1, to: calendar.startOfMonth(for: now)).map { calendar.monthKey(for: $0) }
         return max(0, carry.unspent - allocations.filter { $0.kind == AllocationKinds.rollover && $0.monthKey == previous }.reduce(0) { $0 + $1.amount })
     }
     /// The same, as far as it isn't in this month's paycheck: someone who pays themselves from a buffer put it there, and got it back.
@@ -169,7 +169,7 @@ enum NetAssignment {
     /// Tax set aside from Gross that has arrived, by the month it counts in: the later of its job's month and the month it was
     /// made. A job whose payment is dated ahead hasn't funded anything yet.
     static func taxSetAside(entries: [LedgerEntry], allocations: [NetAllocation], now: Date = .now) -> [String: Double] {
-        let calendar = Calendar.current, end = calendar.endOfDay(for: now)
+        let calendar = Calendar.books, end = calendar.endOfDay(for: now)
         let ahead = Set(entries.filter { $0.isIncome && $0.incomeKind == "gross" && $0.date >= end }.compactMap { $0.jobID?.uuidString })
         return Dictionary(allocations.filter { $0.kind == AllocationKinds.grossTax && $0.amount > 0 && !ahead.contains($0.target) }
             .map { (max($0.monthKey, calendar.monthKey(for: $0.date)), $0.amount) }, uniquingKeysWith: +)
@@ -182,7 +182,7 @@ enum NetAssignment {
     static func paycheck(_ settings: FinanceSettings?) -> Double { settings.map { $0.incomeBuffer > 0 ? max(0, $0.monthlyPaycheck) : 0 } ?? 0 }
     /// This month's money that's beyond the plan: saved, spent or promised.
     static func spokenFor(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry: NetCarry.Carry, now: Date) -> Affordability.SpokenFor {
-        let lines = categories.map(\.planLine), taxLineName = settings?.taxLineName ?? "Tax reserve", key = Calendar.current.monthKey(for: now)
+        let lines = categories.map(\.planLine), taxLineName = settings?.taxLineName ?? "Tax reserve", key = Calendar.books.monthKey(for: now)
         let taxLine = lines.filter { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }.reduce(0) { $0 + $1.monthlyLimit }
         return Affordability.spokenFor(entries: entries + NetCarry.beyondReserve(paid(taxPayments, now: now), entries: entries, lines: lines, taxLineName: taxLineName), lines: lines,
                                        assigned: assignedThisMonth(allocations, now: now).map { ($0.target, $0.kind, $0.amount) }, taxLineName: taxLineName,
@@ -192,7 +192,7 @@ enum NetAssignment {
     /// How much of this month's flexible budget received money pays for. Nil when no Net has been recorded.
     static func funding(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil,
                         spokenFor worked: Affordability.SpokenFor? = nil, now: Date = .now) -> FlexibleFunding? {
-        let calendar = Calendar.current, end = calendar.endOfDay(for: now), key = calendar.monthKey(for: now)
+        let calendar = Calendar.books, end = calendar.endOfDay(for: now), key = calendar.monthKey(for: now)
         guard personalNets(entries).contains(where: { $0.date < end }) else { return nil }
         let carry = known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)
         let taxLineName = settings?.taxLineName ?? "Tax reserve"
@@ -208,6 +208,14 @@ enum NetAssignment {
                                   assigned: mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }.reduce(0) { $0 + $1.amount },
                                   elsewhere: spokenFor.elsewhere)
     }
+    /// What the widget shows until the app is next opened, counting Net dated later this month from its day on.
+    static func widgetSnapshot(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, now: Date) -> WidgetSnapshot {
+        let calendar = Calendar.books, end = calendar.endOfDay(for: now)
+        func funding(_ day: Date) -> FlexibleFunding? { Self.funding(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: day) }
+        let later = Set(personalNets(entries).filter { $0.date >= end && calendar.isSameMonth($0.date, now) }.map { calendar.startOfDay(for: $0.date) }).sorted()
+        return WidgetSnapshot(entries: entries, lines: categories.map(\.planLine), funding: funding(now),
+                              laterFunding: later.compactMap { day in funding(day).map { .init(day: calendar.component(.day, from: day), funding: $0) } }, now: now)
+    }
     /// The same from the store, for forms that need it once.
     @MainActor static func leftToAssign(in context: ModelContext, now: Date = .now) -> Double {
         leftToAssign(entries: BudgetEditor.all(Transaction.self, context).ledgerEntries, categories: BudgetEditor.all(BudgetCategory.self, context), allocations: BudgetEditor.all(NetAllocation.self, context),
@@ -215,7 +223,7 @@ enum NetAssignment {
     }
     /// `FundBalance.unshown` for the fund with this name; 0 when there's none.
     @MainActor static func unshown(_ name: String, in context: ModelContext, now: Date = .now) -> Double {
-        let categories = BudgetEditor.all(BudgetCategory.self, context), key = Calendar.current.monthKey(for: now)
+        let categories = BudgetEditor.all(BudgetCategory.self, context), key = Calendar.books.monthKey(for: now)
         guard let fund = categories.first(where: { $0.isFund && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return 0 }
         let entries = BudgetEditor.all(Transaction.self, context).ledgerEntries, allocations = BudgetEditor.all(NetAllocation.self, context)
         let carry = carry(entries: entries, categories: categories, allocations: allocations, taxPayments: BudgetEditor.all(EstimatedTaxPayment.self, context),
@@ -239,16 +247,16 @@ struct RolloverCard: View {
     let transactions: [Transaction]; let categories: [BudgetCategory]
     @State private var fundName = ""
 
-    private var previousMonth: Date { Calendar.current.date(byAdding: .month, value: -1, to: Calendar.current.startOfMonth(for: .now)) ?? .now }
-    private var previousKey: String { Calendar.current.monthKey(for: previousMonth) }
+    private var previousMonth: Date { Calendar.books.date(byAdding: .month, value: -1, to: Calendar.books.startOfMonth(for: .now)) ?? .now }
+    private var previousKey: String { Calendar.books.monthKey(for: previousMonth) }
     /// Unspent flexible money last month, but never more than really stayed free: Net, minus spending, minus Net already
     /// given to funds, taxes, or extra (those create no transactions, but the money is spoken for).
     private var leftover: Double {
-        let prev = transactions.filter { Calendar.current.isSameMonth($0.date, previousMonth) }
+        let prev = transactions.filter { Calendar.books.isSameMonth($0.date, previousMonth) }
         guard !prev.isEmpty else { return 0 }
         let flexibleNames = Set(categories.filter(\.isFlexible).map(\.name))
         let personalSpend = prev.filter { !$0.isIncome && $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
-        let flexibleSpend = max(0, transactions.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.current.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.current.startOfMonth(for: previousMonth)) }.total)
+        let flexibleSpend = max(0, transactions.ledgerEntries.filter { $0.isPersonalExpense && flexibleNames.contains($0.category) && Calendar.books.isSameMonth($0.date, previousMonth) && !$0.undoesPurchase(before: Calendar.books.startOfMonth(for: previousMonth)) }.total)
         let net = prev.filter { $0.isIncome && $0.incomeKind == "net" }.reduce(0) { $0 + $1.amount }
         let flexibleLeft = categories.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit } - flexibleSpend
         let spokenFor: Set<String> = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue, AllocationTarget.Kind.extra.rawValue]
@@ -318,21 +326,21 @@ struct AssignNetView: View {
     @State private var overrides: [String: String] = [:]
 
     private var settings: FinanceSettings? { FinanceSettings.pick(settingsList) }
-    private var monthStart: Date { Calendar.current.startOfMonth(for: .now) }
+    private var monthStart: Date { Calendar.books.startOfMonth(for: .now) }
     private var thisMonth: [NetAllocation] { NetAssignment.assignedThisMonth(allocations) }
     private var surplusOptions: [String] { Array(Set(categories.filter(\.isFund).map(\.name) + goals.map(\.name))).sorted() }
 
     private func suggestions(_ facts: MoneyFacts) -> [AllocationLine] {
         var assigned = Dictionary(thisMonth.filter { $0.kind != AllocationTarget.Kind.extra.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         // Tax set aside from this month's job payments already covers that much of the month's tax line.
-        let key = Calendar.current.monthKey(for: .now), taxLineSetting = settings?.taxLineName ?? "Tax reserve"
+        let key = Calendar.books.monthKey(for: .now), taxLineSetting = settings?.taxLineName ?? "Tax reserve"
         // The plan line's own spelling, so a "Tax Reserve" line still matches a "Tax reserve" setting.
         let taxLine = categories.first { $0.name.caseInsensitiveCompare(taxLineSetting) == .orderedSame }?.name ?? taxLineSetting
         assigned[taxLine, default: 0] += NetAssignment.taxSetAside(entries: facts.entries, allocations: allocations)[key] ?? 0
         // Bills for this month already paid last month don't need any of this month's Net.
         for (name, amount) in facts.carry.paidAhead { assigned[name, default: 0] += amount }
         let entries = facts.entries
-        var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) && !$0.undoesPurchase(before: monthStart) }
+        var spent = Dictionary(entries.filter { $0.isPersonalExpense && Calendar.books.isDate($0.date, equalTo: .now, toGranularity: .month) && !$0.undoesPurchase(before: monthStart) }
             .map { ($0.category, $0.amount) }, uniquingKeysWith: +)
         for category in categories { if let day = category.dueDay { spent[category.name] = BillPayments.paid(category.name, dueDay: day, planned: category.monthlyLimit, in: .now, entries: entries, now: .now) } }
         let targets = NetAllocator.targets(lines: categories.map(\.planLine), taxLineName: settings?.taxLineName ?? "Tax reserve", assigned: assigned, spent: spent)

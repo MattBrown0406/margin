@@ -17,7 +17,7 @@ struct RecurringChargesSection: View {
 
     var body: some View {
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
-        let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
+        let until = facts.nextIncome ?? Calendar.books.date(byAdding: .day, value: 30, to: .now) ?? .now
         let entries = facts.entries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
@@ -65,7 +65,7 @@ struct RecurringChargesSection: View {
                         Label("Went up \(increase.moneyExact) (was \(previous.moneyExact))", systemImage: "arrow.up.right").font(.caption.bold()).foregroundStyle(Color.marginCoral)
                     }
                     Text(charge.mayHaveStopped ? "No charge since \(charge.lastDate.formatted(date: .abbreviated, time: .omitted)); it may have stopped."
-                         : charge.nextDate < Calendar.current.startOfDay(for: .now) ? "Expected around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted)); not charged yet"
+                         : charge.nextDate < Calendar.books.startOfDay(for: .now) ? "Expected around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted)); not charged yet"
                          : "Next around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Not recurring") { ignore(charge.id) }.font(.caption.bold()).tint(.marginInk).accessibilityLabel("\(charge.name) is not recurring")

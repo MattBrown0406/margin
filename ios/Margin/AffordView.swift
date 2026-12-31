@@ -32,12 +32,27 @@ struct AskContext: Encodable {
 
 private struct AskResponse: Decodable { let answer: String }
 
+/// Works out the money once for the form below, not again for each letter typed in it.
 struct AffordView: View {
-    @Environment(\.dismiss) private var dismiss
     let transactions: [Transaction]
     let categories: [BudgetCategory]
     let bookedJobs: [BookedJob]
     let goals: [SavingsGoal]
+    @Query private var allocations: [NetAllocation]
+    @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var settingsList: [FinanceSettings]
+    @Query private var trips: [MileageTrip]
+    var body: some View {
+        AffordForm(categories: categories, goals: goals, facts: MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips,
+                                                                           settings: FinanceSettings.pick(settingsList)))
+    }
+}
+
+private struct AffordForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let categories: [BudgetCategory]
+    let goals: [SavingsGoal]
+    let facts: MoneyFacts
 
     @State private var what = ""
     @State private var amount = ""
@@ -45,24 +60,16 @@ struct AffordView: View {
     @State private var answer: String?
     @State private var asking = false
     @State private var askError: String?
-    @Query private var allocations: [NetAllocation]
-    @Query private var taxPayments: [EstimatedTaxPayment]
-    @Query private var settingsList: [FinanceSettings]
     @Query private var lineChanges: [LineChange]
-    @Query private var trips: [MileageTrip]
     /// Ask Stabilis sends budget details to an outside AI provider, so the first use asks permission.
     @AppStorage("askAssistantConsent") private var askConsent = false
     @State private var confirmingAsk = false
 
     private var now: Date { .now }
-    private var targetMonth: Date { Calendar.current.date(byAdding: .month, value: monthOffset, to: Calendar.current.startOfMonth(for: now)) ?? now }
-    private var entries: [LedgerEntry] { transactions.ledgerEntries }
-    private var facts: MoneyFacts {
-        MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList), now: now)
-    }
+    private var targetMonth: Date { Calendar.books.date(byAdding: .month, value: monthOffset, to: Calendar.books.startOfMonth(for: now)) ?? now }
     private var verdict: AffordabilityVerdict? {
         guard let value = Double(moneyInput: amount) else { return nil }
-        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
+        let safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return Affordability.evaluate(amount: value, in: targetMonth, now: now, safe: safe, forecast: facts.forecast, tracksPay: facts.tracksPay)
     }
 
@@ -72,7 +79,7 @@ struct AffordView: View {
             TextField("Amount", text: $amount).keyboardType(.decimalPad)
             Picker("When", selection: $monthOffset) {
                 ForEach(0..<6, id: \.self) { offset in
-                    Text(offset == 0 ? "This month" : (Calendar.current.date(byAdding: .month, value: offset, to: now) ?? now).formatted(.dateTime.month(.wide).year())).tag(offset)
+                    Text(offset == 0 ? "This month" : (Calendar.books.date(byAdding: .month, value: offset, to: now) ?? now).formatted(.dateTime.month(.wide).year())).tag(offset)
                 }
             }
         }
@@ -127,12 +134,12 @@ struct AffordView: View {
     }
 
     private func context(verdict: AffordabilityVerdict, description: String, amount: Double) -> AskContext {
-        let calendar = Calendar.current, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
-        let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) && !$0.undoesPurchase(before: calendar.startOfMonth(for: now)) }
+        let calendar = Calendar.books, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
+        let monthSpend = facts.entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) && !$0.undoesPurchase(before: calendar.startOfMonth(for: now)) }
         let goal = goals.main(lineChanges.history(.goal))
         // The service takes a limited summary: in a very long budget, the lines that matter least to the answer are left out.
         let largest = categories.sorted { ($0.monthlyLimit, $1.name) > ($1.monthlyLimit, $0.name) }
-        let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
+        let safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
             flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, wentPastPlan: safe.beyondPlan, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },

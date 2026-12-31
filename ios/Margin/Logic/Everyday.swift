@@ -71,7 +71,7 @@ enum ReminderSchedule {
     static func plan(bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidEarly: Set<String> = [],
                      leftToAssign: Double, netArrived: Date? = nil,
                      nextTaxDue: (date: Date, amount: Double, quarter: Int)?, includeBills: Bool, includeNet: Bool, includeTaxes: Bool,
-                     now: Date, calendar: Calendar = .current) -> [ReminderPlan] {
+                     now: Date, calendar: Calendar = .books) -> [ReminderPlan] {
         var plans: [ReminderPlan] = []
         if includeBills, let until = calendar.date(byAdding: .day, value: horizonDays, to: now) {
             var month = calendar.startOfMonth(for: now)
@@ -115,7 +115,7 @@ enum ReminderSchedule {
                          body: "The 24 hours are up on \(item.amount.money). Either answer is fine.", screen: .pauses)
         }
     }
-    static func weekly(now: Date, calendar: Calendar = .current) -> ReminderPlan? {
+    static func weekly(now: Date, calendar: Calendar = .books) -> ReminderPlan? {
         WeeklyCheckIn.nextReminder(now: now, calendar: calendar).map {
             ReminderPlan(id: "weekly|\(calendar.dayKey(for: $0))", date: $0, title: "Your week, in a minute", body: "A quick look at last week’s spending, whenever you’re ready.", screen: .checkIn)
         }

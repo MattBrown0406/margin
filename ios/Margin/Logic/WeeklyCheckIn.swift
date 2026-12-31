@@ -43,10 +43,10 @@ struct WeekSummary: Equatable {
 
 enum WeeklyCheckIn {
     /// The week containing `day`, starting on the calendar's first weekday.
-    static func week(containing day: Date, calendar: Calendar = .current) -> DateInterval {
+    static func week(containing day: Date, calendar: Calendar = .books) -> DateInterval {
         calendar.dateInterval(of: .weekOfYear, for: day) ?? DateInterval(start: calendar.startOfDay(for: day), duration: 7 * 86_400)
     }
-    static func week(before week: DateInterval, calendar: Calendar = .current) -> DateInterval {
+    static func week(before week: DateInterval, calendar: Calendar = .books) -> DateInterval {
         self.week(containing: calendar.date(byAdding: .day, value: -3, to: week.start) ?? week.start, calendar: calendar)
     }
 
@@ -54,7 +54,7 @@ enum WeeklyCheckIn {
     ///   - purchases: whole entries (a split purchase is one purchase).
     ///   - byCategory: the same entries with splits expanded, for where the money went.
     static func summary(purchases: [WeekSummary.Purchase], byCategory: [LedgerEntry], pauses: [(status: String, amount: Double, decidedAt: Date?)],
-                        week: DateInterval, now: Date, calendar: Calendar = .current) -> WeekSummary {
+                        week: DateInterval, now: Date, calendar: Calendar = .books) -> WeekSummary {
         // An entry dated later than today hasn't happened yet.
         let end = min(week.end, calendar.endOfDay(for: now)), before = self.week(before: week, calendar: calendar)
         let inWeek = purchases.filter { $0.entry.isPersonalExpense && $0.entry.date >= week.start && $0.entry.date < end }
@@ -69,7 +69,7 @@ enum WeeklyCheckIn {
     }
 
     /// When the next check-in reminder goes out: 9 AM on the first day of a new week, about the week just ended.
-    static func nextReminder(now: Date, calendar: Calendar = .current) -> Date? {
+    static func nextReminder(now: Date, calendar: Calendar = .books) -> Date? {
         let start = week(containing: now, calendar: calendar).start
         func at9(_ day: Date) -> Date? { calendar.date(bySettingHour: ReminderSchedule.hour, minute: 0, second: 0, of: day) }
         if let today = at9(start), today > now { return today }

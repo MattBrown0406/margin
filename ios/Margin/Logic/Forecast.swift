@@ -87,7 +87,7 @@ enum CashFlowForecast {
     ///   - spokenFor: this month's money beyond the plan that's already spent or saved, so it can't also fund a later month.
     static func months(entries: [LedgerEntry], booked: [BookedJobInfo], plannedMonthly: Double, now: Date, count: Int = 6,
                        carriedIn: Double = 0, paycheck: Double = 0, paidAhead: Double = 0, taxLine: Double = 0, setAsideByMonth: [String: Double] = [:], setAsideRate: Double = 0,
-                       spokenFor: Affordability.SpokenFor = .init(), calendar: Calendar = .current) -> [ForecastMonth] {
+                       spokenFor: Affordability.SpokenFor = .init(), calendar: Calendar = .books) -> [ForecastMonth] {
         let current = calendar.startOfMonth(for: now)
         var running = 0.0, runningIfPaid = 0.0
         /// A month's surplus less what's spoken for. Money saved, or spent over the plan, is gone either way. Net only promised to a line
@@ -135,7 +135,7 @@ enum CashFlowForecast {
     /// date and no earlier than 3 days before the booking was made, so a previous job's payment never closes a
     /// new booking. Each payment matches at most one booking; payments linked to a paid booking (`claimed`) or
     /// dismissed for this booking never match.
-    static func likelyPayments(for booked: [BookedJobInfo], entries: [LedgerEntry], claimed: Set<UUID>, calendar: Calendar = .current) -> [UUID: LedgerEntry] {
+    static func likelyPayments(for booked: [BookedJobInfo], entries: [LedgerEntry], claimed: Set<UUID>, calendar: Calendar = .books) -> [UUID: LedgerEntry] {
         let normalize: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         let grossJobIDs = Set(entries.filter(\.isGross).compactMap(\.jobID))
         let close: (Double, Double) -> Bool = { actual, expected in expected > 0 && abs(actual - expected) <= expected * 0.05 }
@@ -180,7 +180,7 @@ enum CashFlowForecast {
     static let transferDoneShare = 0.75
 
     /// `alsoClaimed`: payments of bookings already settled, which must never match another booking.
-    static func expectedNet(open: [BookedJobInfo], paid: [(booking: BookedJobInfo, jobID: UUID)], entries: [LedgerEntry], alsoClaimed: Set<UUID> = [], calendar: Calendar = .current) -> [BookedJobInfo] {
+    static func expectedNet(open: [BookedJobInfo], paid: [(booking: BookedJobInfo, jobID: UUID)], entries: [LedgerEntry], alsoClaimed: Set<UUID> = [], calendar: Calendar = .books) -> [BookedJobInfo] {
         let claimed = Set(paid.map(\.jobID)).union(alsoClaimed)
         let matches = likelyPayments(for: open, entries: entries, claimed: claimed, calendar: calendar)
         let grossByJob = Dictionary(entries.filter(\.isGross).compactMap { e in e.jobID.map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
@@ -216,14 +216,14 @@ enum CashFlowForecast {
     }
 
     /// Open bookings still waiting to pay: those with no likely recorded payment.
-    static func unpaid(_ booked: [BookedJobInfo], entries: [LedgerEntry], claimed: Set<UUID>, calendar: Calendar = .current) -> [BookedJobInfo] {
+    static func unpaid(_ booked: [BookedJobInfo], entries: [LedgerEntry], claimed: Set<UUID>, calendar: Calendar = .books) -> [BookedJobInfo] {
         let paid = likelyPayments(for: booked, entries: entries, claimed: claimed, calendar: calendar)
         return booked.filter { paid[$0.id] == nil }
     }
 
     /// Share of Gross that has historically reached the personal account, from the last 12 months of jobs
     /// that recorded at least one transfer. Used to pre-fill a booked job's expected Net.
-    static func historicalNetRate(entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double? {
+    static func historicalNetRate(entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double? {
         let cutoff = calendar.date(byAdding: .month, value: -12, to: now) ?? .distantPast
         let jobs = entries.filter { $0.isGross && $0.jobID != nil && $0.date >= cutoff && $0.date < calendar.endOfDay(for: now) }
         var gross = 0.0, net = 0.0

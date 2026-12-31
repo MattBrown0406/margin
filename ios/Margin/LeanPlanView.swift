@@ -36,7 +36,7 @@ struct LeanPlanView: View {
         let short = facts.tracksPay ? CashFlowForecast.firstUncovered(facts.forecast) : nil, waiting = waiting
         let spent = facts.entries.personalSpendingThisMonth(through: .now)
         let suggestion = short.map { month in
-            LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.current.monthsBetween(.now, month.monthStart),
+            LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.books.monthsBetween(.now, month.monthStart),
                              lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset) })
         }
         let trimmed = categories.filter { LeanPlan.canRestore(current: $0.monthlyLimit, trimmed: $0.leanTrimmedLimit, original: $0.leanOriginalLimit) }
@@ -119,7 +119,7 @@ struct LeanPlanView: View {
             // Trimmed twice: the amount to go back to is still the first one.
             if !LeanPlan.canRestore(current: line.monthlyLimit, trimmed: line.leanTrimmedLimit, original: line.leanOriginalLimit) { line.leanOriginalLimit = line.monthlyLimit }
             line.monthlyLimit = trim.newAmount; line.leanTrimmedLimit = trim.newAmount
-            line.leanUntilMonthKey = max(line.leanUntilMonthKey, Calendar.current.monthKey(for: month))
+            line.leanUntilMonthKey = max(line.leanUntilMonthKey, Calendar.books.monthKey(for: month))
         }
         save()
     }

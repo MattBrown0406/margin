@@ -15,13 +15,13 @@ struct JobQuoteView: View {
     @State private var editingHours: Transaction?
 
     private var receipts: [Transaction] {
-        transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && $0.date < Calendar.current.endOfDay(for: .now) }
+        transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && $0.date < Calendar.books.endOfDay(for: .now) }
     }
 
     var body: some View {
         let selected = receipts.filter { references.contains($0.id) }
         let ids = Set(selected.compactMap(\.jobID))
-        let expenses = transactions.ledgerEntries.filter { $0.isBusinessExpense && $0.jobID.map(ids.contains) == true && $0.date < Calendar.current.endOfDay(for: .now) }
+        let expenses = transactions.ledgerEntries.filter { $0.isBusinessExpense && $0.jobID.map(ids.contains) == true && $0.date < Calendar.books.endOfDay(for: .now) }
         let history = QuoteHistory(receipts: selected, expenses: expenses)
         Form {
             Section {

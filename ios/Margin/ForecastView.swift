@@ -17,7 +17,7 @@ struct ForecastView: View {
 
     private var openJobs: [BookedJob] { bookedJobs.filter(\.isOpen).sorted { $0.expectedDate < $1.expectedDate } }
     /// Unpaid bookings older than this are no longer listed as on their way.
-    private var graceStart: Date { Calendar.current.date(byAdding: .day, value: -CashFlowForecast.overdueGraceDays, to: .now) ?? .distantPast }
+    private var graceStart: Date { Calendar.books.date(byAdding: .day, value: -CashFlowForecast.overdueGraceDays, to: .now) ?? .distantPast }
     private var entries: [LedgerEntry] { transactions.ledgerEntries }
     /// Payments already recorded (Add, bank import) that look like a booking's; those bookings are no longer waiting.
     private var likelyPayments: [UUID: LedgerEntry] {
@@ -71,7 +71,7 @@ struct ForecastView: View {
                 ContentUnavailableView("Nothing booked", systemImage: "calendar.badge.plus", description: Text("Add interventions you’ve booked to keep them beside your plan until they pay."))
             }
             ForEach(openJobs) { job in
-                let overdue = job.expectedDate < Calendar.current.startOfDay(for: .now)
+                let overdue = job.expectedDate < Calendar.books.startOfDay(for: .now)
                 // A booking whose Gross has arrived keeps counting from the receipt date (see CashFlowForecast.expectedNet).
                 let uncounted = job.expectedDate < graceStart && likely[job.id]?.isGross != true
                 VStack(alignment: .leading, spacing: 10) {
@@ -125,8 +125,8 @@ extension ForecastView {
     func recordedPayments(near job: BookedJob) -> [Transaction] {
         let claimed = Set(bookedJobs.compactMap(\.paidJobID))
         let grossJobIDs = Set(transactions.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap(\.jobID))
-        let from = Calendar.current.date(byAdding: .day, value: -60, to: job.expectedDate) ?? .distantPast
-        let to = Calendar.current.date(byAdding: .day, value: 60, to: job.expectedDate) ?? .distantFuture
+        let from = Calendar.books.date(byAdding: .day, value: -60, to: job.expectedDate) ?? .distantPast
+        let to = Calendar.books.date(byAdding: .day, value: 60, to: job.expectedDate) ?? .distantFuture
         return transactions.filter { tx in
             guard tx.isIncome, let id = tx.jobID, !claimed.contains(id), tx.date >= from, tx.date <= to else { return false }
             return tx.incomeKind == "gross" || (tx.incomeKind == "net" && !grossJobIDs.contains(id))
@@ -146,7 +146,7 @@ struct CoverageCard: View {
                     Text(facts.coverage.headline(now: .now)).font(.headline)
                     if let detail = facts.coverage.detail(now: .now) { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
                     if facts.carry.money > 0.005 { Text("Includes \(facts.carry.money.money) still here from earlier months.").font(.caption).foregroundStyle(.secondary) }
-                    if facts.coverage.nextMonth.map({ Calendar.current.isSameMonth($0, .now) }) == true, facts.unspentLastMonth >= 1 {
+                    if facts.coverage.nextMonth.map({ Calendar.books.isSameMonth($0, .now) }) == true, facts.unspentLastMonth >= 1 {
                         Text("Last month’s everyday money looks \(facts.unspentLastMonth.money) unspent. Safe to Spend can use it; it isn’t counted here, in case some spending wasn’t recorded.").font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
@@ -239,7 +239,7 @@ struct BookJobView: View {
     private func saveEdit() {
         guard let job, job.modelContext != nil, !job.isDeleted, let grossValue = Double(moneyInput: gross), let netValue = planningNumber(net) else { return }
         job.title = title.trimmingCharacters(in: .whitespaces); job.expectedGross = grossValue; job.expectedNet = netValue
-        if date != job.expectedDate { job.expectedDate = Calendar.current.entryDate(for: date) }
+        if date != job.expectedDate { job.expectedDate = Calendar.books.entryDate(for: date) }
         try? context.save(); dismiss()
     }
 

@@ -47,7 +47,7 @@ enum NetAllocator {
     /// 5. everyday (flexible) money; 6. anything left over goes to `surplusTarget` (a fund), if one is chosen.
     /// What can't be placed stays unassigned (the lines then add up to less than `amount`).
     static func suggest(amount: Double, targets: [AllocationTarget], now: Date, nextIncome: Date?, surplusTarget: String?,
-                        calendar: Calendar = .current) -> [AllocationLine] {
+                        calendar: Calendar = .books) -> [AllocationLine] {
         let today = calendar.component(.day, from: now)
         let nextIncomeDay = nextIncome.flatMap { calendar.isSameMonth($0, now) && $0 > now ? calendar.component(.day, from: $0) : nil }
         // A bill due the 31st is due on the last day of a shorter month.
@@ -138,7 +138,8 @@ enum NetCarry {
         var paidAheadTotal: Double { paidAhead.values.reduce(0, +) }
     }
 
-    /// Worked forward a month at a time over the last year. In each finished month:
+    /// Worked forward a month at a time from the first Net (at most ten years back): money that's still here doesn't stop being
+    /// here because it came long ago. In each finished month:
     /// - Net that arrived before the last days, and what was carried in, pays for that month's plan first (whether or not
     ///   every purchase was recorded), then for spending over the plan and money saved beyond it. Only the rest carries on.
     ///   That's the same arithmetic the forecast does, so its numbers don't jump on the 1st. What the plan left unspent isn't
@@ -165,17 +166,17 @@ enum NetCarry {
     ///     came out of Net (`beyondReserve`).
     static func carry(nets: [(date: Date, amount: Double)], entries: [LedgerEntry], lines: [PlanLine], assigned: [NetAssigned], taxLineName: String,
                       setAside: [String: Double] = [:], balances: [String: Double] = [:], balancesAt: [String: Date] = [:], fundPaid: [String: [String: Double]] = [:], moved: [NetAssigned] = [], taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = [],
-                      now: Date, calendar: Calendar = .current) -> Carry {
+                      now: Date, calendar: Calendar = .books) -> Carry {
         let entries = entries.matchingRefunds(calendar: calendar)
         let thisMonth = calendar.startOfMonth(for: now), today = calendar.endOfDay(for: now), first = nets.map(\.date).min() ?? now
-        guard let yearAgo = calendar.date(byAdding: .month, value: -12, to: thisMonth) else { return Carry() }
+        guard let earliest = calendar.date(byAdding: .month, value: -120, to: thisMonth) else { return Carry() }
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let plan = lines.reduce(0) { $0 + $1.monthlyLimit }, taxLine = lines.filter { isTax($0.name) }.reduce(0) { $0 + $1.monthlyLimit }
         let flexible = Set(lines.filter(\.isFlexible).map(\.name))
         let toTax = AllocationTarget.Kind.tax.rawValue, toFund = AllocationTarget.Kind.fund.rawValue, extra = AllocationTarget.Kind.extra.rawValue
         let saves: Set<String> = [toFund, toTax, extra]
         let assignedByMonth = Dictionary(grouping: assigned, by: \.month)
-        var month = min(thisMonth, max(calendar.startOfMonth(for: first), yearAgo)), carry = Carry()
+        var month = min(thisMonth, max(calendar.startOfMonth(for: first), earliest)), carry = Carry()
         // Sorted, so each month below reads only its own.
         let purchases = (entries + beyondReserve(taxPaid, entries: entries, lines: lines, taxLineName: taxLineName)).filter { $0.isPersonalExpense && $0.date < today && $0.date >= month.addingTimeInterval(-40 * 86_400) }.sorted { $0.date < $1.date }
         func line(_ category: String) -> String { flexible.contains(category) ? NetAllocator.flexibleName : category }
@@ -452,7 +453,7 @@ enum FundBalance {
     /// How much more a fund holds already than its shown balance: what the plan put in it in earlier months, or a refund. A balance typed
     /// higher by that isn't money moved there this month.
     /// - Parameters: held: from `NetCarry`, at the start of the month. given: Net assigned to it this month. entries: its purchases and refunds.
-    static func unshown(_ balance: Double, held: Double, given: Double, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+    static func unshown(_ balance: Double, held: Double, given: Double, entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double {
         let month = calendar.startOfMonth(for: now), tomorrow = calendar.endOfDay(for: now)
         let spent = entries.matchingRefunds(calendar: calendar).filter { $0.date >= month && $0.date < tomorrow && !$0.undoesPurchase(before: month) }.total
         return max(0, ((held + given - spent - balance) * 100).rounded() / 100)
@@ -462,7 +463,7 @@ enum FundBalance {
     ///   - old: the balance before; nil when the line wasn't a fund yet. entries: the fund's own purchases and refunds.
     ///   - paid: by month key, how much of its purchases the balance came down for so far. asOf: what it reflects: everything before then.
     /// - Returns: both, as they are now; nil when nothing was typed.
-    static func typed(_ balance: Double, was old: Double?, entries: [LedgerEntry], paid: [String: Double], asOf: Date?, now: Date, calendar: Calendar = .current) -> (paid: [String: Double], asOf: Date?)? {
+    static func typed(_ balance: Double, was old: Double?, entries: [LedgerEntry], paid: [String: Double], asOf: Date?, now: Date, calendar: Calendar = .books) -> (paid: [String: Double], asOf: Date?)? {
         if let old, abs(balance - old) < 0.005 { return nil }
         let today = calendar.startOfDay(for: now), tomorrow = calendar.endOfDay(for: now), entries = entries.filter { $0.date < tomorrow }
         var paid = paid, unexplained = 0.0

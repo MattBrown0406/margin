@@ -440,7 +440,7 @@ struct BankAccountsView: View {
     }
     /// Recent intervention receipts an imported Net transfer can be attached to.
     private var linkableJobs: [Transaction] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -90, to: .now) ?? .distantPast
+        let cutoff = Calendar.books.date(byAdding: .day, value: -90, to: .now) ?? .distantPast
         return existing.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && $0.date >= cutoff }.sorted { $0.date > $1.date }
     }
     /// The job an imported Net transfer belongs to: the person's choice, else the recent job still waiting for a
@@ -459,7 +459,7 @@ struct BankAccountsView: View {
     /// year) when the phone or another iCloud device is in a time zone up to 11 hours away. Imports are stored this way,
     /// so comparisons with them use it too.
     private func bankDay(_ text: String) -> Date? {
-        ISO8601DateFormatter.marginDate.date(from: text).map { Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: $0) ?? $0 }
+        ISO8601DateFormatter.marginDate.date(from: text).map { Calendar.books.date(bySettingHour: 12, minute: 0, second: 0, of: $0) ?? $0 }
     }
     /// A stable job id for a bank transaction: the same on every device (a name-based, version-5-style UUID).
     static func bankJobID(_ bankID: String) -> UUID {

@@ -32,6 +32,15 @@ struct PlanLine: Equatable {
 }
 
 extension Calendar {
+    /// The person's calendar for everything kept or worked out by month and year. Saved months ("2026-10") and tax years are
+    /// Gregorian, whatever calendar the phone shows dates in: a Buddhist one calls 2026 the year 2569.
+    static var books: Calendar {
+        let mine = Calendar.current
+        guard mine.identifier != .gregorian else { return mine }
+        var books = Calendar(identifier: .gregorian)
+        books.timeZone = mine.timeZone; books.locale = mine.locale; books.firstWeekday = mine.firstWeekday
+        return books
+    }
     func startOfMonth(for date: Date) -> Date { dateInterval(of: .month, for: date)?.start ?? startOfDay(for: date) }
     func isSameMonth(_ a: Date, _ b: Date) -> Bool { isDate(a, equalTo: b, toGranularity: .month) }
     /// Months from the start of `from`'s month to the start of `to`'s month (negative if earlier).
@@ -68,13 +77,13 @@ extension Calendar {
 }
 
 extension Sequence where Element == LedgerEntry {
-    func posted(through day: Date, calendar: Calendar = .current) -> [LedgerEntry] {
+    func posted(through day: Date, calendar: Calendar = .books) -> [LedgerEntry] {
         let end = calendar.endOfDay(for: day)
         return filter { $0.date < end }
     }
 
     /// By category, refunds of this month's own purchases taken off.
-    func personalSpendingThisMonth(through day: Date, calendar: Calendar = .current) -> [String: Double] {
+    func personalSpendingThisMonth(through day: Date, calendar: Calendar = .books) -> [String: Double] {
         let start = calendar.startOfMonth(for: day)
         return Array(self).matchingRefunds(calendar: calendar).posted(through: day, calendar: calendar).reduce(into: [:]) { totals, entry in
             if entry.isPersonalExpense && entry.date >= start && !entry.undoesPurchase(before: start) { totals[entry.category, default: 0] += entry.amount }
@@ -84,18 +93,18 @@ extension Sequence where Element == LedgerEntry {
     var total: Double { reduce(0) { $0 + $1.amount } }
 }
 
-private struct Refundable { let date: Date; let title: String; let amount: Double; var left: Double }
+private struct Refundable { let date: Date; let title: String; let amount: Double; var left: Double; let month: Date }
 
 extension Array where Element == LedgerEntry {
     /// Works out which purchase each personal refund undoes: one in the same category on or before its day, by title and amount
     /// if it can, else the latest big enough, else the latest ones together (the refund is then in parts).
-    func matchingRefunds(calendar: Calendar = .current) -> [LedgerEntry] {
+    func matchingRefunds(calendar: Calendar = .books) -> [LedgerEntry] {
         let refunds = indices.filter { self[$0].isPersonalExpense && self[$0].amount < 0 && self[$0].refundOf == nil }
         guard !refunds.isEmpty else { return self }
         func plain(_ title: String) -> String { title.trimmingCharacters(in: .whitespaces).lowercased() }
         let names = Set(refunds.map { self[$0].category })
         var purchases = Dictionary(grouping: filter { $0.isPersonalExpense && $0.amount > 0 && names.contains($0.category) }, by: \.category)
-            .mapValues { $0.sorted { $0.date < $1.date }.map { Refundable(date: $0.date, title: plain($0.title), amount: $0.amount, left: $0.amount) } }
+            .mapValues { $0.sorted { $0.date < $1.date }.map { Refundable(date: $0.date, title: plain($0.title), amount: $0.amount, left: $0.amount, month: calendar.startOfMonth(for: $0.date)) } }
         var parts: [Int: [LedgerEntry]] = [:]
         for index in refunds.sorted(by: { self[$0].date < self[$1].date }) {
             let entry = self[index], title = plain(entry.title), end = calendar.endOfDay(for: entry.date)
@@ -106,12 +115,10 @@ extension Array where Element == LedgerEntry {
             }
             let before = list.indices.filter { list[$0].date < end && list[$0].left > 0.005 }, whole = before.filter { list[$0].left >= amount - 0.005 }
             func exact(_ index: Int) -> Bool { abs(list[index].amount - amount) < 0.005 }
-            /// Paid twice in one month: the likelier one to be returned.
-            func twice(_ index: Int) -> Bool {
-                guard exact(index) else { return false }
-                return before.contains { other in other != index && exact(other) && list[other].title == list[index].title && calendar.isSameMonth(list[other].date, list[index].date) }
-            }
             let named = whole.filter { list[$0].title == title }
+            /// Paid twice in one month: the likelier one to be returned.
+            let times = Dictionary(before.filter { list[$0].title == title && exact($0) }.map { (list[$0].month, 1) }, uniquingKeysWith: +)
+            func twice(_ index: Int) -> Bool { exact(index) && times[list[index].month, default: 0] > 1 }
             let best: Int? = named.last(where: twice) ?? named.last(where: exact) ?? named.last
             if let best = best ?? whole.last(where: exact) ?? whole.last { take(best, Swift.min(amount, list[best].left)) }
             else { for index in before.reversed() where amount > 0.005 { take(index, Swift.min(amount, list[index].left)) } }

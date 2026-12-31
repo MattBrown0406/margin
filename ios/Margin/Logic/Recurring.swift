@@ -65,14 +65,14 @@ enum BillPayments {
 
     /// Paid in the month before `month`, close enough to the due date to be for the bill due in `month`. At least half the
     /// planned amount, so a small charge in the same category isn't taken for the bill.
-    static func early(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+    static func early(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double {
         let start = calendar.startOfMonth(for: month), paid = total(category, from: window(dueDay, before: start, calendar), to: start, entries, now, calendar)
         return paid > 0.005 && paid >= planned / 2 ? paid : 0
     }
 
     /// Posted so far, net of refunds, toward the bill due in `month`: paid early, or paid that month — except a payment
     /// late in the month that's early for the next bill. A payment counts for one bill only.
-    static func paid(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Double {
+    static func paid(_ category: String, dueDay: Int, planned: Double, in month: Date, entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double {
         let start = calendar.startOfMonth(for: month)
         guard let next = calendar.date(byAdding: .month, value: 1, to: start) else { return 0 }
         let all = early(category, dueDay: dueDay, planned: planned, in: month, entries: entries, now: now, calendar: calendar)
@@ -82,7 +82,7 @@ enum BillPayments {
     }
 
     /// Bills whose payment for next month has already been made, by name. Bills and reminders both go by this.
-    static func paidEarly(_ bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], entries: [LedgerEntry], now: Date, calendar: Calendar = .current) -> Set<String> {
+    static func paidEarly(_ bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Set<String> {
         guard let next = calendar.date(byAdding: .month, value: 1, to: calendar.startOfMonth(for: now)) else { return [] }
         return Set(bills.filter { early($0.name, dueDay: $0.dueDay, planned: $0.amount, in: next, entries: entries, now: now, calendar: calendar) > 0 }.map(\.name))
     }
@@ -118,7 +118,7 @@ enum RecurringDetector {
         return sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
     }
 
-    static func detect(entries: [LedgerEntry], now: Date, ignoredKeys: Set<String> = [], calendar: Calendar = .current) -> [RecurringCharge] {
+    static func detect(entries: [LedgerEntry], now: Date, ignoredKeys: Set<String> = [], calendar: Calendar = .books) -> [RecurringCharge] {
         let since = calendar.date(byAdding: .day, value: -lookbackDays, to: now) ?? .distantPast
         let expenses = entries.filter { !$0.isIncome && $0.amount > 0 && $0.date >= since && $0.date < calendar.endOfDay(for: now) }
         var found: [RecurringCharge] = []
@@ -189,7 +189,7 @@ enum RecurringDetector {
     /// bill's due date counts as that bill too, even in the month before (`BillPayments.earlyDays`).
     /// - Parameter paidEarly: bills whose next month's payment has already been made.
     static func upcoming(recurring: [RecurringCharge], bills: [(name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)], paidEarly: Set<String> = [],
-                         now: Date, until: Date, calendar: Calendar = .current) -> [UpcomingCharge] {
+                         now: Date, until: Date, calendar: Calendar = .books) -> [UpcomingCharge] {
         let today = calendar.startOfDay(for: now)
         guard until >= today else { return [] }
         var items: [UpcomingCharge] = [], listedBills: [(category: String, due: Date)] = []

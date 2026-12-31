@@ -344,7 +344,7 @@ struct GoalEditView: View {
     @Query private var categories: [BudgetCategory]
     @Query private var goals: [SavingsGoal]
     let goal: SavingsGoal?
-    @State private var name = ""; @State private var icon = "star.fill"; @State private var date = Calendar.current.date(byAdding: .year, value: 1, to: .now) ?? .now
+    @State private var name = ""; @State private var icon = "star.fill"; @State private var date = Calendar.books.date(byAdding: .year, value: 1, to: .now) ?? .now
     @State private var added = ""; @State private var saved = ""; @State private var target = ""
     @State private var loaded = false; @State private var confirmDelete = false; @State private var error: String?
 
