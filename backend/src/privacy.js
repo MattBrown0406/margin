@@ -1,6 +1,6 @@
 // The privacy policy the app links to from Settings and App Store Connect lists: GET /privacy.
 // Keep it in step with what the app and this service actually collect.
-export const PRIVACY_UPDATED = 'October 18, 2026';
+export const PRIVACY_UPDATED = 'December 30, 2026';
 
 // appleRevocation: whether this deployment can revoke Sign in with Apple (APPLE_TEAM_ID/KEY_ID/PRIVATE_KEY set).
 export const privacyPolicyHtml = ({ appleRevocation = false } = {}) => `<!doctype html>
@@ -19,14 +19,14 @@ export const privacyPolicyHtml = ({ appleRevocation = false } = {}) => `<!doctyp
 <p>Bank connections and Ask Stabilis require Sign in with Apple. Our service stores only the anonymous user identifier Apple provides${appleRevocation ? ', plus a token used to revoke the sign-in when you delete your account' : ''}. We do not receive or store your name or email address.</p>
 
 <h2>Bank connections (Plaid)</h2>
-<p>If you connect a bank, the connection is made through Plaid Inc. You log in to your bank inside Plaid's screens; Stabilis never sees your bank password. Plaid's handling of your data is described in the <a href="https://plaid.com/legal/#end-user-privacy-policy">Plaid End User Privacy Policy</a>.</p>
-<p>Our service stores the access Plaid grants (encrypted) plus your connected accounts (name, last four digits, type, balances) and their transactions (merchant or description, amount and currency, date, whether pending, category), so the app can show them for you to review. These are kept on our service's private, access-controlled disk. Access is read-only: Stabilis cannot move money. This data is kept until you disconnect the bank or delete your account.</p>
+<p>If you connect a bank, the connection is made through Plaid Inc. You log in to your bank inside Plaid's screens; Stabilis never sees your bank password. So that Plaid can tell your connections apart from other people's, our service gives it the same anonymous identifier described above. Plaid's handling of your data is described in the <a href="https://plaid.com/legal/#end-user-privacy-policy">Plaid End User Privacy Policy</a>.</p>
+<p>Our service stores the access Plaid grants (encrypted) plus your connected accounts (name, last four digits, type, balances) and their transactions (merchant or description, amount and currency, date, whether pending, category), so the app can show them for you to review. These are kept on our service's private, access-controlled disk. Unless you turn off automatic checking under Bank accounts, the app asks our service for new transactions when you open it and from time to time in the background. Access is read-only: Stabilis cannot move money. This data is kept until you disconnect the bank or delete your account.</p>
 
 <h2>Ask Stabilis (AI)</h2>
 <p>Ask Stabilis is optional and asks your permission the first time you use it. When you ask, the app sends a summary of your budget (category names and totals, bills, a cash-flow forecast, your savings goal) and the purchase you describe through our service to Claude, an AI model by Anthropic, PBC, to write the answer. Individual transactions and bank details are never sent. Our service passes the request on without keeping your questions or the answers. Anthropic processes it under its <a href="https://www.anthropic.com/legal/commercial-terms">Commercial Terms</a>, which do not allow it to train models on this data.</p>
 
 <h2>Notifications</h2>
-<p>Bill, Net and tax reminders are scheduled on your device. Nothing about them is sent to us.</p>
+<p>Bill, Net, tax, pause and weekly check-in reminders are scheduled on your device. Nothing about them is sent to us.</p>
 
 <h2>Deleting your data</h2>
 <p>In Stabilis, open Settings and tap Delete account. This disconnects every bank at Plaid and deletes everything our service stores about you${appleRevocation ? ', and revokes your Sign in with Apple authorization' : ''}. ${appleRevocation ? 'Two things are' : 'One thing is'} kept: a counter tied to your anonymous Apple identifier, so sessions that were signed in before the deletion stay signed out${appleRevocation ? ', and, if Apple could not be reached, the token needed to retry the revocation, for up to 30 days' : ''}. ${appleRevocation ? '' : 'To stop using Sign in with Apple with Stabilis, open the Settings app, tap your name, then Sign-In &amp; Security › Sign in with Apple. '}To remove the budget itself, delete the app and, in iCloud settings, the app's iCloud data.</p>

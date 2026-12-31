@@ -2,7 +2,27 @@ import crypto from 'node:crypto';
 
 export const MAX_SESSION_TTL_DAYS = 90;
 
-export function loadConfig(env = process.env) {
+// A .p8 key as it survives being pasted into a dashboard: quoted, with `\n` for line breaks, with its line breaks turned
+// into spaces or lost, or without its BEGIN/END lines. Rebuilt as proper PEM; '' when there is no key in it.
+export function normalizePem(value) {
+  const base64 = String(value || '').replace(/\\r|\\n/g, '').replace(/-----(BEGIN|END)[A-Z ]*-----/g, '').replace(/["'\s]/g, '');
+  return base64 ? `-----BEGIN PRIVATE KEY-----\n${base64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` : '';
+}
+
+// Why the Sign in with Apple REST credentials can't be used, or null when they can (or none are set).
+function appleCredentialsProblem({ appleTeamId, appleKeyId, applePrivateKey }) {
+  const credentials = [appleTeamId, appleKeyId, applePrivateKey];
+  if (!credentials.some(Boolean)) return null;
+  if (!credentials.every(Boolean)) return 'APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY must be set together';
+  let key; try { key = crypto.createPrivateKey(applePrivateKey); } catch { return 'APPLE_PRIVATE_KEY must be the .p8 PEM private key'; }
+  // Apple's client secret is ES256: anything but a P-256 EC key would only fail later, at the first exchange.
+  if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return 'APPLE_PRIVATE_KEY must be a P-256 (ES256) .p8 key';
+  return null;
+}
+
+export function loadConfig(environment = process.env) {
+  // A space or line break copied along with a value would otherwise make a correct key look wrong.
+  const env = Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, typeof value === 'string' ? value.trim() : value]));
   const production = env.NODE_ENV === 'production';
   const config = {
     port: Number(env.PORT || 8787),
@@ -20,7 +40,7 @@ export function loadConfig(env = process.env) {
     // Sign in with Apple REST credentials (optional): enable token revocation on account deletion.
     appleTeamId: env.APPLE_TEAM_ID || '',
     appleKeyId: env.APPLE_KEY_ID || '',
-    applePrivateKey: (env.APPLE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+    applePrivateKey: normalizePem(env.APPLE_PRIVATE_KEY),
     sessionTtlDays: env.MARGIN_SESSION_TTL_DAYS ? Number(env.MARGIN_SESSION_TTL_DAYS) : 30,
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     anthropicModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
@@ -29,13 +49,10 @@ export function loadConfig(env = process.env) {
   if (!['sandbox', 'production'].includes(config.plaidEnv)) throw new Error('PLAID_ENV must be sandbox or production (Plaid retired its development environment)');
   if (!Number.isInteger(config.sessionTtlDays) || config.sessionTtlDays < 1 || config.sessionTtlDays > MAX_SESSION_TTL_DAYS) throw new Error(`MARGIN_SESSION_TTL_DAYS must be a whole number of days from 1 to ${MAX_SESSION_TTL_DAYS}`);
   if (!Number.isInteger(config.askDailyGlobalLimit) || config.askDailyGlobalLimit < 1) throw new Error('ASK_DAILY_GLOBAL_LIMIT must be a positive whole number');
-  const appleCredentials = [config.appleTeamId, config.appleKeyId, config.applePrivateKey];
-  if (appleCredentials.some(Boolean)) {
-    if (!appleCredentials.every(Boolean)) throw new Error('APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY must be set together');
-    let key; try { key = crypto.createPrivateKey(config.applePrivateKey); } catch { throw new Error('APPLE_PRIVATE_KEY must be the .p8 PEM private key'); }
-    // Apple's client secret is ES256: anything but a P-256 EC key would only fail later, at the first exchange.
-    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('APPLE_PRIVATE_KEY must be a P-256 (ES256) .p8 key');
-  }
+  // These only add revoking the Apple sign-in on account deletion. A mistake in them turns that off and says so (the log
+  // and /health) instead of stopping the service: a service that can't start leaves the previous version running, unseen.
+  config.appleCredentialsProblem = appleCredentialsProblem(config);
+  if (config.appleCredentialsProblem) Object.assign(config, { appleTeamId: '', appleKeyId: '', applePrivateKey: '' });
   if (production) {
     if (config.jwtSecret.length < 32) throw new Error('MARGIN_JWT_SECRET must be at least 32 characters in production');
     if (!config.jwtIssuer || !config.jwtAudience) throw new Error('MARGIN_JWT_ISSUER and MARGIN_JWT_AUDIENCE are required in production');

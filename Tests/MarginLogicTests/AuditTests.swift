@@ -381,3 +381,38 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(due?.title == "Rent is due \(calendar.text(d(2027, 1, 1, in: calendar), .dateTime.weekday(.wide)))")
     }
 }
+
+@Suite struct AuditBankAccountTests {
+    @Test func anAccountIsGoneOnlyWithItsBankOrWhenTheBankSaysSo() {
+        let owners = ["checking": "chase", "card": "chase", "loan": "credit-union"]
+        #expect(BankLinks.liveAccounts(listed: [("chase", ["checking"], false)], owners: owners) == ["checking", "card"])      // a short list
+        #expect(BankLinks.liveAccounts(listed: [("chase", ["checking"], true)], owners: owners) == ["checking"])               // the bank's own full list
+        #expect(BankLinks.liveAccounts(listed: [], owners: owners).isEmpty)
+        #expect(BankLinks.liveAccounts(listed: [("new", ["x"], false)], owners: owners) == ["x"])
+    }
+}
+
+@Suite struct AuditPriceAndTaxYearTests {
+    private func charges(_ amounts: [Double]) -> [LedgerEntry] {
+        amounts.enumerated().map { LedgerEntry(date: utc.date(byAdding: .month, value: $0.offset, to: d(2026, 1, 5))!, amount: $0.element, category: "Home", isIncome: false, ledgerScope: "personal", incomeKind: nil, jobID: nil, title: "City Storage") }
+    }
+    private func expected(_ amounts: [Double]) -> Double? {
+        let entries = charges(amounts), now = utc.date(byAdding: .day, value: 2, to: entries.last!.date)!
+        guard let found = RecurringDetector.detect(entries: entries, now: now, calendar: utc).first else { return nil }
+        let next = RecurringDetector.upcoming(recurring: [found], bills: [], now: now, until: utc.date(byAdding: .day, value: 40, to: now)!, calendar: utc)
+        return next.first?.amount == found.monthlyCost ? found.monthlyCost : -1
+    }
+    @Test func aNewPriceIsWhatComesNext() {
+        let nine = [Double](repeating: 150, count: 9)
+        #expect(expected(nine) == 150)
+        for months in 1...3 { #expect(expected(nine + [Double](repeating: 190, count: months)) == 190) }
+        #expect(expected(nine + [120, 120]) == 120)                      // it went down, and stayed there
+        #expect(expected([80, 140, 95, 130, 60, 110]) == 102.5)          // metered: what's typical
+        #expect(expected(nine + [20]) == 150)                            // one odd month
+    }
+    @Test func lastYearsTaxCountsForOneYear() {
+        #expect(EstimatedTax.priorTaxApplies(entered: 2025, plannerYear: 2026) && !EstimatedTax.priorTaxApplies(entered: 2025, plannerYear: 2027))
+        #expect(EstimatedTax.priorTaxApplies(entered: 0, plannerYear: 2026) && !EstimatedTax.priorTaxApplies(entered: 0, plannerYear: 2027))
+        #expect(EstimatedTax.priorTaxApplies(entered: 2026, plannerYear: 2027))
+    }
+}

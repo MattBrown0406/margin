@@ -6,6 +6,7 @@ import { AppleIdentityVerifier, AppleTokenClient } from './apple.js';
 import { createAssistant } from './assistant.js';
 
 const config = loadConfig();
+if (config.appleCredentialsProblem) console.error(`Sign in with Apple tokens will NOT be revoked when an account is deleted: ${config.appleCredentialsProblem}`);
 const store = new FileStore(config.dataFile, config.encryptionKey);
 await store.recoverAfterRestart().catch(error => console.warn(`Data file could not be normalised: ${error?.message || 'unknown error'}`));
 const plaid = new PlaidClient(config);

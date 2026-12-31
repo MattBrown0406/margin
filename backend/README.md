@@ -20,7 +20,7 @@ All JSON. Errors are `{ "error": string, "code"?: string }`. `code` is only ever
 
 | Route | Auth | Body | Success |
 | --- | --- | --- | --- |
-| `GET /health` | none | | `200 { ok, plaidEnvironment, credentialsConfigured }` |
+| `GET /health` | none | | `200 { ok, plaidEnvironment, credentialsConfigured, appleRevocation }` (`on`, `off` or `misconfigured`); `503` with `ok: false` when the data file can't be read |
 | `POST /v1/auth/apple` | none | `{ identityToken, nonce, authorizationCode? }` | `200 { sessionToken, expiresAt, userId }` |
 | `POST /v1/plaid/link-token` | bearer | `{ itemId? }` | `200 { linkToken, expiration }` |
 | `POST /v1/plaid/exchange` | bearer | `{ publicToken, institutionName? }` | `201 { itemId, institutionName, accounts }` |
@@ -90,7 +90,7 @@ npm test
    - `TOKEN_ENCRYPTION_KEY`: `openssl rand -hex 32`
 3. Provide `PLAID_CLIENT_ID` and the environment-specific `PLAID_SECRET` through the deployment platform's encrypted secret store.
    - `APPLE_BUNDLE_ID`: the iOS bundle identifier (required in production)
-   - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`: a Sign in with Apple key (.p8 PEM, which must be a P-256 EC key; literal `\n` allowed), so account deletion revokes the user's Apple tokens (App Store guideline 5.1.1(v)); set all three or none
+   - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`: a Sign in with Apple key (.p8 PEM, which must be a P-256 EC key; however its line breaks survived being pasted), so account deletion revokes the user's Apple tokens (App Store guideline 5.1.1(v)); set all three or none. A mistake here turns revocation off and is reported in the log and by `/health`; it doesn't stop the service
    - `MARGIN_SESSION_TTL_DAYS`: session lifetime in days (default 30, 1–90)
    - `ASK_DAILY_GLOBAL_LIMIT`: Ask Stabilis questions per rolling day across all users (default 2000)
    - `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_MODEL`, default `claude-sonnet-5-5`) to enable Ask Stabilis, after `npm install`

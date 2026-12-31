@@ -21,6 +21,8 @@ const forPerson = error => !error.plaid ? error
 // Plaid-style error codes only; numeric or system codes (23, ENOTDIR) never reach a client.
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const publicCode = (error, status) => typeof error.code === 'string' && ERROR_CODE.test(error.code) && (status < 500 || error.plaid === true) ? error.code : undefined;
+// The bank can't be reached again until the person logs in again or, for one Plaid no longer knows, connects it anew.
+const NEEDS_PERSON = new Set(['ITEM_LOGIN_REQUIRED', ...ALREADY_REMOVED]);
 const GLOBAL_ASK_KEY = '*';
 // Ask failures that cost the user nothing useful (and, for 503/429, aren't billed): their quota slots are handed back.
 // Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; a billed
@@ -59,7 +61,11 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
     try {
       const { pathname, searchParams } = new URL(req.url || '/', 'http://localhost');
       if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
-      if (req.method === 'GET' && pathname === '/health') return json(res, 200, { ok: true, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret) });
+      if (req.method === 'GET' && pathname === '/health') {
+        // Without its data file the service can answer nothing else, so it isn't healthy. The reason stays in the log.
+        const readable = await store.read().then(() => true, error => { warn('Data file could not be read', error); return false; });
+        return json(res, readable ? 200 : 503, { ok: readable, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? 'on' : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
+      }
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
         if (!apple || !config.appleBundleId || !config.jwtSecret || config.jwtSecret.length < 32) throw httpError(503, 'Sign in with Apple is not configured');
         const input = await body(req), identityToken = typeof input.identityToken === 'string' ? input.identityToken : '', nonce = typeof input.nonce === 'string' ? input.nonce : '', authorizationCode = input.authorizationCode ?? '';
@@ -116,7 +122,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         const refresh = searchParams.get('refresh') === '1', stale = new Set();
         if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
           try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount), requiresAttention: false }); }
-          catch (error) { stale.add(itemId); if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); }
+          catch (error) { stale.add(itemId); if (NEEDS_PERSON.has(error.code)) await store.updateItem(userId, itemId, { requiresAttention: true }); }
         }));
         const user = await store.getUser(userId);
         const connections = Object.entries(user.items).map(([itemId, item]) => ({ ...(refresh ? { balancesStale: stale.has(itemId) } : {}), itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
@@ -132,7 +138,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         const startCursor = item.cursor ?? null;
         // An update cut off at the page cap resumes from its cursor but restarts from where that update began.
         try { synced = await plaid.syncAll(accessToken, startCursor, 'paginationStart' in item ? item.paginationStart : startCursor); }
-        catch (error) { if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); throw error; }
+        catch (error) { if (NEEDS_PERSON.has(error.code)) await store.updateItem(userId, itemId, { requiresAttention: true }); throw error; }
         // Transaction pages list only accounts with activity. Refresh the complete inventory at
         // the end of a sync so an idle savings or investment account stays in net worth.
         let accounts = synced.accounts?.map(mapAccount), completeAccounts = false;

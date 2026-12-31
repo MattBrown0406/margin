@@ -114,7 +114,7 @@ enum DebtPayoff {
         let budget = active.isEmpty ? 0 : cents(active.reduce(0) { $0 + max(0, $1.minimumPayment) } + (rollover ? max(0, extra) + paidOffMinimums : 0))
         // This month's payments already made (on any debt, including one just paid off) come out of month 1.
         let paidAlready = cents(debts.reduce(0) { $0 + max(0, $1.paidThisMonth) })
-        var balance = Dictionary(uniqueKeysWithValues: active.map { ($0.id, cents($0.balance)) })
+        var balance = Dictionary(active.map { ($0.id, cents($0.balance)) }, uniquingKeysWith: { a, _ in a })
         var interestPaid = [UUID: Double](), payoffMonth = [UUID: Int]()
         var months: [DebtPayoffPlan.Month] = [], totalInterest = 0.0, totalPaid = 0.0, finished: Int? = active.isEmpty ? 0 : nil
 
@@ -192,6 +192,12 @@ enum BankLinks {
             if let match { found[match.id] = debt.name }
         }
         return found
+    }
+
+    /// Accounts that are still connected: the ones listed, plus any known to belong to a connection whose list may be short.
+    static func liveAccounts(listed: [(itemId: String, accounts: [String], complete: Bool)], owners: [String: String]) -> Set<String> {
+        let unsure = Set(listed.filter { !$0.complete }.map(\.itemId))
+        return Set(listed.flatMap(\.accounts)).union(owners.filter { unsure.contains($0.value) }.keys)
     }
 
     /// Whether connected balances belong in net worth though this device can't load them (nobody signed in here).

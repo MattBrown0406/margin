@@ -37,6 +37,8 @@ struct ImportedBankTransaction: Codable, Identifiable {
     let date: String
     let pending: Bool
     let category: String
+    /// The connection it came from; filled in here, the service doesn't send it.
+    var itemId: String?
 }
 private struct ConnectionsResponse: Codable { let connections: [BankConnectionDTO] }
 private struct LinkTokenResponse: Codable { let linkToken: String; let expiration: String }
@@ -65,12 +67,29 @@ private struct BankReviewCache: Codable {
     static func delete() { if let file { try? FileManager.default.removeItem(at: file) } }
 }
 
+/// Which connection each bank account was last listed under, so an account missing from one answer isn't taken for gone while
+/// its bank is still connected. On this device only.
+@MainActor enum BankAccountOwners {
+    private static let key = "margin.bankAccountOwners"
+    private static var known: [String: String] { UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:] }
+    static func remember(_ accounts: [(id: String, itemId: String)]) {
+        let before = known, now = before.merging(accounts.map { ($0.id, $0.itemId) }) { _, new in new }
+        if now != before { UserDefaults.standard.set(now, forKey: key) }
+    }
+    static func forget() { UserDefaults.standard.removeObject(forKey: key) }
+    /// Accounts these connections still have. One the bank left out counts as gone only when it has just answered for itself:
+    /// saved lists, and an older service's, can be short.
+    static func live(in connections: [BankConnectionDTO]) -> Set<String> {
+        BankLinks.liveAccounts(listed: connections.map { ($0.itemId, $0.accounts.map(\.id), $0.balancesStale == false) }, owners: known)
+    }
+}
+
 @MainActor final class BankSyncViewModel: ObservableObject {
     /// The one behind Bank accounts, the review list and its badge. (Net worth uses its own, for balances only.)
     static let shared = BankSyncViewModel(keepsReview: true)
     nonisolated static let autoSyncKey = "margin.autoBankSync"
     nonisolated static let refreshTaskID = "com.mattbrown.margin.bankrefresh"
-    private static let lastSuccessKey = "margin.bankAutoSyncedAt", lastAttemptKey = "margin.bankAutoSyncTriedAt"
+    private static let lastSuccessKey = "margin.bankAutoSyncedAt", lastAttemptKey = "margin.bankAutoSyncTriedAt", signedOutKey = "margin.bankSignedOut"
 
     private let keepsReview: Bool
     init(keepsReview: Bool = false) { self.keepsReview = keepsReview; if keepsReview { startSession() } }
@@ -89,17 +108,18 @@ private struct BankReviewCache: Codable {
 
     private var api: MarginAPI? { MarginAPI.signedIn() }
     var isConfigured: Bool { api != nil }
+    /// Banks are connected, but the session ran out (it lasts 30 days), so nothing new can arrive. Not after signing out on purpose.
+    var needsSignIn: Bool { api == nil && MarginService.baseURL != nil && MarginService.lastKnownConnected == true && !UserDefaults.standard.bool(forKey: Self.signedOutKey) }
     /// Connections as the service reports them (clearing the list on sign-out says nothing about them).
     private func received(_ all: [BankConnectionDTO]) {
         let latest = all.filter { !disconnected.contains($0.itemId) }
         connections = latest; hasLoaded = true; MarginService.lastKnownConnected = !latest.isEmpty
         needLogin = latest.filter(\.requiresAttention).map(\.institutionName)
-        // A bank disconnected on another device takes its waiting items with it. (One just linked may not list its
-        // accounts yet; an incomplete list says nothing about what's gone.)
-        if latest.allSatisfy({ !$0.accounts.isEmpty }) {
-            let live = Set(latest.flatMap(\.accounts).map(\.id))
-            reviewTransactions.removeAll { !live.contains($0.accountId) }
-        }
+        // A bank disconnected on another device takes its waiting items with it. An account the bank didn't list this time
+        // says nothing: a service whose balance lookup failed only knows the accounts that had activity.
+        let live = Set(latest.map(\.itemId))
+        reviewTransactions.removeAll { $0.itemId.map { !live.contains($0) } ?? false }
+        BankAccountOwners.remember(latest.flatMap { connection in connection.accounts.map { ($0.id, connection.itemId) } })
         saveReview()
     }
     @discardableResult private func saveReview() -> Bool {
@@ -111,6 +131,7 @@ private struct BankReviewCache: Codable {
         let token = api?.sessionToken
         connections = []; reviewTransactions = []; needLogin = []; errorMessage = nil; hasLoaded = false; loadedSession = token
         guard keepsReview, token != nil, let owner = SessionTokenStore().userID() else { return }
+        UserDefaults.standard.removeObject(forKey: Self.signedOutKey)
         if let saved = BankReviewCache.load(owner: owner) { reviewTransactions = saved.transactions; needLogin = saved.needLogin }
         else { UserDefaults.standard.removeObject(forKey: Self.lastSuccessKey); UserDefaults.standard.removeObject(forKey: Self.lastAttemptKey) }
     }
@@ -118,6 +139,8 @@ private struct BankReviewCache: Codable {
     func signedOut() {
         BankReviewCache.delete()
         [Self.lastSuccessKey, Self.lastAttemptKey].forEach(UserDefaults.standard.removeObject)
+        BankAccountOwners.forget()
+        UserDefaults.standard.set(true, forKey: Self.signedOutKey)
         linkToken = nil; repairingItemID = nil
         startSession()
     }
@@ -146,6 +169,7 @@ private struct BankReviewCache: Codable {
     /// ever go to the review list. Failures are silent and tried again later: this is a convenience, not a warning light.
     func autoSync() async {
         let store = UserDefaults.standard
+        if api == nil, loadedSession != nil { startSession() }   // the session ran out while the app was open
         guard keepsReview, !isAutoSyncing, !isWorking, let currentAPI = api,
               BankReview.shouldSync(enabled: store.object(forKey: Self.autoSyncKey) as? Bool ?? true, signedIn: true, lastKnownConnected: MarginService.lastKnownConnected,
                                     lastSuccess: store.object(forKey: Self.lastSuccessKey) as? Date, lastAttempt: store.object(forKey: Self.lastAttemptKey) as? Date, now: .now) else { return }
@@ -187,7 +211,8 @@ private struct BankReviewCache: Codable {
     private func keep(_ synced: [ImportedBankTransaction], for connection: BankConnectionDTO) {
         guard !disconnected.contains(connection.itemId) else { return }
         let accountIDs = Set(connection.accounts.map(\.id)).union(synced.map(\.accountId))
-        reviewTransactions = reviewTransactions.filter { !accountIDs.contains($0.accountId) } + synced
+        reviewTransactions = reviewTransactions.filter { $0.itemId != connection.itemId && !accountIDs.contains($0.accountId) }
+            + synced.map { var tx = $0; tx.itemId = connection.itemId; return tx }
         saveReview()
     }
     func beginLink(repairing connection: BankConnectionDTO? = nil) async {
@@ -225,7 +250,7 @@ private struct BankReviewCache: Codable {
             _ = try await api.request("/v1/plaid/connections/\(connection.itemId)", method: "DELETE", as: Result.self)
             let accountIDs = Set(connection.accounts.map(\.id))
             self.disconnected.insert(connection.itemId)
-            self.reviewTransactions.removeAll { accountIDs.contains($0.accountId) }; self.received(self.connections)
+            self.reviewTransactions.removeAll { $0.itemId == connection.itemId || accountIDs.contains($0.accountId) }; self.received(self.connections)
         }
     }
     private static let sessionEnded = "Your session ended. Sign in again in Settings."
@@ -275,8 +300,8 @@ struct BankAccountsView: View {
                 } else if !model.isConfigured {
                     NavigationLink { AccountView() } label: {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("Sign in to connect a bank", systemImage: "person.crop.circle.badge.plus").font(.headline)
-                            Text("Sign in with Apple in Settings. Your budget stays on your devices; only bank connections use the Stabilis service.").font(.subheadline).foregroundStyle(.secondary)
+                            Label(model.needsSignIn ? "Sign in again to keep checking your banks" : "Sign in to connect a bank", systemImage: "person.crop.circle.badge.plus").font(.headline)
+                            Text("\(model.needsSignIn ? "For your security, signing in lasts 30 days. Your banks are still connected. " : "")Sign in with Apple in Settings. Your budget stays on your devices; only bank connections use the Stabilis service.").font(.subheadline).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading).marginCard()
                     }.buttonStyle(.plain)
                 }
@@ -514,7 +539,7 @@ struct BankCard: View {
                 Image(systemName: "building.columns.fill").frame(width: 42, height: 42).background(Color.marginLime.opacity(0.5), in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Bank accounts").font(.headline)
-                    Text(bank.needLogin.isEmpty ? (ready > 0 ? "New transactions are ready for you" : "Connect and review imported transactions") : "\(bank.needLogin.joined(separator: ", ")) needs you to log in again").font(.caption).foregroundStyle(.secondary)
+                    Text(bank.needsSignIn ? "Sign in again to keep checking your banks" : bank.needLogin.isEmpty ? (ready > 0 ? "New transactions are ready for you" : "Connect and review imported transactions") : "\(bank.needLogin.joined(separator: ", ")) needs you to log in again").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if ready > 0 { Text("\(ready) to review").font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5).background(Color.marginLime, in: Capsule()).accessibilityIdentifier("toReview") }

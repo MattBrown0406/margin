@@ -54,6 +54,8 @@ struct LineHistory: Equatable {
     /// The live line an entry with this category belongs to, when its own name is no longer a line. Nil when there's
     /// nothing to correct.
     func correction(for category: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
+        // The first line on the way is the one: a name freed by an older rename can be another line's now.
+        if !live.contains(category), let next = change(of: category), !(next.removed && renamesOnly), let to = next.to, live.contains(to) { return to }
         guard !live.contains(category), let now = lineNow(for: category, live: live, renamesOnly: renamesOnly), now != category else { return nil }
         return now
     }
@@ -162,7 +164,8 @@ enum BudgetDuplicates {
         var addedByHand = false
     }
 
-    /// Copies to delete. One line is kept per name: the oldest, ties by id, so every device keeps the same one. A starter
+    /// Copies to delete. One line is kept per name: the person's own over an untouched starter one, then the oldest, ties by
+    /// id, so every device keeps the same one. A starter
     /// line under a name since renamed is a copy of the renamed line; under a name since deleted, it's gone.
     static func toDelete(_ copies: [Copy], history: LineHistory, starterNames: Set<String>) -> Set<UUID> {
         let live = Set(copies.map { $0.name.lowercased() }), starters = Set(starterNames.map { $0.lowercased() })
@@ -177,7 +180,7 @@ enum BudgetDuplicates {
         }
         for (name, group) in groups where group.count > 1 {
             let sorted = group.sorted { a, b in
-                (a.name.lowercased() == name ? 0 : 1, a.createdAt, a.id.uuidString) < (b.name.lowercased() == name ? 0 : 1, b.createdAt, b.id.uuidString)
+                (a.name.lowercased() == name ? 0 : 1, a.addedByHand ? 0 : 1, a.createdAt, a.id.uuidString) < (b.name.lowercased() == name ? 0 : 1, b.addedByHand ? 0 : 1, b.createdAt, b.id.uuidString)
             }
             gone.formUnion(sorted.dropFirst().map(\.id))
         }

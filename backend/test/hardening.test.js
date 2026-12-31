@@ -351,21 +351,48 @@ test('a failed Apple revocation is queued at deletion and retried until it succe
   } finally { await f.close(); }
 });
 
-test('config requires Apple credentials together and as a PEM key, accepting literal \\n', () => {
-  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey };
-  const config = loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123', APPLE_PRIVATE_KEY: escapedPem });
-  assert.equal(config.applePrivateKey, p8Pem.trim());
-  assert.throws(() => loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123' }), /set together/);
-  assert.throws(() => loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123', APPLE_PRIVATE_KEY: 'not a key' }), /APPLE_PRIVATE_KEY/);
+test('an Apple key pasted in any of the usual ways still works', () => {
+  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123' };
+  const bare = p8Pem.replace(/-----[A-Z ]+-----/g, '');
+  const pasted = { asIs: p8Pem, escaped: escapedPem, spaces: p8Pem.replace(/\n/g, ' '), oneLine: p8Pem.replace(/\n/g, ''), windows: p8Pem.replace(/\n/g, '\r\n'), quoted: `"${p8Pem}"`, quotedEscaped: `"${escapedPem}"`, withoutHeaders: bare };
+  for (const [how, APPLE_PRIVATE_KEY] of Object.entries(pasted)) {
+    const config = loadConfig({ ...base, APPLE_TEAM_ID: ' TEAM123\n', APPLE_PRIVATE_KEY });
+    assert.deepEqual([config.applePrivateKey, config.appleTeamId, config.appleCredentialsProblem], [p8Pem, 'TEAM123', null], how);
+  }
+  assert.equal(loadConfig({ TOKEN_ENCRYPTION_KEY: ` ${encryptionKey}\n` }).encryptionKey, encryptionKey, 'a copied space or line break is not part of a value');
 });
 
-test('config rejects an APPLE_PRIVATE_KEY that is not a P-256 EC key', () => {
-  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123' };
-  for (const [type, options] of [['rsa', { modulusLength: 2048 }], ['ec', { namedCurve: 'P-384' }], ['ed25519', undefined]]) {
-    const pem = crypto.generateKeyPairSync(type, options).privateKey.export({ type: 'pkcs8', format: 'pem' });
-    assert.throws(() => loadConfig({ ...base, APPLE_PRIVATE_KEY: pem }), /APPLE_PRIVATE_KEY must be a P-256/, type);
+test('unusable Apple credentials turn revocation off and are reported, but never stop the service', () => {
+  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey }, both = { ...base, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123' };
+  const pem = (type, options) => crypto.generateKeyPairSync(type, options).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  for (const [env, problem] of [
+    [{ ...base, APPLE_TEAM_ID: 'TEAM123' }, /set together/],
+    [{ ...both, APPLE_PRIVATE_KEY: 'not a key' }, /APPLE_PRIVATE_KEY must be the \.p8/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('rsa', { modulusLength: 2048 }) }, /P-256/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('ec', { namedCurve: 'P-384' }) }, /P-256/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('ed25519') }, /P-256/],
+  ]) {
+    const config = loadConfig(env);
+    assert.match(config.appleCredentialsProblem, problem);
+    assert.deepEqual([config.appleTeamId, config.appleKeyId, config.applePrivateKey], ['', '', '']);
   }
-  assert.equal(loadConfig({ ...base, APPLE_PRIVATE_KEY: p8Pem }).applePrivateKey, p8Pem);
+  assert.equal(loadConfig(base).appleCredentialsProblem, null);
+});
+
+test('health reports the Apple credentials and an unreadable data file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-health-')), file = path.join(dir, 'data.json');
+  const server = createApp({ config: { plaidEnv: 'sandbox', jwtSecret: secret, appleCredentialsProblem: 'APPLE_PRIVATE_KEY is wrong' }, plaid: {}, store: new FileStore(file, encryptionKey) });
+  server.listen(0); await once(server, 'listening');
+  const health = async () => { const r = await fetch(`http://127.0.0.1:${server.address().port}/health`); return [r.status, await r.json()]; };
+  try {
+    const [status, fresh] = await health();
+    assert.deepEqual([status, fresh.ok, fresh.appleRevocation], [200, true, 'misconfigured']);
+    assert.equal(JSON.stringify(fresh).includes('is wrong'), false, 'the reason stays in the log');
+    await fs.writeFile(file, '{"users":');
+    const logs = [], original = console.warn; console.warn = line => logs.push(line);
+    try { const [bad, body] = await health(); assert.deepEqual([bad, body.ok], [503, false]); } finally { console.warn = original; }
+    assert.equal(await fs.readFile(file, 'utf8'), '{"users":', 'an unreadable file is left for someone to look at');
+  } finally { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); }
 });
 
 // ---- 4. JWKS refetch amplification ----

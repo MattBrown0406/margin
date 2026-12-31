@@ -139,7 +139,7 @@ struct NetWorthView: View {
     private func releaseGoneLinks() {
         // A connection just made may not have its accounts yet; an incomplete list says nothing about what's gone.
         guard bank.connections.allSatisfy({ !$0.accounts.isEmpty }) else { return }
-        let live = Set(bank.connections.flatMap(\.accounts).map(\.id))
+        let live = BankAccountOwners.live(in: bank.connections)
         let gone = debts.filter { debt in debt.linkedAccountID.map { !live.contains($0) } ?? false }
         guard !gone.isEmpty else { return }
         gone.forEach { $0.linkedAccountID = nil }

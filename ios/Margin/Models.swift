@@ -327,6 +327,8 @@ enum StarterBudget {
     var withholding: Double = 0
     var priorYearTax: Double = 0
     var priorYearHighIncome: Bool = false
+    /// The tax year those two are for (0: typed before this was kept, for 2025).
+    var priorTaxYear: Int = 0
     var includeQBI: Bool = false
     var taxLineName: String = "Tax reserve"
     /// Correction to the tax reserve, which is otherwise worked out from records (Net assigned to taxes minus what
@@ -362,6 +364,17 @@ enum StarterBudget {
         TaxProfile(filingStatus: FilingStatus(rawValue: filingStatus) ?? .single, stateRate: stateTaxRate, otherIncome: otherIncome, ownWages: ownWages, withholding: withholding,
                    priorYearTax: priorYearTax, priorYearHighIncome: priorYearHighIncome, includeQBI: includeQBI)
     }
+    /// For planning one tax year: last year's figures only if they're for the year before it.
+    func taxProfile(for year: Int) -> TaxProfile {
+        var profile = taxProfile
+        if !EstimatedTax.priorTaxApplies(entered: priorTaxYear, plannerYear: year) { profile.priorYearTax = 0; profile.priorYearHighIncome = false }
+        return profile
+    }
+    /// Typing either figure is about the year before `year`; whatever was there for another year goes.
+    func setPrior(tax: Double? = nil, highIncome: Bool? = nil, for year: Int) {
+        let known = taxProfile(for: year)
+        priorYearTax = tax ?? known.priorYearTax; priorYearHighIncome = highIncome ?? known.priorYearHighIncome; priorTaxYear = year - 1
+    }
     var strategy: PayoffStrategy { PayoffStrategy(rawValue: debtStrategy) ?? .snowball }
 
     /// The record in use: the oldest (ties by id), so every device agrees.
@@ -378,8 +391,10 @@ enum StarterBudget {
         if otherIncome == 0 { otherIncome = other.otherIncome }
         if ownWages == 0 { ownWages = other.ownWages }
         if withholding == 0 { withholding = other.withholding }
-        if priorYearTax == 0 { priorYearTax = other.priorYearTax }
-        priorYearHighIncome = priorYearHighIncome || other.priorYearHighIncome
+        // The later year's figures, as one: an amount and whether it was a high-income year belong together.
+        if other.priorTaxYear > priorTaxYear || (other.priorTaxYear == priorTaxYear && priorYearTax == 0 && other.priorYearTax > 0) {
+            priorYearTax = other.priorYearTax; priorYearHighIncome = other.priorYearHighIncome; priorTaxYear = other.priorTaxYear
+        }
         includeQBI = includeQBI || other.includeQBI
         if taxLineName == "Tax reserve" { taxLineName = other.taxLineName }
         if taxReserveAdjustment == 0 { taxReserveAdjustment = other.taxReserveAdjustment }
@@ -498,6 +513,12 @@ enum TaxReserve {
         let funded = allocations.filter { $0.date < end && AllocationKinds.fundsTaxReserve($0.kind) }.reduce(0) { $0 + $1.amount }
         let used = EstimatedTaxPayment.posted(payments, through: now).reduce(0) { $0 + $1.reserveUsed }
         return adjustment + funded - used
+    }
+    /// Set aside from jobs paid after `year`: in January, while last year's final payment is still being planned, it's this
+    /// year's tax and can't also pay for last year's.
+    static func setAside(after year: Int, allocations: [NetAllocation], now: Date = .now) -> Double {
+        let end = Calendar.current.endOfDay(for: now)
+        return allocations.filter { $0.kind == AllocationKinds.grossTax && $0.date < end && (Int($0.monthKey.prefix(4)) ?? year) > year }.reduce(0) { $0 + $1.amount }
     }
 }
 

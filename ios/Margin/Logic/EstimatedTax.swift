@@ -171,6 +171,11 @@ enum EstimatedTax {
         }
     }
 
+    /// Whether last year's tax, as typed, is the one this planner year's safe harbor goes by. Typed for another year it says
+    /// nothing, and using it would call too small a payment safe.
+    /// - Parameter entered: the tax year the figure is for; 0 for one typed before that was kept, all of them in 2026 for 2025.
+    static func priorTaxApplies(entered: Int, plannerYear: Int) -> Bool { (entered == 0 ? 2025 : entered) == plannerYear - 1 }
+
     /// The tax year being paid on `now`: last year's until its January installment is due, then this year's.
     static func plannerYear(now: Date, calendar: Calendar = .current) -> Int {
         let year = calendar.component(.year, from: now)

@@ -49,7 +49,8 @@ export class FileStore {
     }
     return data;
   }
-  async write(data) { await fs.mkdir(path.dirname(this.file), { recursive: true }); const temp = `${this.file}.${process.pid}.tmp`; await fs.writeFile(temp, JSON.stringify(data, null, 2), { mode: 0o600 }); await fs.rename(temp, this.file); }
+  // Flushed to disk before it replaces the old file, so losing power can't leave an empty one in its place.
+  async write(data) { await fs.mkdir(path.dirname(this.file), { recursive: true }); const temp = `${this.file}.${process.pid}.tmp`; const handle = await fs.open(temp, 'w', 0o600); try { await handle.writeFile(JSON.stringify(data, null, 2)); await handle.sync(); } finally { await handle.close(); } await fs.rename(temp, this.file); }
   update(work) { const next = this.queue.then(async () => { const data = await this.read(); const result = await work(data); await this.write(data); return result; }); this.queue = next.catch(() => {}); return next; }
   // sessionGen is the `gen` of the session asking. Refused inside the serialized update once that session has
   // ended (401) or while the account is being deleted (409), so a link racing deletion is never stored.

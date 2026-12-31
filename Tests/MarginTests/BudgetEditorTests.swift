@@ -194,6 +194,32 @@ import Testing
         // Cash is untouched: the business kept all it received.
         #expect(text.contains("Retained in business</t></is></c><c r=\"B6\" s=\"2\"><v>5000.0</v>"))
     }
+    /// Driven in December for a job that pays in January, and a December refund of a November purchase: as the app shows them.
+    @Test func theWorkbookAgreesWithTheAppAcrossMonths() throws {
+        func on(_ y: Int, _ m: Int, _ d: Int) -> Date { Calendar.current.date(from: DateComponents(year: y, month: m, day: d, hour: 12))! }
+        func workbook(_ month: Date) throws -> String {
+            String(decoding: XLSXExporter.makeWorkbook(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), trips: try all(MileageTrip.self), bookings: [], reportMonth: month), as: UTF8.self)
+        }
+        _ = line("Groceries", 700)
+        for (amount, date) in [(300.0, on(2026, 11, 20)), (500, on(2026, 12, 5)), (-100, on(2026, 12, 3))] { tx(amount, "Groceries").date = date }
+        #expect(try workbook(on(2026, 12, 20)).contains("<v>700.0</v></c><c r=\"D2\" s=\"2\"><v>500.0</v>"))
+        let job = UUID()
+        context.insert(Transaction(title: "Smith", amount: 8000, date: on(2027, 1, 6), category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: job))
+        context.insert(MileageTrip(date: on(2026, 12, 28), miles: 400, isRoundTrip: false, purpose: "Client visit", destination: "Bend", jobID: job)); try context.save()
+        let january = try workbook(on(2027, 1, 20))
+        #expect(january.contains("<v>304.0</v>") && january.contains("<v>7696.0</v>"))       // 400 × 76¢, and what's left
+        #expect(!january.contains("Client visit"))                                              // the mileage log is by the trip's year
+    }
+    @Test func lastYearsTaxIsKeptWithItsYear() {
+        let settings = FinanceSettings(); settings.priorYearTax = 8000; settings.priorYearHighIncome = true      // typed in 2026
+        #expect(settings.taxProfile(for: 2026).priorYearTax == 8000 && settings.taxProfile(for: 2027).priorYearTax == 0 && !settings.taxProfile(for: 2027).priorYearHighIncome)
+        settings.setPrior(tax: 30_000, for: 2027)
+        #expect(settings.taxProfile(for: 2027).priorYearTax == 30_000 && !settings.taxProfile(for: 2027).priorYearHighIncome && settings.taxProfile(for: 2026).priorYearTax == 0)
+        let other = FinanceSettings(); other.priorYearTax = 5000; other.absorb(settings)
+        #expect(other.priorYearTax == 30_000 && other.priorTaxYear == 2026)
+        settings.absorb({ let old = FinanceSettings(); old.priorYearTax = 5000; old.priorYearHighIncome = true; return old }())
+        #expect(settings.priorYearTax == 30_000 && !settings.priorYearHighIncome)
+    }
     @Test func pausedThingsStartWaiting() throws {
         let item = PauseItem(title: "Shoes", amount: 90); context.insert(item); try context.save()
         #expect(item.status == PausePolicy.Status.waiting.rawValue); #expect(item.decidedAt == nil)

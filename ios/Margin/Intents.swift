@@ -40,7 +40,8 @@ struct LogExpenseIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let cents = (amount * 100).rounded() / 100
         guard cents > 0, cents.isFinite else { throw $amount.needsValueError("How much was it?") }
-        let context = MarginStore.shared.mainContext
+        // Its own context: an expense that couldn't be saved must not wait in the app's and be saved after the person repeats it.
+        let context = ModelContext(MarginStore.shared); context.autosaveEnabled = false
         guard let (chosen, scope) = Self.resolveCategory(category, in: try context.fetch(FetchDescriptor<BudgetCategory>()), history: try context.fetch(FetchDescriptor<LineChange>()).history()) else {
             throw $category.needsValueError("Which category was it?")
         }

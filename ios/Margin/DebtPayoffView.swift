@@ -38,7 +38,7 @@ private struct DebtPayoffList: View {
     /// All debts, paid-off ones included: their minimums keep rolling into the debts still owed.
     private var comparison: DebtPayoff.Comparison {
         // Planned in the fixed order on screen (ranks from `ordered`), so the plan and the list always agree.
-        let rank = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) })
+        let rank = Dictionary(ordered.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
         let infos = debts.map { debt -> DebtInfo in var info = debt.info; info.customRank = rank[debt.id] ?? Int.max; return info }
         return DebtPayoff.compare(infos, strategy: .custom, extra: settings.extraDebtPayment)
     }
@@ -47,7 +47,7 @@ private struct DebtPayoffList: View {
     /// Unpaid debts in payoff order: the person's own order, or the strategy's order as fixed when it was chosen
     /// (or when debts were added or removed) — never re-sorted by balances that payments have changed since.
     private var ordered: [Debt] {
-        let byID = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0) })
+        let byID = Dictionary(active.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if settings.strategy == .custom { return PayoffStrategy.custom.order(active.map(\.info)).compactMap { byID[$0.id] } }
         let saved = settings.debtOrderKey == orderKey ? settings.debtOrderIDs.compactMap(UUID.init(uuidString:)) : settings.strategy.order(active.map(\.info)).map(\.id)
         let known = saved.compactMap { byID[$0] }

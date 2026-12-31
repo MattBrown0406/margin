@@ -38,8 +38,11 @@ struct RecurringCharge: Equatable, Identifiable {
     var mayHaveStopped: Bool
     /// The day of the month it's usually charged, which a short month can't change (the 31st, after a charge on February 28).
     var usualDay: Int? = nil
+    /// What the next charge is likely to be: the latest price once it has settled or gone up, otherwise what's typical.
+    var currentAmount: Double? = nil
 
-    var monthlyCost: Double { typicalAmount * cadence.perMonth }
+    var expectedAmount: Double { currentAmount ?? typicalAmount }
+    var monthlyCost: Double { expectedAmount * cadence.perMonth }
     var priceIncrease: Double? { previousAmount.map { lastAmount - $0 } }
 }
 
@@ -151,11 +154,13 @@ enum RecurringDetector {
             let earlier = amounts.dropLast(), usual = median(Array(earlier))
             let steady = (earlier.count >= 3 || cadence == .annual) && earlier.allSatisfy { abs($0 - usual) <= max(0.5, usual * 0.05) }
             let increased = steady && !last.repeated && previous.map { last.amount - $0 > max(1, $0 * 0.02) } ?? false
+            let settled = !last.repeated && previous.map { abs(last.amount - $0) <= max(0.5, $0 * 0.05) } ?? false
             found.append(RecurringCharge(key: key, name: last.item.title.trimmingCharacters(in: .whitespacesAndNewlines), ledgerScope: last.item.ledgerScope,
                                          category: last.item.category, cadence: cadence, lastDate: last.day, lastAmount: last.amount, typicalAmount: typical,
                                          nextDate: next, count: byDay.count, previousAmount: increased ? previous : nil,
                                          isFixedAmount: amounts.allSatisfy { abs($0 - typical) <= max(0.5, typical * 0.05) },
-                                         mayHaveStopped: overdueDays > cadence.days.typical / 2, usualDay: usualDay))
+                                         mayHaveStopped: overdueDays > cadence.days.typical / 2, usualDay: usualDay,
+                                         currentAmount: increased || settled ? last.amount : nil))
         }
         return found.sorted { $0.monthlyCost > $1.monthlyCost }
     }
@@ -218,7 +223,7 @@ enum RecurringDetector {
                     ?? same.first(where: { (0...BillPayments.earlyDays).contains(calendar.dateComponents([.day], from: shown, to: listedBills[$0].due).day ?? -1) }) {
                     listedBills.remove(at: bill); continue
                 }
-                items.append(UpcomingCharge(name: charge.name, date: shown, amount: charge.typicalAmount, isBudgetBill: false))
+                items.append(UpcomingCharge(name: charge.name, date: shown, amount: charge.expectedAmount, isBudgetBill: false))
             }
         }
         return items.sorted { ($0.isOverdue ? 0 : 1, $0.date, $0.name) < ($1.isOverdue ? 0 : 1, $1.date, $1.name) }

@@ -77,10 +77,12 @@ enum XLSXExporter {
             }
         }
         let byCategory = expenses.ledgerEntries
+        // Against the budget, a refund of an earlier month's purchase isn't money this month didn't spend: the app's own rule.
+        let spentOfBudget = reportTransactions.ledgerEntries.personalSpendingThisMonth(through: cutoff.addingTimeInterval(-1), calendar: calendar)
 
         var budgetRows: [[WorkbookCell]] = [[.text("Group"), .text("Category"), .text("Planned"), .text("Personal spent"), .text("Remaining")]]
         for category in categories.inPlanOrder {
-            let spent = byCategory.filter { $0.isPersonalExpense && $0.category == category.name }.total
+            let spent = spentOfBudget[category.name] ?? 0
             budgetRows.append([.text(category.groupName), .text(category.name), .number(category.monthlyLimit), .number(spent), .number(category.monthlyLimit - spent)])
         }
 
@@ -101,7 +103,9 @@ enum XLSXExporter {
         ]
 
         let entries = reportTransactions.ledgerEntries, year = calendar.component(.year, from: reportMonth)
-        let driven = trips.entries(bookings: bookings).filter { $0.date < cutoff && calendar.component(.year, from: $0.date) == year }
+        // A job's miles count toward it whenever they were driven; the mileage log and Schedule C go by the year of the trip.
+        let allDriven = trips.entries(bookings: bookings).filter { $0.date < cutoff }
+        let driven = allDriven.filter { calendar.component(.year, from: $0.date) == year }
         let tripByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let jobTitles = Dictionary(transactions.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap { tx in tx.jobID.map { ($0, tx.title) } } + bookings.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         var mileageRows: [[WorkbookCell]] = [[.text("Date"), .text("Purpose"), .text("Where to"), .text("Job"), .text("Miles"), .text("IRS rate per mile"), .text("Deduction (not cash)")]]
@@ -114,7 +118,7 @@ enum XLSXExporter {
         mileageRows.append([.text("Total"), .text(""), .text(""), .text(""), .quantity(mileage.miles), .text(""), .number(mileage.deduction)])
 
         var jobRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross"), .text("Job expenses"), .text("Mileage deduction"), .text("Profit"), .text("Margin"), .text("Net transferred")]]
-        for job in JobProfit.summaries(entries: entries, trips: driven, year: year, calendar: calendar).reversed() {
+        for job in JobProfit.summaries(entries: entries, trips: allDriven, year: year, calendar: calendar).reversed() {
             jobRows.append([.text(date(job.date)), .text(job.title), .number(job.gross), .number(job.expenses), .number(job.mileage), .number(job.profit),
                             job.margin.map { .text($0.wholePercent) } ?? .text(""), .number(job.transferred)])
         }

@@ -44,9 +44,9 @@ private struct TaxPlanSections: View {
     private var plan: EstimatedTaxPlan {
         let now = Date.now
         let posted = EstimatedTaxPayment.posted(yearPayments, through: now)
-        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile,
+        return EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile(for: year),
                           paidFederal: posted.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
-                          paidState: posted.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: reserve, now: now)
+                          paidState: posted.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: reserve - TaxReserve.setAside(after: year, allocations: allocations, now: now), now: now)
     }
     private var taxLine: BudgetCategory? { categories.first { $0.name.caseInsensitiveCompare(settings.taxLineName) == .orderedSame } }
 
@@ -56,7 +56,7 @@ private struct TaxPlanSections: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("SET ASIDE FROM EACH JOB").font(.caption.bold()).foregroundStyle(.secondary)
                 Text(plan.setAsideRate.formatted(.percent.precision(.fractionLength(0)))).font(.system(size: 40, weight: .bold, design: .rounded))
-                Text(plan.projectedGross > 0 ? "of every Gross payment covers this year’s estimated tax on the business." : "Record job income to see your rate.").font(.subheadline).foregroundStyle(.secondary)
+                Text(plan.projectedGross > 0 ? "of every Gross payment covers \(String(year))’s estimated tax on the business." : "Record job income to see your rate.").font(.subheadline).foregroundStyle(.secondary)
             }.padding(.vertical, 4)
             if let next = plan.next {
                 LabeledContent("Q\(next.quarter) due \(next.dueDate.formatted(date: .abbreviated, time: .omitted))", value: (plan.dueNextFederal + plan.dueNextState).money).bold()
@@ -75,7 +75,7 @@ private struct TaxPlanSections: View {
             if plan.estimate.stateTax > 0 { LabeledContent("State tax", value: plan.estimate.stateTax.money) }
             LabeledContent("Estimated payments to make", value: plan.recommendedFederal.money).bold()
             if plan.minimumFederal + 0.5 < plan.recommendedFederal { LabeledContent("Least that avoids a penalty", value: plan.minimumFederal.money) }
-        } header: { Text("This year") } footer: { Text("Projects your profit at this year’s pace so far. Paying the estimate leaves little owed in April; the smaller figure only avoids the underpayment penalty.") }
+        } header: { Text(String(year)) } footer: { Text("Projects your profit at the year’s pace so far. Paying the estimate leaves little owed in April; the smaller figure only avoids the underpayment penalty.") }
 
         Section {
             ForEach(plan.installments) { installment in
@@ -95,7 +95,7 @@ private struct TaxPlanSections: View {
 
         Section {
             MoneyField(title: "In the reserve now", value: reserveBinding)
-            LabeledContent("Still to set aside this year", value: plan.stillToSave.money)
+            LabeledContent("Still to set aside for \(String(year))", value: plan.stillToSave.money)
             LabeledContent("That’s per month", value: plan.monthlyToSave.money).bold()
             if let line = taxLine {
                 let gap = plan.monthlyToSave - line.monthlyLimit
@@ -108,11 +108,11 @@ private struct TaxPlanSections: View {
         Section {
             Picker("Filing status", selection: $settings.filingStatus) { ForEach(FilingStatus.allCases) { Text($0.title).tag($0.rawValue) } }
             HStack { Text("State income tax rate"); Spacer(); TextField("0", value: $settings.stateTaxRate, format: .number.precision(.fractionLength(0...2))).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(maxWidth: 70); Text("%") }
-            MoneyField(title: "Other household income this year", value: $settings.otherIncome)
+            MoneyField(title: "Other household income in \(String(year))", value: $settings.otherIncome)
             MoneyField(title: "…of which your own W-2 wages", value: $settings.ownWages)
             MoneyField(title: "Federal tax withheld from it", value: $settings.withholding)
-            MoneyField(title: "Last year’s total federal tax", value: $settings.priorYearTax)
-            Toggle("Last year’s AGI was over $150,000", isOn: $settings.priorYearHighIncome)
+            MoneyField(title: "Total federal tax for \(String(year - 1))", value: Binding(get: { settings.taxProfile(for: year).priorYearTax }, set: { settings.setPrior(tax: $0, for: year) }))
+            Toggle("AGI for \(String(year - 1)) was over $150,000", isOn: Binding(get: { settings.taxProfile(for: year).priorYearHighIncome }, set: { settings.setPrior(highIncome: $0, for: year) }))
             Toggle("Include the 20% QBI deduction", isOn: $settings.includeQBI)
             Picker("Tax reserve budget line", selection: $settings.taxLineName) {
                 ForEach(Array(Set(categories.map(\.name) + [settings.taxLineName])).sorted(), id: \.self) { Text($0).tag($0) }

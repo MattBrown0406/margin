@@ -155,6 +155,18 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         }
         #expect(BudgetDuplicates.toDelete([copy("Debt payments", 3)], history: LineHistory([change("Debt payments", nil, removed: true)]), starterNames: starters).isEmpty)
     }
+    @Test func aLineRenamedToAStarterNameIsNotACopy() {
+        // "Fun money" was deleted, then "Personal" renamed to it; another device's record of deleting Fun money arrives late.
+        let fun = copy("Fun money", 5, byHand: true), late = copy("Fun money", 1)
+        #expect(BudgetDuplicates.toDelete([fun], history: LineHistory([change("Personal", "Fun money", 9), change("Fun money", nil, removed: true, 8)]), starterNames: starters).isEmpty)
+        #expect(BudgetDuplicates.toDelete([fun, late], history: LineHistory([change("Fun money", nil, removed: true, 8)]), starterNames: starters) == [late.id])
+        // With no record left, an older untouched starter copy still doesn't win over the person's own line.
+        #expect(BudgetDuplicates.toDelete([late, fun], history: LineHistory([]), starterNames: starters) == [late.id])
+        // Fuel became Gas, then Personal became Fuel: with the old record still here, Personal's entries go to Fuel, not on to Gas.
+        let history = LineHistory([change("Fuel", "Gas", 8), change("Personal", "Fuel", 9)])
+        #expect(BudgetDuplicates.toDelete([copy("Gas", 1, byHand: true), copy("Fuel", 1, byHand: true)], history: history, starterNames: starters).isEmpty)
+        #expect(history.correction(for: "Personal", live: ["Gas", "Fuel"]) == "Fuel" && history.correction(for: "Personal", live: ["Gas"]) == "Gas")
+    }
     @Test func sameNamedCopiesKeepTheOldest() {
         let old = copy("Fuel", 1), new = copy("fuel", 2), other = copy("Personal", 1)
         #expect(BudgetDuplicates.toDelete([new, old, other], history: LineHistory([]), starterNames: starters) == [new.id])
@@ -395,12 +407,10 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
 
 @Suite struct AppLockTests {
     @Test func locksOnOpeningAndAfterTheGracePeriod() {
-        let now = d(2026, 12, 1)
-        #expect(!AppLockPolicy.shouldLock(enabled: false, leftAt: nil, now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: nil, now: now))
-        #expect(!AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(-59), now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(-60), now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(60), now: now))
+        #expect(!AppLockPolicy.shouldLock(enabled: false, away: nil))
+        #expect(AppLockPolicy.shouldLock(enabled: true, away: nil))
+        #expect(!AppLockPolicy.shouldLock(enabled: true, away: .seconds(59)))
+        #expect(AppLockPolicy.shouldLock(enabled: true, away: .seconds(60)))
     }
     @Test func nobodyIsLockedOutWithoutAPasscode() {
         #expect(AppLockPolicy.outcome(success: false, passcodeNotSet: true) == .noPasscode)

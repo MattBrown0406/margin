@@ -69,9 +69,10 @@ extension BudgetCategory {
         guard !new.isEmpty, new != old else { return }
         if line.isFund, let goal = all(SavingsGoal.self, context).first(where: { same($0.name, old) }) {
             // One pot of money under one name.
-            record(.goal, from: goal.name, to: new, removed: false, in: context); goal.name = new
+            record(.goal, from: goal.name, to: new, removed: false, in: context); goal.name = new; goal.addedByHand = true
         }
-        line.name = new
+        // The person's own from here on, even under another starter name: clean-up after a sync must not take it for a copy.
+        line.name = new; line.addedByHand = true
         moveEntries(from: old, to: new, in: context)
         for allocation in all(NetAllocation.self, context) where namesLine(allocation) && allocation.target == old { allocation.target = new }
         for paycheck in all(Paycheck.self, context) where paycheck.assignedCategoryNames.contains(old) {
@@ -168,7 +169,7 @@ extension BudgetCategory {
             for allocation in all(NetAllocation.self, context) where namesLine(allocation) && allocation.target == old { allocation.target = new }
             for settings in all(FinanceSettings.self, context) where same(settings.surplusTarget, old) { settings.surplusTarget = new }
         }
-        if goal.name != new { record(.goal, from: old, to: new, removed: false, in: context); goal.name = new }
+        if goal.name != new { record(.goal, from: old, to: new, removed: false, in: context); goal.name = new; goal.addedByHand = true }
     }
 
     static func delete(_ goal: SavingsGoal, in context: ModelContext) {
@@ -216,24 +217,27 @@ extension BudgetCategory {
         let extraGoals = BudgetDuplicates.toDelete(goals.map { .init(id: $0.id, name: $0.name, createdAt: $0.createdAt, addedByHand: $0.addedByHand) }, history: goalHistory, starterNames: [StarterBudget.goalName])
         for line in lines where extraLines.contains(line.id) { context.delete(line); changed = true }
         for goal in goals where extraGoals.contains(goal.id) { context.delete(goal); changed = true }
-        guard !history.isEmpty else { return changed }
-
         let live = Set(lines.filter { !extraLines.contains($0.id) }.map(\.name))
         guard !live.isEmpty else { return changed }
+        // A rename that changed only capitals leaves no record, so another device's entries are matched by the letters.
+        let spelled = Dictionary(live.map { ($0.lowercased(), $0) }, uniquingKeysWith: min)
+        func correction(_ name: String, renamesOnly: Bool = false) -> String? {
+            live.contains(name) ? nil : spelled[name.lowercased()] ?? history.correction(for: name, live: live, renamesOnly: renamesOnly)
+        }
         for tx in transactions where !tx.isDeleted && !tx.isIncome && tx.ledgerScope == "personal" {
-            if let now = history.correction(for: tx.category, live: live) { tx.category = now; changed = true }
+            if let now = correction(tx.category) { tx.category = now; changed = true }
             for name in PurchaseSplit.categories(tx.splitsJSON, scope: "personal") {
-                if let now = history.correction(for: name, live: live) { tx.splitsJSON = PurchaseSplit.renaming(tx.splitsJSON, from: name, to: now); changed = true }
+                if let now = correction(name) { tx.splitsJSON = PurchaseSplit.renaming(tx.splitsJSON, from: name, to: now); changed = true }
             }
         }
         for rule in all(MerchantRule.self, context) where rule.scope == "personal" {
-            if let now = history.correction(for: rule.category, live: live) { rule.category = now; changed = true }
+            if let now = correction(rule.category) { rule.category = now; changed = true }
         }
         for item in all(PauseItem.self, context) {
-            if let name = item.category, let now = history.correction(for: name, live: live) { item.category = now; changed = true }
+            if let name = item.category, let now = correction(name) { item.category = now; changed = true }
         }
         // Renames only: where a deleted line's assignments belong was settled when it was deleted.
-        func renamed(_ name: String) -> String? { history.correction(for: name, live: live, renamesOnly: true) }
+        func renamed(_ name: String) -> String? { correction(name, renamesOnly: true) }
         for allocation in all(NetAllocation.self, context) where namesLine(allocation) {
             if let now = renamed(allocation.target) { allocation.target = now; changed = true }
         }

@@ -130,12 +130,14 @@ struct AffordView: View {
         let calendar = Calendar.current, iso = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()   // UTC by default: "today" would be tomorrow after 5 PM Pacific
         let monthSpend = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && $0.date < calendar.endOfDay(for: now) && !$0.undoesPurchase(before: calendar.startOfMonth(for: now)) }
         let goal = goals.main(lineChanges.history(.goal))
+        // The service takes a limited summary: in a very long budget, the lines that matter least to the answer are left out.
+        let largest = categories.sorted { ($0.monthlyLimit, $1.name) > ($1.monthlyLimit, $0.name) }
         let facts = facts, safe = SafeToSpend.compute(entries: facts.entries, lines: facts.lines, funding: facts.funding, now: now)
         return AskContext(
             today: now.formatted(iso), safeToSpendToday: safe.safeToday, dailyAllowance: safe.dailyAllowance,
             flexibleLeftThisMonth: safe.flexibleHere, flexibleLeftInPlan: safe.flexibleLeft, planStillWaitingForPay: safe.awaitingPay, wentPastPlan: safe.beyondPlan, daysLeftInMonth: safe.daysLeft, monthlyPlan: categories.reduce(0) { $0 + $1.monthlyLimit },
-            flexibleCategories: categories.filter(\.isFlexible).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
-            bills: categories.compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
+            flexibleCategories: largest.filter(\.isFlexible).prefix(35).sorted { $0.name < $1.name }.map { c in .init(name: c.name, planned: c.monthlyLimit, spentThisMonth: monthSpend.filter { $0.category == c.name }.total) },
+            bills: largest.filter { $0.dueDay != nil }.prefix(35).compactMap { c in c.dueDay.map { .init(name: c.name, amount: c.monthlyLimit, dueDay: $0) } }.sorted { $0.dueDay < $1.dueDay },
             forecast: facts.forecast.map { .init(month: $0.monthStart.formatted(.dateTime.year().month(.twoDigits)), stillHereFromEarlier: $0.carriedIn, receivedNet: $0.receivedNet, planned: $0.planned, stillNeeded: $0.stillNeeded, receivedLeftAfterPlan: max(0, $0.cumulative), bookedNotReceived: $0.expectedNet) },
             peaceNumber: goal.map { .init(saved: $0.saved, target: $0.target) },
             purchase: .init(description: description, amount: amount, month: targetMonth.formatted(.dateTime.year().month(.twoDigits))),

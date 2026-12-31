@@ -261,10 +261,11 @@ enum Reminders {
     @MainActor static func reschedule(context: ModelContext, now: Date = .now) async {
         let center = UNUserNotificationCenter.current()
         let ours = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
+        // Asked for before anything is read: while waiting, a sync can delete a record that's been read already.
+        let status = await center.notificationSettings().authorizationStatus
         let paused = ((try? context.fetch(FetchDescriptor<PauseItem>())) ?? []).filter { $0.status == PausePolicy.Status.waiting.rawValue }.map { (id: $0.id, title: $0.title, amount: $0.amount, addedAt: $0.addedAt) }
         guard let settings = FinanceSettings.pick((try? context.fetch(FetchDescriptor<FinanceSettings>())) ?? []),
               settings.remindBills || settings.remindNet || settings.remindTaxes || settings.remindWeekly || !paused.isEmpty else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
-        let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
 
         let transactions = (try? context.fetch(FetchDescriptor<Transaction>())) ?? []
@@ -280,7 +281,7 @@ enum Reminders {
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }
-        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile,
+        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile(for: year),
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                                      paidState: yearPayments.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: 0, now: now)
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
