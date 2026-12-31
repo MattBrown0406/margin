@@ -205,6 +205,9 @@ import Testing
         for (balance, paid) in [(1200.0, 0.0), (1400, 1080)] { #expect(FundBalance.typed(balance, was: 120, entries: [], paid: low?.paid ?? [:], asOf: low?.asOf, now: rD(2026, 12, 5), calendar: rc)?.paid == ["2026-12": paid]) }
         let bought = rS(126, "Trip", rD(2026, 12, 1)), back = rS(-126, "Trip", rD(2026, 12, 3)), off = FundBalance.typed(474, was: 600, entries: [bought], paid: [:], asOf: nil, now: rD(2026, 12, 3), calendar: rc)
         #expect(off?.paid == ["2026-12": 126])
+        // Mistyped and put right the day of the purchase: the fund paid for just that.
+        let wrong = FundBalance.typed(60, was: 700, entries: [bought], paid: [:], asOf: nil, now: rD(2026, 12, 1), calendar: rc)
+        #expect(wrong?.paid == ["2026-12": 640]); #expect(FundBalance.typed(574, was: 60, entries: [bought], paid: wrong?.paid ?? [:], asOf: wrong?.asOf, now: rD(2026, 12, 1), calendar: rc)?.paid == ["2026-12": 126])
         // The same when another purchase, and its refund, were typed in between.
         let lens = rS(78, "Trip", rD(2026, 12, 5)), again = rS(-78, "Trip", rD(2026, 12, 7)), less = FundBalance.typed(396, was: 474, entries: [bought, back, lens], paid: off?.paid ?? [:], asOf: off?.asOf, now: rD(2026, 12, 5), calendar: rc)
         let up = FundBalance.typed(474, was: 396, entries: [bought, back, lens, again], paid: less?.paid ?? [:], asOf: less?.asOf, now: rD(2026, 12, 7), calendar: rc)

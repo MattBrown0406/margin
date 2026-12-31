@@ -234,6 +234,9 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         #expect(plan.trims.map(\.newAmount) == [100, 150])
         #expect(plan.stillShort == 0)
         #expect(LeanPlan.suggest(short: 400, monthsAway: 0, lines: [line("Dining", 200, used: 150, 2), line("Fun", 300, used: 100, 1)]).stillShort == 150)
+        // Everyday lines share a pot: another one went over, so only $100 of Fun's $200 is still there.
+        let fun = LeanLine(id: UUID(), name: "Fun", planned: 200, used: 0, isEveryday: true), over = LeanPlan.suggest(short: 200, monthsAway: 0, lines: [fun], everydayLeft: 100)
+        #expect(over.trims.first?.trim == 100 && over.stillShort == 100)
         #expect(LeanPlan.suggest(short: 10, monthsAway: 0, lines: [line("Dining", 200, used: 260, 1)]).trims.isEmpty)
     }
     @Test func aLaterShortMonthSpreadsTheTrim() {

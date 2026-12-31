@@ -176,6 +176,14 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         else { try Self.apply(.delete("Gym", "Fun"), a); try Self.drop({ ids.contains($0.id) }, a) }
         let now = Self.total(try a.carry()) - Self.total(start); #expect(abs(now - more) < 0.02, "\(now) not \(more)")
     }
+    /// The same fund put in the same other one on both devices: what was in it came along once, next month as well.
+    @Test(arguments: 1...6) func theSameMergeOnBothCountsOnce(seed: Int) throws {
+        var r = Rng2(s: UInt64(seed) &* 0x9E3779B97F4A7C15 | 1); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        _ = try Self.sync(a, one, Base()); let base = try Self.sync(a, b, Base()), next = Calendar.books.date(byAdding: .month, value: 1, to: Calendar.books.startOfMonth(for: .now))!
+        for device in [a, b, one] { try Self.apply(.delete("Car", "Trip"), device) }
+        _ = try Self.sync(a, b, base); try a.tidy(); try b.tidy(); #expect(Self.close(try a.carry(), try b.carry())); #expect(abs(Self.total(try a.carry()) - Self.total(try one.carry())) < 0.02)
+        #expect(abs(Self.total(NetAssignment.carry(in: a.context, now: next)) - Self.total(NetAssignment.carry(in: one.context, now: next))) < 0.02)
+    }
     /// Edits both devices know of already count once, when each then makes one of its own.
     nonisolated private static let after: [(name: String, first: [Op], a: [Op], b: [Op])] = [
         ("a balance typed", [.typed("Home", 2000)], [.amount("Food", 700)], [.amount("Fun", 200)]),

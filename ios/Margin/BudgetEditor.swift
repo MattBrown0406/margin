@@ -141,7 +141,7 @@ extension BudgetCategory {
         // Where a deleted fund's balance went is in the other's now: not something new.
         if !gone.isEmpty {
             // If the balances were brought up to date for that, they have what the plan or a refund had put in either fund, too.
-            let raised = after.balancesAt.filter { before.balancesAt[$0.key] != $0.value }.keys, refunded = raised.isEmpty ? [:] : NetCarry.carry(before, checkpoints: points, ended: ended, now: now).refunded
+            let raised = after.balancesAt.filter { abs($0.value.timeIntervalSince(before.balancesAt[$0.key] ?? .distantPast)) > 1 }.keys, refunded = raised.isEmpty ? [:] : NetCarry.carry(before, checkpoints: points, ended: ended, now: now).refunded
             for name in raised { for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name, refunded: refunded[name] ?? 0) } }
             begun.own = after.own(since: key); begun.typedAt = after.balancesAt
         }
@@ -308,19 +308,24 @@ extension BudgetCategory {
     /// Before one fund becomes part of another. Its purchases come along, and go by when the other's balance was typed. If that wouldn't be
     /// true of all of them, both balances are made to show what's in each fund now, worked out a month at a time (`NetCarry`).
     private static func bringUpToDate(_ line: BudgetCategory, _ other: BudgetCategory, in context: ModelContext) {
+        // Whoever typed one of the balances didn't vouch for the other.
+        let partly = [line, other].contains { ($0.fundBalanceDate == nil && $0.fundBalance > 0.005) || FundBalance.isPartlyTyped($0.fundBalanceDate) }
+        defer { if partly { other.fundBalanceDate = other.fundBalanceDate.map(FundBalance.partlyTyped) } }
         func isShown(_ entry: LedgerEntry, in fund: BudgetCategory) -> Bool { fund.fundBalanceDate.map { entry.date < $0 } ?? false }
         let calendar = Calendar.books, today = calendar.startOfDay(for: .now), tomorrow = calendar.endOfDay(for: .now), month = calendar.startOfMonth(for: .now), key = calendar.monthKey(for: .now)
         let entries = plannedEntries(context).matchingRefunds(calendar: calendar).filter { $0.isPersonalExpense && $0.date < tomorrow }
         func purchases(of fund: BudgetCategory) -> [LedgerEntry] { let plan = fund.planLine; return entries.filter { $0.category == fund.name && plan.planned(in: calendar.monthKey(for: $0.date)).isFund } }
-        guard purchases(of: line).contains(where: { isShown($0, in: line) != isShown($0, in: other) }) else { return }
+        guard (partly && other.fundBalanceDate != nil) || purchases(of: line).contains(where: { isShown($0, in: line) != isShown($0, in: other) }) else { return }
         let carry = NetAssignment.carry(in: context), lines = all(BudgetCategory.self, context), goals = all(SavingsGoal.self, context), saves = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue]
+        var short = 0.0
         for fund in [line, other] {
             let name = fund.name, mine = purchases(of: fund), unseen = mine.filter { !isShown($0, in: fund) }
-            guard !unseen.isEmpty else { continue }
             let put = all(NetAllocation.self, context).filter { isThisMonth($0) && saves.contains($0.kind) && $0.target == name }.reduce(0) { $0 + $1.amount }
             let recent = mine.filter { $0.date >= month && !$0.undoesPurchase(before: month) }, refunded = carry.refunded[name] ?? 0
             // What it paid of this month's purchases, and what that leaves in it.
-            let pays = min(max(0, recent.total), max(0, (carry.canPay[name] ?? 0) + put)), before = min(fund.fundPaid[key] ?? 0, recent.filter { $0.amount > 0 && isShown($0, in: fund) }.total)
+            let pays = min(max(0, recent.total), max(0, (carry.canPay[name] ?? 0) + put)); short += max(0, recent.total) - pays
+            guard !unseen.isEmpty else { continue }
+            let before = min(fund.fundPaid[key] ?? 0, recent.filter { $0.amount > 0 && isShown($0, in: fund) }.total)
             let most = fund.fundBalance + (carry.unmoved[name] ?? 0) - unseen.filter { $0.amount < 0 }.total, least = max(0, fund.fundBalance - unseen.filter { $0.amount > 0 }.total)
             let has = max(least, min(most, (carry.held[name] ?? 0) + put - pays)), more = pays - before
             // The rest of what the balance comes down by, it paid in earlier months.
@@ -329,6 +334,13 @@ extension BudgetCategory {
                 let part = min(entry.amount, rest); rest -= part; paid[calendar.monthKey(for: entry.date), default: 0] += part
             }
             fund.fundPaid = paid.mapValues { ($0 * 100).rounded() / 100 }; addToFundOrGoal(name, amount: ((has - fund.fundBalance) * 100).rounded() / 100, categories: lines, goals: goals)
+        }
+        if partly {
+            // Gone by the months, they're one from the start of this one: each can pay what the other was short of.
+            for fund in [line, other] where short > 0.005 {
+                let part = min(short, fund.fundBalance); short -= part
+                addToFundOrGoal(fund.name, amount: -part, categories: lines, goals: goals); fund.fundPaid[key] = (((fund.fundPaid[key] ?? 0) + part) * 100).rounded() / 100
+            }
         }
         let hasTodays = [line, other].contains { fund in (fund.fundBalanceDate ?? today) > today || purchases(of: fund).contains { $0.date >= today } }
         other.fundBalanceDate = hasTodays ? tomorrow : today

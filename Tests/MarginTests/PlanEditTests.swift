@@ -461,6 +461,20 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         let after = NetAssignment.carry(in: context, now: month(1)); #expect(abs(total(after) - total(next)) < 0.02); #expect(after.money >= next.money)
         #expect(abs((try left() - after.money) - (leftBefore - next.money)) < 0.02)
     }
+    /// Money assigned to a fund nobody typed a balance for may turn out to be spent on something else, also when a typed one was put with it.
+    @Test(arguments: [true, false]) func mergingDoesntVouchForAFundNobodyTyped(intoTyped: Bool) throws {
+        line("Rent", 1000, .fixed); line("Food", 500); let car = line("Car", 200, .fund, balance: 200), trip = line("Trip", 100, .fund, balance: 100); net(1800, 0)
+        for (target, kind, amount) in [("Rent", "planned", 1000.0), (NetAllocator.flexibleName, "flexible", 500), ("Car", "fund", 200), ("Trip", "fund", 100)] { context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: target, kind: kind, amount: amount)) }
+        func bought(_ amount: Double, _ name: String) { context.insert(Transaction(title: name, amount: amount, date: .now, category: name, ledgerScope: "personal")) }
+        bought(150, "Car"); BudgetEditor.edit(in: context) { car.fundBalance = 50; BudgetEditor.balanceTyped(car, was: 200, in: context) }
+        bought(1000, "Rent"); bought(554, "Food"); try context.save()
+        #expect(abs(total(NetAssignment.carry(in: context, now: month(1))) - 96) < 0.02)
+        BudgetEditor.delete(intoTyped ? trip : car, movingTo: intoTyped ? car : trip, in: context); try context.save()
+        #expect((intoTyped ? car : trip).fundBalance == 150); #expect(abs(total(NetAssignment.carry(in: context, now: month(1))) - 96) < 0.02)
+        // A balance typed after that is the person's word again.
+        let left = intoTyped ? car : trip; BudgetEditor.edit(in: context) { left.fundBalance = 140; BudgetEditor.balanceTyped(left, was: 150, in: context) }
+        #expect(!FundBalance.isPartlyTyped(left.fundBalanceDate)); #expect(abs(total(NetAssignment.carry(in: context, now: month(1))) - 140) < 0.02)
+    }
     /// The same with a bill: what the goal has isn't Safe to Spend once the bill is paid, and doesn't count as put toward the bill.
     @Test func aGoalsMoneyIsntForTheBillItsFundBecame() throws {
         let car = line("Car", 200, .fund); line("Rent", 1000, .fixed); line("Food", 500); net(1700, 0)

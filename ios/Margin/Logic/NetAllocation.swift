@@ -471,7 +471,9 @@ enum NetCarry {
         for pot in pots where balancesAt[pot.name] != nil && !isTax(pot.name) {
             let key = calendar.monthKey(for: thisMonth), new = given(assignedByMonth[key] ?? [], to: pot), more = elsewhere(pot, key)
             // Unless it was typed before the plan was edited: then what it held was worked out with it.
-            if begin == nil || (begin?.point.month != key && (balancesAt[pot.name] ?? month) >= (begin.flatMap { calendar.startOfMonth(key: $0.point.month) } ?? month)) || typedAt[pot.name] != balancesAt[pot.name] || abs((ownNow[pot.name] ?? 0) - (opening[pot.name] ?? 0)) > 0.005 {
+            // (Or it's two funds' that were put together, one of which nobody had typed: that one's part goes by the months.)
+            let isTyped = !FundBalance.isPartlyTyped(balancesAt[pot.name])
+            if begin == nil ? isTyped : (begin?.point.month != key && isTyped && (balancesAt[pot.name] ?? month) >= (begin.flatMap { calendar.startOfMonth(key: $0.point.month) } ?? month)) || typedAt[pot.name] != balancesAt[pot.name] || abs((ownNow[pot.name] ?? 0) - (opening[pot.name] ?? 0)) > 0.005 {
             let typed = (balances[pot.name] ?? 0) - new.planned - new.extra - more + paidBack(pot, only: key)
             let own = (carry.held[pot.name] ?? 0) - more - (carry.unmoved[pot.name] ?? 0), at = balancesAt[pot.name] ?? thisMonth
             // Followed from when it was typed: money put in since, and purchases as far as it could pay for them. A refund goes back to
@@ -512,11 +514,12 @@ enum NetCarry {
             // The balance shows what's left after this month's purchases, not that it paid for all of them.
             func isThisMonths(_ entry: LedgerEntry) -> Bool { entry.date >= thisMonth && !entry.undoesPurchase(before: thisMonth) }
             if outOf(pot, { isThisMonths($0) && reflected($0) }) > 0.005 {
-                let still = min(max(0, balances[pot.name] ?? 0), max(0, outOf(pot) { isThisMonths($0) && !reflected($0) }))
                 // (Below zero, what was put in is still there: the purchases were paid some other way.)
                 // (What came back this month for an earlier month's purchase is taken off what it paid, but it's one of the things it paid with.)
                 let refunded = -(potPurchases[pot.name] ?? []).filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) && reflected($0) && paidByPot($0) }.total
                 let paid = refunded > 0.005 ? min(outOf(pot) { $0.amount > 0 && isThisMonths($0) && reflected($0) }, (fundPaid[pot.name]?[key] ?? 0) + refunded) : paidBack(pot, only: key)
+                // (Nobody vouched for a balance that's only partly typed: what's put in it since pays for all of the month's purchases.)
+                let unpaid = isTyped ? outOf(pot) { isThisMonths($0) && !reflected($0) } : outOf(pot, isThisMonths) - paid, still = min(max(0, balances[pot.name] ?? 0), max(0, unpaid))
                 carry.paysThisMonth[pot.name] = paid + still - new.planned - new.extra + (carry.unmoved[pot.name] ?? 0)
             }
         }
@@ -567,6 +570,11 @@ enum NetCarry {
 
 /// What a fund's balance, typed by hand, says about the purchases and refunds since it was last typed.
 enum FundBalance {
+    /// The date for a balance of two funds that were put together, one of which had none typed: `date`, and not a whole second, as a typed one's
+    /// always is. It shows what's in the fund by the records. Nobody vouched for it, so money that turns out to be gone can be from there.
+    static func partlyTyped(_ date: Date) -> Date { isPartlyTyped(date) ? date : date.addingTimeInterval(-0.5) }
+    static func isPartlyTyped(_ date: Date?) -> Bool { date.map { abs($0.timeIntervalSince1970 - $0.timeIntervalSince1970.rounded()) > 0.25 } ?? false }
+
     /// How much more a fund holds already than its shown balance: what the plan put in it in earlier months, or a refund. A balance typed
     /// higher by that isn't money moved there this month.
     /// - Parameters: held: from `NetCarry`, at the start of the month. given: Net assigned to it this month. entries: its purchases and refunds.
@@ -592,6 +600,7 @@ enum FundBalance {
             let refunds = recent.filter { $0.amount < 0 }, key = calendar.monthKey(for: now), last = asOf.map { calendar.monthKey(for: $0.addingTimeInterval(-1)) } ?? key
             // If it has paid for more than was bought in the month it was last typed in, any refund by then came after that: it's in now, too.
             let before = entries.filter { entry in calendar.monthKey(for: entry.date) == last && entry.date < today && asOf.map { entry.date < $0 } ?? false }
+            func isShown(_ entry: LedgerEntry) -> Bool { asOf.map { entry.date < $0 } ?? false }
             let beyond = max(0, (paid[last] ?? 0) - max(0, before.total)), missed = min(beyond, -before.filter { $0.amount < 0 }.total)
             var returned = min(-refunds.total + missed, max(0, balance - max(0, old - bought.total))), out = old - balance + returned
             func byMonth(_ rows: [LedgerEntry]) -> [(key: String, value: Double)] {
@@ -600,9 +609,9 @@ enum FundBalance {
             for (month, amount) in byMonth(refunds) { let part = min(returned, amount); paid[month, default: 0] -= part; returned -= part }
             if returned > 0.005 { paid[last, default: 0] -= returned }
             for (month, amount) in byMonth(bought) { let part = min(max(0, out), amount); paid[month, default: 0] += part; out -= part }
-            // Raised again by just what it was lowered without a purchase: that was a mistake.
+            // Raised again by just what it was lowered without a purchase: that was a mistake. (Also with one today that it came down for as well.)
             let rise = balance - old
-            if rise > 0.005, refunds.isEmpty, bought.isEmpty, missed < 0.005, abs(beyond - rise) < 0.005 { paid[last, default: 0] -= rise }
+            if rise > 0.005, refunds.isEmpty, bought.allSatisfy(isShown), missed < 0.005, abs(beyond - bought.total - rise) < 0.005 { paid[last, default: 0] -= rise }
             // Lowered with no purchase recorded for it yet: most likely it's on its way (from the bank, or typed next).
             if out > 0.005 { unexplained = out; paid[key, default: 0] += out }
             paid = paid.mapValues { ($0 * 100).rounded() / 100 }

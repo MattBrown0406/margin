@@ -300,9 +300,13 @@ extension NetCarry {
         }
         private func combined(with other: Checkpoint, since base: Step) -> Checkpoint {
             var both = self; both.ownThen = ownThen ?? own; both.typedThen = typedThen ?? typedAt; both.state = state.adding(edits: other.state, since: base.state)
+            let bothEnded = base.own.keys.contains { own[$0] == nil && other.own[$0] == nil }
             for name in Set(base.own.keys).union(other.own.keys) {
                 guard let now = other.own[name] else { both.own[name] = nil; both.typedAt[name] = nil; continue }
-                both.own[name, default: 0] += now - (base.own[name] ?? 0)
+                // Both put the same fund in this one: its balance came along once.
+                let mine = (own[name] ?? 0) - (base.own[name] ?? 0), theirs = now - (base.own[name] ?? 0)
+                if bothEnded, abs(mine - theirs) < 0.005 { continue }
+                both.own[name, default: 0] += theirs
             }
             for (name, at) in other.typedAt where base.typedAt[name] != at { both.typedAt[name] = max(at, both.typedAt[name] ?? at) }
             return both

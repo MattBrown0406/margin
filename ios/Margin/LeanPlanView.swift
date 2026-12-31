@@ -37,9 +37,10 @@ struct LeanPlanView: View {
         // The first month money already received doesn't fully cover. Booked work is mentioned but never counted.
         let short = facts.tracksPay ? CashFlowForecast.firstUncovered(facts.forecast) : nil, waiting = waiting
         let spent = facts.entries.personalSpendingThisMonth(through: .now)
+        let everyday = categories.filter(\.isFlexible), everydayLeft = max(0, everyday.reduce(0) { $0 + $1.monthlyLimit - (spent[$1.name] ?? 0) })
         let suggestion = short.map { month in
             LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.books.monthsBetween(.now, month.monthStart),
-                             lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset) })
+                             lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset, isEveryday: $0.element.isFlexible) }, everydayLeft: everydayLeft)
         }
         let trimmed = categories.filter { LeanPlan.canRestore(current: $0.monthlyLimit, trimmed: $0.leanTrimmedLimit, original: $0.leanOriginalLimit) }
         List {
