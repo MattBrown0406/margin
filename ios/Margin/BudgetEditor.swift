@@ -543,8 +543,9 @@ extension BudgetCategory {
         func given(_ kind: AllocationTarget.Kind) -> Double { put.filter { $0.kind == kind.rawValue }.reduce(0) { $0 + $1.amount } }
         // (What's moved in counts toward the plan first.)
         let planned = given(.fund), extra = given(.extra), before = max(0, planned + extra - moved), extraBefore = max(0, extra - max(0, moved - planned))
-        let recorded = max(0, (NetAssignment.carry(in: context, now: now).canPay[fund.name] ?? 0) + before)
-        return (recorded, recorded - before + max(before, max(planned, fund.monthlyLimit) + extraBefore))
+        // (Less what the balance came down for this month: that's gone.)
+        let recorded = max(0, (NetAssignment.carry(in: context, now: now).canPay[fund.name] ?? 0) + before - max(0, fund.fundPaid[key] ?? 0))
+        return (recorded, recorded + max(0, max(planned, fund.monthlyLimit) + extraBefore - before))
     }
     /// A fund's purchases and refunds, with those of the funds that were put in it: its balance has theirs.
     private static func fundEntries(_ fund: BudgetCategory, in context: ModelContext) -> [LedgerEntry] {

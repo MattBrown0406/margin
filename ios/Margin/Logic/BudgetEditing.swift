@@ -73,7 +73,15 @@ struct LineHistory: Equatable {
     func potNow(for name: String, live: Set<String>) -> String? {
         if let now = lineNow(for: name, live: live) { return now }
         guard change(of: name) == nil else { return current(name) }
-        return all.filter { !$0.removed && $0.to?.caseInsensitiveCompare(name) == .orderedSame }.sorted { ($0.at, $0.from) > ($1.at, $1.from) }.lazy.compactMap { self.current($0.from) }.first
+        // Back through every name it had before.
+        var known: Set<String> = [name.lowercased()], names = [name], ends: String?
+        while !names.isEmpty {
+            let before = all.filter { change in !change.removed && !known.contains(change.from.lowercased()) && names.contains { change.to?.caseInsensitiveCompare($0) == .orderedSame } }
+                .sorted { ($0.at, $0.from) > ($1.at, $1.from) }.map(\.from)
+            for name in before { if let now = lineNow(for: name, live: live) { return now }; ends = ends ?? current(name) }
+            known.formUnion(before.map { $0.lowercased() }); names = before
+        }
+        return ends
     }
 
     /// The live line a name leads to. Two devices can rename one line differently before they sync: iCloud keeps one of the

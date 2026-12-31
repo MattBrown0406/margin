@@ -521,10 +521,23 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         // What's left of this month's plan isn't counted once a balance is typed, until its Net is assigned (README).
         #expect(after <= start - 80 && after >= start - 180); let next = try nextMonth(); #expect(next <= before + 0.02 && next >= before - 20.02, "\(next) not \(before)")
     }
+    /// Lowered to nothing after a purchase, and days later more is bought from it: what it had is gone, so what's moved in then all comes out of Net.
+    @Test(arguments: [60.0, 130], [0.0, 100]) func raisingAFundThatWasSpentToNothing(more: Double, plan: Double) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", plan, .fund); net(1900, 1); buy(1000, "Rent", 1); try context.save()
+        func left(_ on: Date) -> Double { NetAssignment.leftToAssign(in: context, now: on) }
+        func typed(_ balance: Double, moved: Double = 0, _ on: Date) throws {
+            let was = car.fundBalance, here = left(on); car.fundBalance = balance; let put = moved > 0 ? BudgetEditor.recordMoved(moved, to: "Car", left: here, in: context, now: on) : 0
+            BudgetEditor.balanceTyped(car, was: was, moved: put, in: context, now: on); try context.save()
+        }
+        try typed(100, moved: 100, day(2, 1)); buy(100, "Car", on: day(5, 1)); try typed(0, day(5, 1)); buy(more, "Car", on: day(8, 1)); try context.save()
+        let on = day(10, 1), start = left(on), before = total(NetAssignment.carry(in: context, now: month(0))); try typed(50, moved: 50, on)
+        #expect(left(on) <= start - 50 + 0.02, "\(left(on)) from \(start)"); let after = total(NetAssignment.carry(in: context, now: month(0))); #expect(abs(after - before) < 0.02, "\(after) not \(before)")
+    }
     /// Two phones rename a fund differently before they sync, or one renames it and the other puts it in another fund. Its money is there once.
-    @Test(arguments: [(false, false), (true, false), (true, true)]) func changedDifferentlyOnTwoPhones(deleted: Bool, theirs: Bool) throws {
+    @Test(arguments: [(false, false), (true, false), (true, true)], [false, true]) func changedDifferentlyOnTwoPhones(_ other: (deleted: Bool, theirs: Bool), twice: Bool) throws {
+        let (deleted, theirs) = other
         line("Rent", 1000, .fixed); let trip = line("Trip", 100, .fund), car = line("Car", 50, .fund); for back in [2, 1] { net(1250, back); buy(1000, "Rent", back); give(100, trip, back); give(50, car, back) }; net(1200, 0); try context.save()
-        let start = try left(); BudgetEditor.rename(trip, to: "Travel", in: context); try context.save(); #expect(try left() == start)
+        let start = try left(); if twice { BudgetEditor.rename(trip, to: "Travle", in: context) }; BudgetEditor.rename(trip, to: "Travel", in: context); try context.save(); #expect(try left() == start)
         let other = LineChange(kind: .line, from: "Trip", to: deleted ? "Car" : "Holiday", removed: deleted); other.changedAt = .now.addingTimeInterval(60); context.insert(other)
         if deleted { car.fundBalance += trip.fundBalance; context.delete(trip) } else { trip.name = "Holiday" }
         if theirs { for allocation in try all(NetAllocation.self) where allocation.target == "Travel" { allocation.target = "Car" } }; try context.save()
