@@ -468,6 +468,7 @@ enum NetCarry {
             month = next
         }
         // A balance typed since is what the fund holds, whatever the months above made of it.
+        var byMonths = Set<String>()       // only partly typed, and followed from the months
         for pot in pots where balancesAt[pot.name] != nil && !isTax(pot.name) {
             let key = calendar.monthKey(for: thisMonth), new = given(assignedByMonth[key] ?? [], to: pot), more = elsewhere(pot, key)
             // Unless it was typed before the plan was edited: then what it held was worked out with it.
@@ -511,6 +512,7 @@ enum NetCarry {
             carry.held[pot.name] = holds + more + (carry.unmoved[pot.name] ?? 0)
             fromNet[pot.name, default: 0] += taken - fromHere
             }
+            else if !isTyped { byMonths.insert(pot.name) }
             // The balance shows what's left after this month's purchases, not that it paid for all of them.
             func isThisMonths(_ entry: LedgerEntry) -> Bool { entry.date >= thisMonth && !entry.undoesPurchase(before: thisMonth) }
             if outOf(pot, { isThisMonths($0) && reflected($0) }) > 0.005 {
@@ -535,7 +537,8 @@ enum NetCarry {
         for (name, amount) in returned.toPots {
             // A balance typed since the refund has it already.
             let there = -(potPurchases[name] ?? []).filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) && reflected($0) && paidByPot($0) }.total
-            carry.held[name, default: 0] += max(0, amount - there); carry.refunded[name] = max(0, amount - there)
+            // (Not in what the months come to, for one that's followed from them.)
+            carry.held[name, default: 0] += byMonths.contains(name) ? amount : max(0, amount - there); carry.refunded[name] = max(0, amount - there)
             if let pays = carry.paysThisMonth[name] { carry.paysThisMonth[name] = pays + max(0, amount - there) }
         }
         return (start, carry)

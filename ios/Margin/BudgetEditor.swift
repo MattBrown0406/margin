@@ -142,7 +142,8 @@ extension BudgetCategory {
         if !gone.isEmpty {
             // If the balances were brought up to date for that, they have what the plan or a refund had put in either fund, too.
             let raised = after.balancesAt.filter { abs($0.value.timeIntervalSince(before.balancesAt[$0.key] ?? .distantPast)) > 1 }.keys, refunded = raised.isEmpty ? [:] : NetCarry.carry(before, checkpoints: points, ended: ended, now: now).refunded
-            for name in raised { for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name, refunded: refunded[name] ?? 0) } }
+            // (Only partly typed, it's followed from the months, which have the refund.)
+            for name in raised { let byMonths = FundBalance.isPartlyTyped(after.balancesAt[name]); for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name, refunded: byMonths ? 0 : refunded[name] ?? 0) } }
             begun.own = after.own(since: key); begun.typedAt = after.balancesAt
         }
         for line in lines where was[line.id]?.isFund == true && !line.isFund && endedNow(line.name) == .free {

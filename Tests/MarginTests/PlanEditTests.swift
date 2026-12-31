@@ -475,6 +475,15 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         let left = intoTyped ? car : trip; BudgetEditor.edit(in: context) { left.fundBalance = 140; BudgetEditor.balanceTyped(left, was: 150, in: context) }
         #expect(!FundBalance.isPartlyTyped(left.fundBalanceDate)); #expect(abs(total(NetAssignment.carry(in: context, now: month(1))) - 140) < 0.02)
     }
+    /// A refund this month of what one of the funds bought before is in the balance of the two, once: next month too.
+    @Test func mergingAfterARefund() throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 200, .fund, balance: 200), gym = line("Gym", 100, .fund, balance: 50); gym.fundBalanceDate = month(0); net(1200, 1); net(1000, 0)
+        context.insert(Transaction(title: "Tires", amount: 200, date: month(-1).addingTimeInterval(86400 * 10), category: "Car", ledgerScope: "personal"))
+        context.insert(Transaction(title: "Tires", amount: -200, date: .now, category: "Car", ledgerScope: "personal")); try context.save()
+        let next = total(NetAssignment.carry(in: context, now: month(1)))
+        BudgetEditor.delete(car, movingTo: gym, in: context); try context.save()
+        let after = total(NetAssignment.carry(in: context, now: month(1))); #expect(abs(after - next) < 0.02, "\(after) not \(next)")
+    }
     /// The same with a bill: what the goal has isn't Safe to Spend once the bill is paid, and doesn't count as put toward the bill.
     @Test func aGoalsMoneyIsntForTheBillItsFundBecame() throws {
         let car = line("Car", 200, .fund); line("Rent", 1000, .fixed); line("Food", 500); net(1700, 0)

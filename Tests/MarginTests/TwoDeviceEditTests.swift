@@ -179,6 +179,10 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
     /// The same fund put in the same other one on both devices: what was in it came along once, next month as well.
     @Test(arguments: 1...6) func theSameMergeOnBothCountsOnce(seed: Int) throws {
         var r = Rng2(s: UInt64(seed) &* 0x9E3779B97F4A7C15 | 1); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        for (i, name) in ["Car", "Trip", "Car", "Trip"].enumerated() {
+            let fund = a.line(name)!, cost = (fund.fundBalance / 4).rounded(.down); a.context.insert(Transaction(title: "Use \(i)", amount: cost, date: .now, category: name, ledgerScope: "personal"))
+            if (seed + i) % 3 > 0 { try Self.apply(.typed(name, fund.fundBalance - cost), a) }
+        }
         _ = try Self.sync(a, one, Base()); let base = try Self.sync(a, b, Base()), next = Calendar.books.date(byAdding: .month, value: 1, to: Calendar.books.startOfMonth(for: .now))!
         for device in [a, b, one] { try Self.apply(.delete("Car", "Trip"), device) }
         _ = try Self.sync(a, b, base); try a.tidy(); try b.tidy(); #expect(Self.close(try a.carry(), try b.carry())); #expect(abs(Self.total(try a.carry()) - Self.total(try one.carry())) < 0.02)
