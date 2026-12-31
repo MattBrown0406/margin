@@ -22,7 +22,8 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         let tx = Transaction(title: "Shop", amount: amount, date: month(-back).addingTimeInterval(Double(day) * 86_400), category: category, ledgerScope: "personal")
         tx.splitsJSON = PurchaseSplit.encode(split.map { SplitPart(category: $0.0, cents: $0.1) }, scope: "personal"); context.insert(tx); return tx
     }
-    private func net(_ amount: Double, _ back: Int) { context.insert(Transaction(title: "Pay", amount: amount, date: month(-back).addingTimeInterval(86_400), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net")) }
+    /// (This month's on the 1st, so it's here whatever day the tests run.)
+    private func net(_ amount: Double, _ back: Int) { context.insert(Transaction(title: "Pay", amount: amount, date: month(-back).addingTimeInterval(back == 0 ? 0 : 86_400), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net")) }
     private func give(_ amount: Double, _ fund: BudgetCategory, _ back: Int, _ kind: String = "fund") {
         let date = month(-back).addingTimeInterval(9 * 86_400)
         context.insert(NetAllocation(batchID: UUID(), date: date, monthStart: kind == "rollover" ? month(-back - 1) : month(-back), target: fund.name, kind: kind, amount: amount)); fund.fundBalance += amount
@@ -371,6 +372,15 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         if bought > 0 { buy(bought, "Trip", 0, day: 0); BudgetEditor.edit(in: context) { let was = trip.fundBalance; trip.fundBalance -= bought; BudgetEditor.balanceTyped(trip, was: was, in: context) } }
         let before = try left(), kept = BudgetEditor.undo([extra], in: context), stays = max(0, bought - 200)
         #expect(kept == (stays > 0 ? ["Trip": stays] : [:])); #expect(try left() == before + 500 - stays); #expect(trip.fundBalance == max(0, 200 - bought))
+    }
+    /// Net put in the fund by hand and spent isn't there to give back either, whether or not the balance was typed again.
+    @Test(arguments: [0.0, 600, 350], [false, true]) func undoingWhatWasPutInByHandLeavesWhatWasSpent(bought: Double, typed: Bool) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 0, .fund, balance: 200); car.fundBalanceDate = month(-1); net(2650, 0); let start = try left()
+        BudgetEditor.edit(in: context) { car.fundBalance = 600; BudgetEditor.balanceTyped(car, was: 200, in: context); BudgetEditor.recordMoved(400, to: "Car", left: start, in: context) }
+        #expect(try left() == start - 400); if bought > 0 { context.insert(Transaction(title: "Car", amount: bought, date: .now, category: "Car", ledgerScope: "personal")) }
+        if typed, bought > 0 { BudgetEditor.edit(in: context) { car.fundBalance = 600 - bought; BudgetEditor.balanceTyped(car, was: 600, in: context) } }
+        let kept = BudgetEditor.undo(try all(NetAllocation.self), in: context), stays = max(0, 400 - (600 - bought))
+        #expect(kept == (stays > 0 ? ["Car": stays] : [:])); #expect(try left() == start - stays); #expect(car.fundBalance == (typed ? 600 - bought : 600))
     }
     /// Undoing when a goal of the fund's name shares its money, or when neither is there any more.
     @Test func undoingWithAGoalOrNothing() throws {

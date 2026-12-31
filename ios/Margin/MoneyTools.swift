@@ -526,7 +526,7 @@ private struct SteadyPaycheckForm: View {
                   systemImage: plan.coversPlan ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.subheadline).foregroundStyle(plan.coversPlan ? Color.green : Color.marginCoral)
             if facts.usualTaxFromGross >= 1 { Text("The plan includes taxes. Over the last year about \(facts.usualTaxFromGross.money) a month of that came from Gross instead, set aside as jobs paid.").font(.caption).foregroundStyle(.secondary) }
-        } header: { Text("Paycheck") } footer: { Text("Set 0 to use the suggestion: your average monthly Net over the last year, rounded down to $50. A suggested paycheck only counts as money you have once your buffer could pay it. Type an amount to count it now.") }
+        } header: { Text("Paycheck") } footer: { Text("Set 0 to use the suggestion: your average monthly Net over the last year, rounded down to $50. A suggested paycheck only counts as money you have once your buffer could pay it. Type an amount to count it now, or to keep counting it once you’ve moved it out of the buffer.") }
         Section {
             MoneyField(title: "In the buffer today", value: $settings.incomeBuffer)
             if let runway = plan.runwayMonths { LabeledContent("Runway with no new work", value: "\(runway.formatted(.number.precision(.fractionLength(1)))) months") }

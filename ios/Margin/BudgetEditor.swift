@@ -384,16 +384,23 @@ extension BudgetCategory {
         var spent: [String: Double] = [:]
         for allocation in batch where !allocation.isDeleted {
             if [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains(allocation.kind) {
-                if allocation.byHand { takenBack(allocation, in: context) } else {
-                    let name = allocation.target, has = lines.first { $0.isFund && same($0.name, name) }?.fundBalance ?? goals.first { same($0.name, name) }?.saved ?? allocation.amount
-                    let back = (min(allocation.amount, max(0, has)) * 100).rounded() / 100, rest = ((allocation.amount - back) * 100).rounded() / 100
-                    addToFundOrGoal(name, amount: -back, categories: lines, goals: goals)
+                if allocation.paidOut { takenBack(allocation, in: context) } else {
+                    let name = allocation.target, fund = lines.first { $0.isFund && same($0.name, name) }
+                    // (A balance typed by hand stays as typed, so what was bought since comes off here.)
+                    let since = allocation.byHand && fund != nil ? boughtSinceTyped(fund!, context) : 0
+                    let has = fund?.fundBalance ?? goals.first { same($0.name, name) }?.saved ?? allocation.amount
+                    let back = (min(allocation.amount, max(0, has - since)) * 100).rounded() / 100, rest = ((allocation.amount - back) * 100).rounded() / 100
+                    if !allocation.byHand { addToFundOrGoal(name, amount: -back, categories: lines, goals: goals) }
                     if rest > 0.005 { allocation.amount = rest; spent[name, default: 0] += rest; continue }
                 }
             }
             context.delete(allocation)
         }
         return spent
+    }
+    private static func boughtSinceTyped(_ fund: BudgetCategory, _ context: ModelContext) -> Double {
+        let typed = fund.fundBalanceDate ?? Calendar.books.startOfMonth(for: .now), tomorrow = Calendar.books.endOfDay(for: .now)
+        return max(0, all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && same($0.category, fund.name) && $0.date >= typed && $0.date < tomorrow }.total)
     }
     /// Net put in a fund by hand is free to assign again; the balance stays as typed. What the fund paid with it, it didn't pay after all.
     static func takenBack(_ allocation: NetAllocation, in context: ModelContext) {

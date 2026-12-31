@@ -255,8 +255,11 @@ enum NetCarry {
             for pot in pots {
                 // What its balance was raised by since, other than by Net. A new pot has all it says it has.
                 let change = (ownNow[pot.name] ?? 0) - (opening[pot.name] ?? -past.recorded(pot.name)), there = isTax(pot.name) ? change : max(0, change), more = elsewhere(pot, firstKey)
-                carry.held[pot.name, default: 0] += there + more; inPots += there + more; fromNet[pot.name, default: 0] += rolled(pot, firstKey)
-                if there > 0.005 { carry.counted[pot.name, default: 0] += there; byHandLeft[pot.name, default: 0] += there; kept.insert(pot.name) }
+                // As far as the plan had put money in it already, a higher balance only shows that. It's in the pot now, not in the account.
+                let shown = isTax(pot.name) ? 0 : min(there, max(0, carry.unmoved[pot.name] ?? 0)), from = min(shown, max(0, account))
+                if shown > 0 { carry.unmoved[pot.name, default: 0] -= shown; account -= from }
+                carry.held[pot.name, default: 0] += there - shown + more; inPots += there - shown + from + more; fromNet[pot.name, default: 0] += rolled(pot, firstKey)
+                if there > 0.005 { carry.counted[pot.name, default: 0] += there; byHandLeft[pot.name, default: 0] += there - shown; kept.insert(pot.name) }
             }
         } else {
         for pot in pots {
