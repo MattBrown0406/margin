@@ -70,20 +70,29 @@ struct DeletedLine: Equatable {
     var entriesNow: String? = nil
     /// The purchases (and refunds) that moved, by day ("2026-11-03").
     var moved: [String: [Double]] = [:]
+    /// By day, how much of a former fund's purchases was paid with money that never was Net received here.
+    var covered: [String: Double] = [:]
 }
 
 extension Array where Element == LedgerEntry {
     /// The entries as the months gone by saw them: what a deleted line had is its own again.
     func asPlanned(_ deleted: [DeletedLine], calendar: Calendar = .books) -> [LedgerEntry] {
-        let deleted = deleted.filter { $0.entriesNow != nil && !$0.moved.isEmpty }
+        let deleted = deleted.filter { ($0.entriesNow != nil && !$0.moved.isEmpty) || !$0.covered.isEmpty }
         guard !deleted.isEmpty else { return self }
         // Refunds are matched to purchases where both are now; a refund of a purchase that moves back still knows what it undid.
         var entries = matchingRefunds(calendar: calendar)
-        let names = Set(deleted.compactMap { $0.entriesNow?.lowercased() })
+        let names = Set(deleted.map { ($0.entriesNow ?? $0.line.name).lowercased() })
         var byDay = Dictionary(grouping: entries.indices.filter { entries[$0].isPersonalExpense && names.contains(entries[$0].category.lowercased()) }) { entries[$0].category.lowercased() + calendar.dayKey(for: entries[$0].date) }
         for gone in deleted {
-            for (day, amounts) in gone.moved {
-                let key = (gone.entriesNow ?? "").lowercased() + day
+            let now = (gone.entriesNow ?? gone.line.name).lowercased()
+            for (day, amount) in gone.covered {
+                var left = amount
+                for index in byDay[now + day] ?? [] where left > 0.005 && entries[index].amount > 0 {
+                    let part = Swift.min(left, entries[index].amount); entries[index].amount -= part; left -= part
+                }
+            }
+            for (day, amounts) in gone.moved where gone.entriesNow != nil {
+                let key = now + day
                 for amount in amounts {
                     // One that was deleted, changed or moved elsewhere since isn't found, and stays as it is.
                     if let found = byDay[key]?.firstIndex(where: { abs(entries[$0].amount - amount) < 0.005 }), let index = byDay[key]?.remove(at: found) { entries[index].category = gone.line.name; continue }

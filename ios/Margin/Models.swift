@@ -171,6 +171,8 @@ extension Array where Element == MileageTrip {
     var pastPlansJSON: String?
     /// Which of its purchases in those months are under another line now (`DeletedLine.moved`).
     var movedEntriesJSON: String?
+    /// How much of a former fund's purchases its own money paid for (`DeletedLine.covered`).
+    var coveredJSON: String?
 
     init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
         self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
@@ -179,6 +181,10 @@ extension Array where Element == MileageTrip {
 }
 
 extension LineChange {
+    var covered: [String: Double] {
+        get { coveredJSON.flatMap { try? JSONDecoder().decode([String: Double].self, from: Data($0.utf8)) } ?? [:] }
+        set { coveredJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
+    }
     var movedEntries: [String: [Double]] {
         get { movedEntriesJSON.flatMap { try? JSONDecoder().decode([String: [Double]].self, from: Data($0.utf8)) } ?? [:] }
         set { movedEntriesJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
@@ -196,7 +202,7 @@ extension Array where Element == LineChange {
     func deletedLines() -> [DeletedLine] {
         let history = history()
         return Dictionary(grouping: self) { $0.fromName.lowercased() }.values.compactMap(\.planned).map {
-            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries)
+            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries, covered: $0.covered)
         }.sorted { $0.line.name < $1.line.name }
     }
     func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }

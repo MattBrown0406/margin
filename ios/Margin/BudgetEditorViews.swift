@@ -226,6 +226,7 @@ struct LineEditView: View {
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
         let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
+        let leftBefore = line?.isFund == true && kind != .fund ? NetAssignment.carry(in: context).money : nil
         if let line {
             BudgetEditor.rename(line, to: new, in: context)
             if abs(line.monthlyLimit - planned) > 0.004 || line.kind != kind || line.dueDay != (kind == .fixed && hasDueDay ? dueDay : nil) { BudgetEditor.keepPast(of: line) }
@@ -253,7 +254,7 @@ struct LineEditView: View {
                 if saved.fundTarget == 0 { saved.fundTarget = goal.target } else { goal.target = saved.fundTarget }
             }
         }
-        if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
+        if let before { BudgetEditor.kindChanged(saved, from: before, leftBefore: leftBefore, in: context) }
         if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
         if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]

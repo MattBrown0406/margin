@@ -72,8 +72,10 @@ enum Affordability {
             else {
                 let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
                 over[category] = beyond
-                if let bill = nextByName[category], let due = bill.dueDay, !bill.isFlexible, !bill.isFund {
-                    let early = min(beyond, bill.monthlyLimit, BillPayments.early(category, dueDay: due, planned: bill.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
+                if let bill = nextByName[category], !bill.isFlexible, !bill.isFund {
+                    // By the bill as it is next month or as it was when it was paid: a new amount or due day doesn't make it unpaid.
+                    let paid = [bill, line].compactMap { bill in bill.dueDay.map { BillPayments.early(category, dueDay: $0, planned: bill.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar) } }.max() ?? 0
+                    let early = min(beyond, bill.monthlyLimit, paid)
                     if early > halfCent { prepaid[category] = early; over[category] = beyond - early }
                 }
             }

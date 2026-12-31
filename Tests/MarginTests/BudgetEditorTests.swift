@@ -295,6 +295,52 @@ import Testing
         let text = String(decoding: XLSXExporter.makeWorkbook(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), trips: [], bookings: [], reportMonth: month(-1).addingTimeInterval(20 * 86_400)), as: UTF8.self)
         for expected in ["Deleted since", "<v>321.0</v>", "<v>21.0</v>", "<v>1057.0</v>"] { #expect(text.contains(expected), "\(expected)") }
     }
+    private enum FundEnd: String, CaseIterable { case deleted, intoBill, intoEveryday, intoFund, becomesBill, becomesEveryday }
+    /// However a fund ends, no money is lost: what it held is free again, in another fund, or still in the goal of its name.
+    @Test(arguments: FundEnd.allCases.map(\.rawValue), [false, true]) func aFundsMoneyIsNeverLost(end: String, hasGoal: Bool) throws {
+        let end = try #require(FundEnd(rawValue: end))
+        for repair in [0.0, 500, 1200, 1700] { for assigned in [false, true] { for opening in [0.0, 2000] { for typed in [false, true] {
+            for record in try all(BudgetCategory.self) { context.delete(record) }
+            for record in try all(Transaction.self) { context.delete(record) }
+            for record in try all(NetAllocation.self) { context.delete(record) }
+            for record in try all(LineChange.self) { context.delete(record) }
+            for record in try all(SavingsGoal.self) { context.delete(record) }
+            let rent = used("Rent", 3000, kind: .fixed), food = used("Food", 2000), car = used("Car", 200, kind: .fund), trip = used("Trip", 100, kind: .fund)
+            paid(5500, [("Rent", 3000), ("Food", 2000)])
+            if repair > 0 { context.insert(Transaction(title: "Garage", amount: repair, date: month(-1).addingTimeInterval(9 * 86_400), category: "Car", ledgerScope: "personal")) }
+            if assigned { for back in 1...6 { _ = assign(200, "Car", .fund, monthsAgo: back); _ = assign(100, "Trip", .fund, monthsAgo: back) }; trip.fundBalance = 600; car.fundBalance = 1200 + opening } else { car.fundBalance = opening }
+            if typed, opening > 0 { car.fundBalance = max(0, opening + 1200 - repair); car.fundBalanceDate = month(0).addingTimeInterval(-86_400); car.fundPaid = [Calendar.books.monthKey(for: month(-1)): repair] }
+            if hasGoal { context.insert(SavingsGoal(name: "Car", target: 5000, saved: car.fundBalance, targetDate: .now)) }
+            try context.save()
+            let before = try carried(), what = "\(end), goal \(hasGoal), repair \(repair), assigned \(assigned), opening \(opening), typed \(typed)"
+            func total(_ carry: NetCarry.Carry) -> Double { carry.money + carry.unspent + carry.held.values.reduce(0, +) }
+            switch end {
+            case .deleted: BudgetEditor.delete(car, movingTo: nil, in: context)
+            case .intoBill: BudgetEditor.delete(car, movingTo: rent, in: context)
+            case .intoEveryday: BudgetEditor.delete(car, movingTo: food, in: context)
+            case .intoFund: BudgetEditor.delete(car, movingTo: trip, in: context)
+            case .becomesBill, .becomesEveryday:
+                BudgetEditor.keepPast(of: car); car.isFund = false; car.isFlexible = end == .becomesEveryday
+                BudgetEditor.kindChanged(car, from: .fund, leftBefore: before.money, in: context)
+            }
+            try context.save()
+            let after = try carried(), note = "\(what): \(after.money) \(after.unspent) \(after.held), was \(before.money) \(before.unspent) \(before.held)"
+            if hasGoal { #expect(abs(after.money - before.money) < 0.011, "\(note)") }
+            else { #expect(after.money >= before.money - 0.011, "\(note)") }
+            if opening == 0, !hasGoal { #expect(abs(total(after) - total(before)) < 0.011, "\(note)") }
+            #expect(abs((after.held["Trip"] ?? 0) - (before.held["Trip"] ?? 0)) < 0.011 || end == .intoFund, "\(note)")
+            #expect(after.money <= 6 * 500 - (opening == 0 ? repair : 0) + 0.011, "\(note)")
+        } } } }
+    }
+    @Test func editingABillPaidEarlyLeavesItPaid() throws {
+        let rent = used("Rent", 1000, kind: .fixed); _ = used("Food", 500); rent.dueDay = 2
+        paid(5000, [("Food", 500)])
+        for back in 1...7 { context.insert(Transaction(title: "Rent", amount: 1000, date: month(-back + 1).addingTimeInterval(-2 * 86_400), category: "Rent", ledgerScope: "personal")) }
+        try context.save()
+        #expect(try carried().paidAhead == ["Rent": 1000])
+        BudgetEditor.keepPast(of: rent); rent.dueDay = 15; rent.monthlyLimit = 2100; try context.save()
+        #expect(try carried().paidAhead == ["Rent": 1000])
+    }
     /// What the plan put in a fund wasn't spent: deleting the fund frees it.
     @Test func aDeletedFundsMoneyIsFreeAgain() throws {
         _ = used("Rent", 3000, kind: .fixed); let car = used("Car", 500, kind: .fund), trip = used("Trip", 100, kind: .fund)

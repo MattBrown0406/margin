@@ -95,9 +95,59 @@ extension BudgetCategory {
         guard let kept else { return }
         let plan = [PastPlan](stored: kept.pastPlansJSON), used = Set(all(LineChange.self, context).map { $0.fromName.lowercased() } + all(BudgetCategory.self, context).map { $0.name.lowercased() })
         if kept.toName == nil { kept.movedEntries = entriesByDay(name, in: plan, context); kept.toName = name }     // its entries are the new line's now
-        let own = "\(kept.fromName) (until \(plan.last?.through ?? ""))"
-        kept.fromName = (1...).lazy.map { $0 == 1 ? own : "\(own) \($0)" }.first { !used.contains($0.lowercased()) } ?? own
+        kept.fromName = nameOfItsOwn(kept.fromName, until: plan.last?.through ?? "", used: used)
         for allocation in all(NetAllocation.self, context) where !isThisMonth(allocation) && paidForALine(allocation) && same(allocation.target, name) { allocation.target = kept.fromName }
+    }
+    private static func nameOfItsOwn(_ name: String, until month: String, used: Set<String>) -> String {
+        let own = "\(name) (until \(month))"
+        return (1...).lazy.map { $0 == 1 ? own : "\(own) \($0)" }.first { !used.contains($0.lowercased()) } ?? own
+    }
+    /// A plan without what it put in a fund.
+    private static func withoutFund(_ plan: [PastPlan]) -> [PastPlan] { plan.map { var then = $0; if then.isFund { then.limit = 0 }; return then } }
+
+    /// A line stopped being a fund, and no other fund took its money: what earlier months put in it is free again, and its purchases
+    /// were spending like any other. That never leaves less to assign than before. If a goal goes on holding the money, not more either.
+    /// - Parameters: name: what its entries are under now. before: what was left to assign from earlier months while it was a fund.
+    ///   record: the line's own deletion, if it was deleted. purchases: the fund's (`fundPurchases`).
+    private static func settleFund(_ name: String, before: Double, purchases days: [String: Double], keptBy goal: String?, record: LineChange?, in context: ModelContext, now: Date = .now) {
+        let calendar = Calendar.books, thisMonth = calendar.startOfMonth(for: now)
+        guard let last = lastMonth(now), let lastStart = calendar.startOfMonth(key: last) else { return }
+        func off() -> Double { ((NetAssignment.carry(in: context, now: now).money - before) * 100).rounded() / 100 }
+        var difference = off()
+        if difference < -0.005 {
+            // The fund had money of its own (a balance from before Net was recorded here), and that paid.
+            var covered: [String: Double] = [:], change = record
+            for _ in 0..<4 where difference < -0.005 {
+                var left = -difference
+                for (day, spent) in days.sorted(by: { $0.key > $1.key }) where left > 0.005 {
+                    let part = min(left, spent - (covered[day] ?? 0)); guard part > 0.005 else { continue }
+                    covered[day, default: 0] += part; left -= part
+                }
+                if change == nil {
+                    let used = Set(all(LineChange.self, context).map { $0.fromName.lowercased() } + all(BudgetCategory.self, context).map { $0.name.lowercased() })
+                    let new = LineChange(kind: .line, from: nameOfItsOwn(name, until: last, used: used), to: name, removed: true); context.insert(new); change = new
+                }
+                if change?.pastPlansJSON == nil { change?.pastPlansJSON = [PastPlan(through: last, line: PlanLine(name: name, monthlyLimit: 0, isFlexible: false, isFund: true))].stored }
+                change?.covered = covered.mapValues { ($0 * 100).rounded() / 100 }
+                difference = off()
+            }
+        }
+        guard let goal, difference > 0.005 else { return }
+        let still = NetAllocation(batchID: UUID(), date: thisMonth.addingTimeInterval(-43_200), monthStart: lastStart, target: goal, kind: AllocationTarget.Kind.extra.rawValue, amount: difference)
+        still.byHand = true; context.insert(still)
+        for _ in 0..<4 { difference = off(); if abs(difference) < 0.005 { break }; still.amount = max(0, ((still.amount + difference) * 100).rounded() / 100) }
+    }
+    /// What was bought from a fund in earlier months, by day.
+    private static func fundPurchases(_ name: String, plan: [PastPlan], _ context: ModelContext) -> [String: Double] {
+        let calendar = Calendar.books
+        return Dictionary(plannedEntries(context).filter { entry in
+            guard entry.isPersonalExpense, entry.amount > 0, same(entry.category, name) else { return false }
+            return plan.first { $0.through >= calendar.monthKey(for: entry.date) }?.isFund == true
+        }.map { (calendar.dayKey(for: $0.date), $0.amount) }, uniquingKeysWith: +)
+    }
+    /// Net given to a fund in earlier months, which its own plan or an extra put there.
+    private static func putInFund(_ allocation: NetAllocation, _ name: String) -> Bool {
+        !isThisMonth(allocation) && [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains(allocation.kind) && same(allocation.target, name)
     }
     private static func paidForALine(_ allocation: NetAllocation) -> Bool { [AllocationTarget.Kind.bill.rawValue, AllocationTarget.Kind.planned.rawValue].contains(allocation.kind) }
     /// A new line takes over whatever is still saved under its name, however that was capitalized.
@@ -107,13 +157,14 @@ extension BudgetCategory {
         for other in used where same(other, name) && other != name { moveEntries(from: other, to: name, in: context) }
     }
     /// - Parameter past: what a deleted line planned. moved: the entries it had then that go to `new`.
-    private static func record(_ kind: LineChangeInfo.Kind, from old: String, to new: String?, removed: Bool, past: [PastPlan] = [], moved: [String: [Double]] = [:], in context: ModelContext) {
+    @discardableResult private static func record(_ kind: LineChangeInfo.Kind, from old: String, to new: String?, removed: Bool, past: [PastPlan] = [], moved: [String: [Double]] = [:], in context: ModelContext) -> LineChange? {
         if let new, !removed { forget(kind, new, in: context) }
-        if let new, same(old, new) { return }     // only the capitals changed
+        if let new, same(old, new) { return nil }     // only the capitals changed
         forget(kind, old, in: context)
         let change = LineChange(kind: kind, from: old, to: new, removed: removed)
         change.pastPlansJSON = past.stored; change.movedEntries = moved
         context.insert(change)
+        return change
     }
 
     /// Every entry, under the line it was made for. A fund didn't pay for those it only took over from a deleted bill.
@@ -169,11 +220,18 @@ extension BudgetCategory {
         let goalKeepsIt = line.isFund && goals.contains { same($0.name, name) }
         let movesBalance = line.isFund && !goalKeepsIt && destination?.isFund == true
         // What it planned in earlier months stays part of them, with the entries it had then. What was put in a fund is in the one its
-        // money moves to, and free again if it doesn't.
+        // money moves to, and free again if it doesn't (`settleFund`).
+        let before = line.isFund && !movesBalance ? NetAssignment.carry(in: context).money : nil
         var past = pastPlans(of: line)
-        if line.isFund, !goalKeepsIt {
-            if movesBalance, let destination { destination.pastPlansJSON = PastPlan.adding(past.map { var then = $0; if !then.isFund { then.limit = 0 }; return then }, to: destination.planLine).stored }
-            past = past.contains { !$0.isFund } ? past.map { var then = $0; if then.isFund { then.limit = 0 }; return then } : []
+        let bought = before == nil ? [:] : fundPurchases(name, plan: past, context)
+        if line.isFund {
+            if movesBalance, let destination {
+                destination.pastPlansJSON = PastPlan.adding(past.map { var then = $0; if !then.isFund { then.limit = 0 }; return then }, to: destination.planLine).stored
+                for allocation in all(NetAllocation.self, context) where putInFund(allocation, name) || (allocation.kind == AllocationKinds.rollover && same(allocation.target, name)) { allocation.target = destination.name }
+            } else {
+                for allocation in all(NetAllocation.self, context) where putInFund(allocation, name) { context.delete(allocation) }
+            }
+            past = past.contains { !$0.isFund } ? withoutFund(past) : []
         }
         let moved = destination == nil ? [:] : entriesByDay(name, in: past, context)
         if let destination {
@@ -207,12 +265,14 @@ extension BudgetCategory {
         for settings in all(FinanceSettings.self, context) where same(settings.surplusTarget, name) && !goalKeepsIt {
             settings.surplusTarget = destination?.isFund == true ? destination!.name : ""
         }
-        record(.line, from: name, to: destination?.name, removed: true, past: past, moved: moved, in: context)
+        let change = record(.line, from: name, to: destination?.name, removed: true, past: past, moved: moved, in: context)
         context.delete(line)
+        if let before { settleFund(destination?.name ?? name, before: before, purchases: bought, keptBy: goalKeepsIt ? name : nil, record: change, in: context) }
     }
 
-    /// Keeps this month's assignments true when a line becomes a different kind of line.
-    static func kindChanged(_ line: BudgetCategory, from old: LineKind, in context: ModelContext) {
+    /// Keeps the assignments true when a line becomes a different kind of line.
+    /// - Parameter before: for one that was a fund, `NetAssignment.carry(in:)`'s money before anything about it changed.
+    static func kindChanged(_ line: BudgetCategory, from old: LineKind, leftBefore before: Double? = nil, in context: ModelContext) {
         guard line.kind != old, old != .everyday, line.kind != .fund else { return }
         let goalKeepsIt = all(SavingsGoal.self, context).contains { same($0.name, line.name) }
         for allocation in all(NetAllocation.self, context) where isThisMonth(allocation) && namesLine(allocation) && AllocationKinds.isFromNet(allocation.kind) && allocation.target == line.name {
@@ -220,6 +280,11 @@ extension BudgetCategory {
             if line.kind == .everyday { allocation.target = NetAllocator.flexibleName; allocation.kind = AllocationTarget.Kind.flexible.rawValue }
             else { allocation.kind = AllocationTarget.Kind.planned.rawValue }
         }
+        guard old == .fund, let before else { return }
+        for allocation in all(NetAllocation.self, context) where putInFund(allocation, line.name) { context.delete(allocation) }
+        let past = line.planLine.past, bought = fundPurchases(line.name, plan: past, context)
+        line.pastPlansJSON = withoutFund(past).stored
+        settleFund(line.name, before: before, purchases: bought, keptBy: goalKeepsIt ? line.name : nil, record: nil, in: context)
     }
 
     static func apply(_ numbers: [UUID: Int], to lines: [BudgetCategory]) {
