@@ -135,6 +135,8 @@ enum NetCarry {
         var paidWithin = 0.0
         /// For a fund whose balance was typed after a purchase this month: what it paid, or still can, toward this month's purchases.
         var paysThisMonth: [String: Double] = [:]
+        /// The part of `held` that came back this month, for earlier months' purchases, and that the fund's balance doesn't show.
+        var refunded: [String: Double] = [:]
         /// What each pot has for this month's purchases (`Affordability.spokenFor`).
         var canPay: [String: Double] { held.merging(paysThisMonth) { $1 } }
         var paidAheadTotal: Double { paidAhead.values.reduce(0, +) }
@@ -512,7 +514,10 @@ enum NetCarry {
             if outOf(pot, { isThisMonths($0) && reflected($0) }) > 0.005 {
                 let still = min(max(0, balances[pot.name] ?? 0), max(0, outOf(pot) { isThisMonths($0) && !reflected($0) }))
                 // (Below zero, what was put in is still there: the purchases were paid some other way.)
-                carry.paysThisMonth[pot.name] = paidBack(pot, only: key) + still - new.planned - new.extra + (carry.unmoved[pot.name] ?? 0)
+                // (What came back this month for an earlier month's purchase is taken off what it paid, but it's one of the things it paid with.)
+                let refunded = -(potPurchases[pot.name] ?? []).filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) && reflected($0) && paidByPot($0) }.total
+                let paid = refunded > 0.005 ? min(outOf(pot) { $0.amount > 0 && isThisMonths($0) && reflected($0) }, (fundPaid[pot.name]?[key] ?? 0) + refunded) : paidBack(pot, only: key)
+                carry.paysThisMonth[pot.name] = paid + still - new.planned - new.extra + (carry.unmoved[pot.name] ?? 0)
             }
         }
         var start = State(carry: carry, account: account, inPots: inPots, byHandLeft: byHandLeft, kept: kept.sorted(), fromNet: fromNet, potPaid: potPaid, taxLine: pots.first { isTax($0.name) }?.name ?? "", gone: gone)
@@ -527,7 +532,7 @@ enum NetCarry {
         for (name, amount) in returned.toPots {
             // A balance typed since the refund has it already.
             let there = -(potPurchases[name] ?? []).filter { $0.date >= thisMonth && $0.undoesPurchase(before: thisMonth) && reflected($0) && paidByPot($0) }.total
-            carry.held[name, default: 0] += max(0, amount - there)
+            carry.held[name, default: 0] += max(0, amount - there); carry.refunded[name] = max(0, amount - there)
             if let pays = carry.paysThisMonth[name] { carry.paysThisMonth[name] = pays + max(0, amount - there) }
         }
         return (start, carry)
@@ -583,15 +588,23 @@ enum FundBalance {
             // The fund paid for them as far as its balance came down, and a refund went into it as far as it's higher than those purchases
             // would have left it. Today's count again: the balance may have been typed between two of them.
             let recent = entries.filter { entry in entry.date >= today || asOf.map { entry.date >= $0 } ?? true }
-            let bought = recent.filter { $0.amount > 0 }, refunds = recent.filter { $0.amount < 0 }
-            var returned = min(-refunds.total, max(0, balance - max(0, old - bought.total))), out = old - balance + returned
+            let bought = recent.filter { $0.amount > 0 }
+            let refunds = recent.filter { $0.amount < 0 }, key = calendar.monthKey(for: now), last = asOf.map { calendar.monthKey(for: $0.addingTimeInterval(-1)) } ?? key
+            // If it has paid for more than was bought in the month it was last typed in, any refund by then came after that: it's in now, too.
+            let before = entries.filter { entry in calendar.monthKey(for: entry.date) == last && entry.date < today && asOf.map { entry.date < $0 } ?? false }
+            let beyond = max(0, (paid[last] ?? 0) - max(0, before.total)), missed = min(beyond, -before.filter { $0.amount < 0 }.total)
+            var returned = min(-refunds.total + missed, max(0, balance - max(0, old - bought.total))), out = old - balance + returned
             func byMonth(_ rows: [LedgerEntry]) -> [(key: String, value: Double)] {
                 Dictionary(rows.map { (calendar.monthKey(for: $0.date), abs($0.amount)) }, uniquingKeysWith: +).sorted { $0.key < $1.key }      // it paid for the oldest first
             }
             for (month, amount) in byMonth(refunds) { let part = min(returned, amount); paid[month, default: 0] -= part; returned -= part }
+            if returned > 0.005 { paid[last, default: 0] -= returned }
             for (month, amount) in byMonth(bought) { let part = min(max(0, out), amount); paid[month, default: 0] += part; out -= part }
+            // Raised again by just what it was lowered without a purchase: that was a mistake.
+            let rise = balance - old
+            if rise > 0.005, refunds.isEmpty, bought.isEmpty, missed < 0.005, abs(beyond - rise) < 0.005 { paid[last, default: 0] -= rise }
             // Lowered with no purchase recorded for it yet: most likely it's on its way (from the bank, or typed next).
-            if out > 0.005 { unexplained = out; paid[calendar.monthKey(for: now), default: 0] += out }
+            if out > 0.005 { unexplained = out; paid[key, default: 0] += out }
             paid = paid.mapValues { ($0 * 100).rounded() / 100 }
         }
         let new = entries.filter { entry in asOf.map { entry.date >= $0 } ?? true }
@@ -614,6 +627,6 @@ extension Int {
 extension NetCarry.Carry {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self); self.init()
-        money = try c.value(.money, money); unspent = try c.value(.unspent, unspent); paidAhead = try c.value(.paidAhead, paidAhead); held = try c.value(.held, held); counted = try c.value(.counted, counted); unmoved = try c.value(.unmoved, unmoved); assigned = try c.value(.assigned, assigned); freed = try c.value(.freed, freed); over = try c.value(.over, over); paidOver = try c.value(.paidOver, paidOver); paidWithin = try c.value(.paidWithin, paidWithin); paysThisMonth = try c.value(.paysThisMonth, paysThisMonth)
+        money = try c.value(.money, money); unspent = try c.value(.unspent, unspent); paidAhead = try c.value(.paidAhead, paidAhead); held = try c.value(.held, held); counted = try c.value(.counted, counted); unmoved = try c.value(.unmoved, unmoved); assigned = try c.value(.assigned, assigned); freed = try c.value(.freed, freed); over = try c.value(.over, over); paidOver = try c.value(.paidOver, paidOver); paidWithin = try c.value(.paidWithin, paidWithin); paysThisMonth = try c.value(.paysThisMonth, paysThisMonth); refunded = try c.value(.refunded, refunded)
     }
 }

@@ -138,6 +138,11 @@ enum NetAssignment {
         let key = Calendar.books.monthKey(for: now)
         return allocations.filter { isFromNet($0.kind) && $0.monthKey == key }
     }
+    /// What this month's plan was given so far, by line. (Not what went in a fund that's a bill or an everyday line now: a goal of its name has it.)
+    static func towardPlan(_ thisMonth: [NetAllocation], categories: [BudgetCategory], taxLineName: String) -> [String: Double] {
+        let notPots = Set(categories.filter { !$0.isFund && $0.name.caseInsensitiveCompare(taxLineName) != .orderedSame }.map(\.name))
+        return Dictionary(thisMonth.filter { $0.kind != AllocationTarget.Kind.extra.rawValue && !($0.kind == AllocationTarget.Kind.fund.rawValue && notPots.contains($0.target)) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
+    }
     /// Lines deleted since, with what they planned while they were there.
     static func deletedLines(besides lines: [BudgetCategory]) -> [DeletedLine] {
         guard let context = lines.lazy.compactMap(\.modelContext).first, let changes = try? context.fetch(FetchDescriptor<LineChange>()) else { return [] }
@@ -365,7 +370,7 @@ struct AssignNetView: View {
     private var surplusOptions: [String] { Array(Set(categories.filter(\.isFund).map(\.name) + goals.map(\.name))).sorted() }
 
     private func suggestions(_ facts: MoneyFacts) -> [AllocationLine] {
-        var assigned = Dictionary(thisMonth.filter { $0.kind != AllocationTarget.Kind.extra.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
+        var assigned = NetAssignment.towardPlan(thisMonth, categories: categories, taxLineName: settings?.taxLineName ?? "Tax reserve")
         // Tax set aside from this month's job payments already covers that much of the month's tax line.
         let key = Calendar.books.monthKey(for: .now), taxLineSetting = settings?.taxLineName ?? "Tax reserve"
         // The plan line's own spelling, so a "Tax Reserve" line still matches a "Tax reserve" setting.

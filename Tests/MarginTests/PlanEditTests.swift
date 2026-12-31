@@ -432,6 +432,46 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         let total = next.money + next.unspent + next.held.values.reduce(0, +), cash = 1897.0 - 1697 + 1971 - paid - 1300
         #expect(abs(total - cash) < 0.02, "\(total) of \(cash)"); if again { #expect(next.held["New"] == 197) }
     }
+    /// Two funds whose balances were typed at different times become one: what's in it is what both really had, however old the purchases are.
+    @Test(arguments: [true, false], [true, false]) func mergingFundsTypedAtDifferentTimes(typedOff: Bool, otherTyped: Bool) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 0, .fund, balance: 1500), trip = line("Trip", 0, .fund, balance: 500); net(1000, 1); net(1000, 0); buy(1000, "Rent", 1)
+        if otherTyped { trip.fundBalanceDate = month(-6) } else { car.fundBalanceDate = month(-6) }
+        for back in 1...3 { buy(200, "Car", back) }; buy(60, "Trip", 1); buy(120, "Car", 2, day: 7); buy(-120, "Car", 2, day: 9)
+        // (Typed off now: the balances are the person's, whatever was bought since they last typed one.)
+        if typedOff { let was = car.fundBalance; car.fundBalance = 900; BudgetEditor.balanceTyped(car, was: was, in: context) }
+        let before = total(try carried()), leftBefore = try left()
+        BudgetEditor.delete(car, movingTo: trip, in: context); try context.save()
+        #expect(total(try carried()) == before); #expect(try left() == leftBefore); if typedOff { #expect(trip.fundBalance == 1340) }
+        // The next purchase, typed off the balance shown, is the only thing that changes.
+        let shown = trip.fundBalance; context.insert(Transaction(title: "Trip", amount: 50, date: .now, category: "Trip", ledgerScope: "personal"))
+        if typedOff { BudgetEditor.edit(in: context) { trip.fundBalance = shown - 50; BudgetEditor.balanceTyped(trip, was: shown, in: context) } }
+        try context.save(); #expect(abs(total(NetAssignment.carry(in: context, now: month(1))) - (before - 50)) < 0.02)
+    }
+    /// What a fund couldn't pay in earlier months came from Net then. It doesn't use up what was put in the fund this month.
+    @Test(arguments: [0.0, 90]) func mergingAFundThatWasShortBefore(refund: Double) throws {
+        line("Rent", 1000, .fixed); let car = line("Car", 0, .fund, balance: 700), trip = line("Trip", 300, .fund, balance: 400); car.fundBalanceDate = Calendar.books.endOfDay(for: .now)
+        net(2500, 1); net(2500, 0); buy(1000, "Rent", 1); buy(500, "Trip", 1)
+        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: "Trip", kind: "fund", amount: 300))
+        context.insert(Transaction(title: "Trip", amount: 450, date: .now, category: "Trip", ledgerScope: "personal"))
+        if refund > 0 { context.insert(Transaction(title: "Trip", amount: -refund, date: .now, category: "Trip", ledgerScope: "personal")) }
+        try context.save(); let before = total(try carried()), leftBefore = try left(), next = NetAssignment.carry(in: context, now: month(1))
+        BudgetEditor.delete(trip, movingTo: car, in: context); try context.save()
+        #expect(abs(total(try carried()) - before) < 0.02)
+        // (The bigger fund may pay for more of what was bought: then that much more is left to assign, and that much less in the fund.)
+        let after = NetAssignment.carry(in: context, now: month(1)); #expect(abs(total(after) - total(next)) < 0.02); #expect(after.money >= next.money)
+        #expect(abs((try left() - after.money) - (leftBefore - next.money)) < 0.02)
+    }
+    /// The same with a bill: what the goal has isn't Safe to Spend once the bill is paid, and doesn't count as put toward the bill.
+    @Test func aGoalsMoneyIsntForTheBillItsFundBecame() throws {
+        let car = line("Car", 200, .fund); line("Rent", 1000, .fixed); line("Food", 500); net(1700, 0)
+        let goal = SavingsGoal(name: "Car", target: 5000, targetDate: month(9)); context.insert(goal)
+        for (amount, target, kind) in [(1000.0, "Rent", "planned"), (500, NetAllocator.flexibleName, "flexible"), (200, "Car", "fund")] { context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: target, kind: kind, amount: amount)) }
+        car.fundBalance = 700; goal.saved = 700; func toward() throws -> Double { NetAssignment.towardPlan(try all(NetAllocation.self), categories: try all(BudgetCategory.self), taxLineName: "Tax reserve")["Car"] ?? 0 }
+        #expect(try toward() == 200); change(car, to: .fixed); #expect(try toward() == 0); #expect(goal.saved == 700)
+        context.insert(Transaction(title: "Car", amount: 200, date: .now, category: "Car", ledgerScope: "personal")); try context.save()
+        // $1,700 came in: $200 is in the goal, $200 paid the bill and $1,000 is for rent.
+        #expect(try #require(NetAssignment.funding(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: [], settings: nil, now: .now)).limit == 300)
+    }
     /// A goal of the fund's name keeps its money when the line becomes an everyday one: Safe to Spend doesn't count it.
     @Test func aGoalsMoneyIsntSafeToSpendOnceItsFundIsEveryday() throws {
         let car = line("Car", 200, .fund); line("Rent", 1000, .fixed); line("Food", 700); net(2400, 0)

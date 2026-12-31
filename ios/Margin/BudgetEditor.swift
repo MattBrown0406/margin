@@ -139,7 +139,12 @@ extension BudgetCategory {
             if let to = history.current(name), let line = lines.first(where: { same($0.name, to) }) { begun.state.entriesMoved(from: name, to: line.isFlexible ? NetAllocator.flexibleName : line.name) }
         }
         // Where a deleted fund's balance went is in the other's now: not something new.
-        if !gone.isEmpty { begun.own = after.own(since: key); begun.typedAt = after.balancesAt }
+        if !gone.isEmpty {
+            // If the balances were brought up to date for that, they have what the plan or a refund had put in either fund, too.
+            let raised = after.balancesAt.filter { before.balancesAt[$0.key] != $0.value }.keys, refunded = raised.isEmpty ? [:] : NetCarry.carry(before, checkpoints: points, ended: ended, now: now).refunded
+            for name in raised { for name in [name] + gone.filter({ endedNow($0) == .pot(name) }) { begun.state.allIsShown(in: name, refunded: refunded[name] ?? 0) } }
+            begun.own = after.own(since: key); begun.typedAt = after.balancesAt
+        }
         for line in lines where was[line.id]?.isFund == true && !line.isFund && endedNow(line.name) == .free {
             // What's left with the line, if it's ever a fund again, is what wasn't freed.
             let held = begun.state.carry.held[line.name] ?? 0
@@ -206,7 +211,7 @@ extension BudgetCategory {
     /// Entries the person is deleting from earlier months. Noted, so that every device can tell them from ones still on their way from iCloud.
     static func deleting(_ entries: [Transaction], in context: ModelContext, now: Date = .now) {
         let month = Calendar.books.startOfMonth(for: now)
-        for (key, gone) in Dictionary(grouping: entries.ledgerEntries.filter { $0.date < month }, by: { Calendar.books.monthKey(for: $0.date) }) {
+        for (key, gone) in Dictionary(grouping: entries.ledgerEntries.asPlanned(all(LineChange.self, context).deletedLines()).filter { $0.date < month }, by: { Calendar.books.monthKey(for: $0.date) }) {
             let record = LineChange(kind: .entries, from: key, to: nil, removed: true); record.movedEntries = Dictionary(gone.map { ($0.category, [1.0]) }, uniquingKeysWith: +); context.insert(record)
         }
     }
@@ -300,11 +305,40 @@ extension BudgetCategory {
     static func delete(_ line: BudgetCategory, movingTo destination: BudgetCategory?, in context: ModelContext) {
         edit(in: context) { deleted(line, movingTo: destination, in: context) }
     }
+    /// Before one fund becomes part of another. Its purchases come along, and go by when the other's balance was typed. If that wouldn't be
+    /// true of all of them, both balances are made to show what's in each fund now, worked out a month at a time (`NetCarry`).
+    private static func bringUpToDate(_ line: BudgetCategory, _ other: BudgetCategory, in context: ModelContext) {
+        func isShown(_ entry: LedgerEntry, in fund: BudgetCategory) -> Bool { fund.fundBalanceDate.map { entry.date < $0 } ?? false }
+        let calendar = Calendar.books, today = calendar.startOfDay(for: .now), tomorrow = calendar.endOfDay(for: .now), month = calendar.startOfMonth(for: .now), key = calendar.monthKey(for: .now)
+        let entries = plannedEntries(context).matchingRefunds(calendar: calendar).filter { $0.isPersonalExpense && $0.date < tomorrow }
+        func purchases(of fund: BudgetCategory) -> [LedgerEntry] { let plan = fund.planLine; return entries.filter { $0.category == fund.name && plan.planned(in: calendar.monthKey(for: $0.date)).isFund } }
+        guard purchases(of: line).contains(where: { isShown($0, in: line) != isShown($0, in: other) }) else { return }
+        let carry = NetAssignment.carry(in: context), lines = all(BudgetCategory.self, context), goals = all(SavingsGoal.self, context), saves = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue]
+        for fund in [line, other] {
+            let name = fund.name, mine = purchases(of: fund), unseen = mine.filter { !isShown($0, in: fund) }
+            guard !unseen.isEmpty else { continue }
+            let put = all(NetAllocation.self, context).filter { isThisMonth($0) && saves.contains($0.kind) && $0.target == name }.reduce(0) { $0 + $1.amount }
+            let recent = mine.filter { $0.date >= month && !$0.undoesPurchase(before: month) }, refunded = carry.refunded[name] ?? 0
+            // What it paid of this month's purchases, and what that leaves in it.
+            let pays = min(max(0, recent.total), max(0, (carry.canPay[name] ?? 0) + put)), before = min(fund.fundPaid[key] ?? 0, recent.filter { $0.amount > 0 && isShown($0, in: fund) }.total)
+            let most = fund.fundBalance + (carry.unmoved[name] ?? 0) - unseen.filter { $0.amount < 0 }.total, least = max(0, fund.fundBalance - unseen.filter { $0.amount > 0 }.total)
+            let has = max(least, min(most, (carry.held[name] ?? 0) + put - pays)), more = pays - before
+            // The rest of what the balance comes down by, it paid in earlier months.
+            var paid = fund.fundPaid, rest = fund.fundBalance - has - more; paid[key] = (paid[key] ?? 0) + more - refunded
+            for entry in unseen.filter({ $0.date < month && $0.amount > 0 }).sorted(by: { $0.date < $1.date }) where rest > 0.005 {
+                let part = min(entry.amount, rest); rest -= part; paid[calendar.monthKey(for: entry.date), default: 0] += part
+            }
+            fund.fundPaid = paid.mapValues { ($0 * 100).rounded() / 100 }; addToFundOrGoal(name, amount: ((has - fund.fundBalance) * 100).rounded() / 100, categories: lines, goals: goals)
+        }
+        let hasTodays = [line, other].contains { fund in (fund.fundBalanceDate ?? today) > today || purchases(of: fund).contains { $0.date >= today } }
+        other.fundBalanceDate = hasTodays ? tomorrow : today
+    }
     private static func deleted(_ line: BudgetCategory, movingTo destination: BudgetCategory?, in context: ModelContext) {
         let name = line.name, goals = all(SavingsGoal.self, context), lines = all(BudgetCategory.self, context)
         // A fund and a goal with the same name are one pot; the goal goes on holding it.
         let goalKeepsIt = line.isFund && goals.contains { same($0.name, name) }
         let movesBalance = line.isFund && !goalKeepsIt && destination?.isFund == true
+        if movesBalance, let destination { bringUpToDate(line, destination, in: context) }
         // What it planned in earlier months stays part of them, with the entries it had then.
         let past = pastPlans(of: line)
         if line.isFund, !goalKeepsIt {
@@ -316,11 +350,7 @@ extension BudgetCategory {
         if let destination {
             if movesBalance {
                 destination.fundPaid = destination.fundPaid.merging(line.fundPaid, uniquingKeysWith: +)
-                // Its purchases come along, and are taken off (or not) by when the destination's balance was typed.
-                func isReflected(_ entry: LedgerEntry, in fund: BudgetCategory) -> Bool { fund.fundBalanceDate.map { entry.date < $0 } ?? false }
-                let plan = line.planLine, calendar = Calendar.books
-                let purchases = plannedEntries(context).filter { $0.isPersonalExpense && $0.category == name && plan.planned(in: calendar.monthKey(for: $0.date)).isFund && isReflected($0, in: line) != isReflected($0, in: destination) }
-                addToFundOrGoal(destination.name, amount: max(0, line.fundBalance + purchases.reduce(0) { $0 + (isReflected($1, in: line) ? $1.amount : -$1.amount) }), categories: lines, goals: goals)
+                addToFundOrGoal(destination.name, amount: line.fundBalance, categories: lines, goals: goals)
             }
             moveEntries(from: name, to: destination.name, in: context)
         } else {

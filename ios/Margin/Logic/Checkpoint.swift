@@ -48,8 +48,9 @@ extension NetCarry {
         func plan(before month: String, ended: (String) -> PotEnd) -> [String] {
             let parts = month.split(separator: "-").compactMap { Int($0) }, year = parts.first ?? 0, number = parts.last ?? 1
             let previous = number > 1 ? String(format: "%04d-%02d", year, number - 1) : String(format: "%04d-12", year - 1)
+            // (The month before isn't named: whether or not a line has been edited since, that's the plan it had.)
             func text(_ line: PlanLine, _ kind: String) -> String {
-                let past = line.past.filter { $0.through < month }.map { "\($0.through) \($0.limit) \($0.isFlexible) \($0.isFund) \($0.dueDay ?? 0)" }, last = line.planned(in: previous)
+                let past = line.past.filter { $0.through < month }.map { "\($0.through == previous ? "" : $0.through + " ")\($0.limit) \($0.isFlexible) \($0.isFund) \($0.dueDay ?? 0)" }, last = line.planned(in: previous)
                 // The rest of those months go by whatever came next.
                 let rest = line.past.contains { $0.through == previous } ? [] : ["\(last.monthlyLimit) \(last.isFlexible) \(last.isFund) \(last.dueDay ?? 0)"]
                 return ([line.name, kind] + past + rest).joined(separator: "|")
@@ -109,6 +110,12 @@ extension NetCarry {
         private mutating func move(_ path: WritableKeyPath<State, [String: Double]>, _ name: String, to other: String?) {
             guard let value = self[keyPath: path].removeValue(forKey: name), let other else { return }
             self[keyPath: path][other, default: 0] += value
+        }
+        /// A pot's balance shows all that's in it: nothing the plan put there is still in the account, and what came back to it this month is there.
+        mutating func allIsShown(in name: String, refunded: Double) {
+            if refunded > 0 { carry.held[name, default: 0] += refunded; inPots += refunded }
+            guard let unmoved = carry.unmoved[name], unmoved > 0 else { return }
+            let from = min(unmoved, max(0, account)); carry.unmoved[name] = 0; account -= from; inPots += from
         }
         /// A line has a new name.
         mutating func rename(_ name: String, to new: String) {
@@ -307,7 +314,10 @@ extension NetCarry {
         func wereEntriesMoved(_ records: Records, _ calendar: Calendar) -> Bool {
             guard let counts else { return false }
             let now = records.counts(before: month, calendar: calendar), known = Set((records.lines + records.removed).map(\.name)), gone = records.deleted(before: month)
-            return counts.contains { $0.value - max(0, (gone[$0.key] ?? 0) - (deleted[$0.key] ?? 0)) > 2 && now[$0.key] == nil } || now.keys.contains { counts[$0] == nil && !known.contains($0) }
+            func since(_ name: String) -> Int { max(0, (gone[name] ?? 0) - (deleted[name] ?? 0)) }
+            // (Deleted under a name that nothing had then: a line's that another device renamed.)
+            let renamed = gone.keys.filter { counts[$0] == nil }.reduce(0) { $0 + since($1) }
+            return counts.contains { $0.value - since($0.key) - renamed > 2 && now[$0.key] == nil } || now.keys.contains { counts[$0] == nil && !known.contains($0) }
         }
     }
 

@@ -198,6 +198,19 @@ import Testing
                 "the reserve is said to have held \(f.carry.held["Tax reserve"] ?? 0) on 1 December; it held 300")
     }
 
+    /// A balance lowered by mistake and put back, and a refund that came later on the day it was typed, aren't more that the fund paid.
+    @Test func aBalancePutBack() {
+        let low = FundBalance.typed(120, was: 1200, entries: [], paid: [:], asOf: nil, now: rD(2026, 12, 3), calendar: rc)
+        #expect(low?.paid == ["2026-12": 1080])
+        for (balance, paid) in [(1200.0, 0.0), (1400, 1080)] { #expect(FundBalance.typed(balance, was: 120, entries: [], paid: low?.paid ?? [:], asOf: low?.asOf, now: rD(2026, 12, 5), calendar: rc)?.paid == ["2026-12": paid]) }
+        let bought = rS(126, "Trip", rD(2026, 12, 1)), back = rS(-126, "Trip", rD(2026, 12, 3)), off = FundBalance.typed(474, was: 600, entries: [bought], paid: [:], asOf: nil, now: rD(2026, 12, 3), calendar: rc)
+        #expect(off?.paid == ["2026-12": 126])
+        // The same when another purchase, and its refund, were typed in between.
+        let lens = rS(78, "Trip", rD(2026, 12, 5)), again = rS(-78, "Trip", rD(2026, 12, 7)), less = FundBalance.typed(396, was: 474, entries: [bought, back, lens], paid: off?.paid ?? [:], asOf: off?.asOf, now: rD(2026, 12, 5), calendar: rc)
+        let up = FundBalance.typed(474, was: 396, entries: [bought, back, lens, again], paid: less?.paid ?? [:], asOf: less?.asOf, now: rD(2026, 12, 7), calendar: rc)
+        #expect(FundBalance.typed(871, was: 474, entries: [bought, back, lens, again], paid: up?.paid ?? [:], asOf: up?.asOf, now: rD(2026, 12, 13), calendar: rc)?.paid == ["2026-12": 0])
+        for day in [3, 13] { #expect(FundBalance.typed(871, was: 474, entries: [bought, back], paid: off?.paid ?? [:], asOf: off?.asOf, now: rD(2026, 12, day), calendar: rc)?.paid == ["2026-12": 0]) }
+    }
     /// What a balance typed by hand says about the purchases and refunds since the last time.
     @Test func aTypedBalanceTellsPurchasesAndRefundsApart() {
         func typed(_ balance: Double, was old: Double, _ entries: [LedgerEntry], asOf: Date? = nil) -> [String: Double] {

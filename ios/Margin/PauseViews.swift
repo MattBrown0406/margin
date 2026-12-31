@@ -133,6 +133,7 @@ private struct PauseEditView: View {
     @Query private var categories: [BudgetCategory]
     @State private var title = ""; @State private var amount = ""; @State private var category: String?
     @State private var error: String?
+    @State private var recorded = false
     /// What the item had when the sheet opened.
     @State private var shown: (title: String, amount: String, category: String?)?
 
@@ -162,7 +163,10 @@ private struct PauseEditView: View {
             Button(item == nil ? "Park it" : "Save") {
                 takeNewer()
                 guard let value = Double(moneyInput: amount) else { return }
-                if let item { item.title = name; item.amount = value; item.category = category } else { context.insert(PauseItem(title: name, amount: value, category: category)) }
+                if let item { item.title = name; item.amount = value; item.category = category } else {
+                    guard !recorded else { return }     // a second tap while the sheet closes
+                    recorded = true; context.insert(PauseItem(title: name, amount: value, category: category))
+                }
                 save()
             }.disabled(!canSave)
         }
@@ -178,7 +182,7 @@ private struct PauseEditView: View {
         self.shown = now
     }
     private func save() {
-        do { try BudgetEditor.save(context) } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)"; return }
+        do { try BudgetEditor.save(context) } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)"; recorded = false; return }
         let context = context, isNew = item == nil
         Task { @MainActor in
             // Asked for the first time something is parked; declining only means no reminder.

@@ -152,6 +152,30 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         #expect(truths.contains { abs(Self.total($0) - Self.total(onlyA)) < 0.02 }, "\(name): \(Self.total(onlyA)) not \(truths.map(Self.total))")
         #expect(truths.contains { Self.close($0, onlyA) }, "\(name): \(onlyA) not \(truths)")
     }
+    private static func drop(_ which: (Transaction) -> Bool, _ x: Dev) throws {
+        let gone = x.all(Transaction.self).filter { !$0.isIncome && $0.date < month(0) && which($0) }
+        BudgetEditor.deleting(gone, in: x.context); gone.forEach(x.context.delete); try x.context.save(); try x.tidy()
+    }
+    /// After both changed an amount, an old purchase that's deleted or recorded late counts where it would with one device.
+    @Test(arguments: ["Rent", "Food", "Gym", "Car"], 1...3) func correctingAnOldMonthAfterBothEdited(name: String, back: Int) throws {
+        for late in [false, true] {
+            var r = Rng2(s: 0xABCDEF1); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r); try Self.apply(.late(name, 90, back), a)
+            _ = try Self.sync(a, one, Base()); let base = try Self.sync(a, b, Base())
+            for op in [Op.amount("Trip", 120), .amount("Fun", 280)] { try Self.apply(op, one) }
+            try Self.apply(.amount("Trip", 120), a); try Self.apply(.amount("Fun", 280), b); _ = try Self.sync(a, b, base); try a.tidy()
+            for x in [a, one] { if late { try Self.apply(.late(name, 70, back), x) } else { try Self.drop({ $0.title == "Late" }, x) } }
+            let both = try a.carry(), alone = try one.carry(); #expect(Self.close(both, alone), "\(late ? "late" : "deleted"): \(both) not \(alone)")
+        }
+    }
+    /// All of a line's old purchases deleted, though another device had renamed it, or they'd been moved from a deleted line: they're deleted, not moved.
+    @Test(arguments: ["renamed", "moved"]) func deletingAllOfALinesOldPurchases(how: String) throws {
+        var r = Rng2(s: 0xABCDEF1); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        _ = try Self.sync(a, one, Base()); let base = try Self.sync(a, b, Base()), ids = Set(a.all(Transaction.self).filter { $0.category == "Gym" }.map(\.id)); #expect(ids.count > 3)
+        let start = try a.carry(); try Self.apply(.amount("Trip", 120), one); try Self.drop({ ids.contains($0.id) }, one); let more = Self.total(try one.carry()) - Self.total(start)
+        if how == "renamed" { try Self.apply(.rename("Gym", "Club"), b); try Self.drop({ ids.contains($0.id) }, a); _ = try Self.sync(a, b, base); try a.tidy(); try b.tidy(); #expect(Self.close(try a.carry(), try b.carry())) }
+        else { try Self.apply(.delete("Gym", "Fun"), a); try Self.drop({ ids.contains($0.id) }, a) }
+        let now = Self.total(try a.carry()) - Self.total(start); #expect(abs(now - more) < 0.02, "\(now) not \(more)")
+    }
     /// Edits both devices know of already count once, when each then makes one of its own.
     nonisolated private static let after: [(name: String, first: [Op], a: [Op], b: [Op])] = [
         ("a balance typed", [.typed("Home", 2000)], [.amount("Food", 700)], [.amount("Fun", 200)]),
