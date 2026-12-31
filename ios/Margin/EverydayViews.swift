@@ -102,7 +102,7 @@ struct TransactionEditView: View {
         guard loaded else { return }
         // The other ledger has its own categories, so the split starts over (and comes back if they switch back).
         split = !tx.isIncome && scope == tx.ledgerScope ? SplitDraft(parts: tx.splitParts) : SplitDraft()
-        if !categoryOptions.contains(category) { category = categoryOptions.first ?? "" }
+        if scope == tx.ledgerScope { category = tx.category } else if !categoryOptions.contains(category) { category = categoryOptions.first ?? "" }
      }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

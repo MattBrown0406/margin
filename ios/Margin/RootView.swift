@@ -241,7 +241,9 @@ struct TodayView: View {
                         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(.white.opacity(0.8), lineWidth: 1))
                         .shadow(color: Color.marginInk.opacity(0.14), radius: 8, y: 4)
                 }
-                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories, funding: facts.funding) } label: {
+                NavigationLink { SpendingExplanationView(transactions: transactions, categories: categories, funding: facts.funding, fundingThen: { day in
+                    NetAssignment.funding(entries: facts.entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList), now: day)
+                }) } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text("SAFE TO SPEND TODAY").font(.caption.bold()).foregroundStyle(.white.opacity(0.65)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.white) }
                     Text(safe.safeToday.money).font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(.white)
@@ -729,7 +731,7 @@ struct AddEntryView: View {
     var prefill: Prefill? = nil
     /// Called once the entry is safely saved.
     var onSaved: () -> Void = {}
-    @Query private var rules: [MerchantRule]
+    @Query private var rules: [MerchantRule]; @Query private var lineChanges: [LineChange]
     @State private var type = 0
     @State private var jobID: UUID?
     /// Set once the person picks a category themselves, so a remembered one never overrides their choice.
@@ -782,7 +784,11 @@ struct AddEntryView: View {
             }
             resetCategoryIfNeeded()
         }.onChange(of: scope) { split = SplitDraft(); resetCategoryIfNeeded(); applyRememberedCategory() }
-        .onChange(of: personalCategoryNames) { resetCategoryIfNeeded(); applyRememberedCategory() }
+        .onChange(of: personalCategoryNames) {
+            // The one picked may have a new name, from another device.
+            if scope == "personal", !personalCategoryNames.contains(category), let now = lineChanges.history().current(category, renamesOnly: true), personalCategoryNames.contains(now) { category = now }
+            resetCategoryIfNeeded(); applyRememberedCategory()
+        }
         .onChange(of: title) { applyRememberedCategory() }
         .alert("Couldn’t save entry", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("OK") { saveError = nil }

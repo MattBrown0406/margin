@@ -49,6 +49,13 @@ import Testing
         #expect(abs(changed.steps.map(\.amount).reduce(0,+) - 10) < 0.0001)
     }
 
+    /// Pay that's short held yesterday's amount down as well: nothing changed.
+    @Test func anEstimatedYesterdayKnowsOfShortPay() {
+        let now = date(6, 10), short = FlexibleFunding.of(flexible: 300, planned: 300, inHand: 0, unspent: 0, assigned: 0)
+        #expect(SpendingChange.explain(entries: [], lines: plan(300), funding: short, fundingThen: short, previous: nil, now: now, calendar: calendar).steps.isEmpty)
+        #expect(!SpendingChange.explain(entries: [], lines: plan(300), funding: short, previous: nil, now: now, calendar: calendar).steps.isEmpty)
+    }
+
     @Test func yesterdaySurvivesMultipleSavesAndRelaunch() throws {
         let name = "planning-tests-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

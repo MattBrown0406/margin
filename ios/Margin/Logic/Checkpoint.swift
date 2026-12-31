@@ -88,6 +88,8 @@ extension NetCarry {
         /// The part of each pot that was Net received here: free again if the pot goes. And what each pot has paid for.
         var fromNet: [String: Double] = [:], potPaid: [String: Double] = [:]
         var taxLine = ""
+        /// Pots that ended, and the month they did. A line that has the name again is a new one: what the old one paid for isn't the new one's.
+        var gone: [String: String] = [:]
 
         private var total: Double { carry.money + carry.unspent + carry.held.values.reduce(0, +) }
         /// What a balance says that isn't known to be there.
@@ -104,19 +106,23 @@ extension NetCarry {
             guard name != new else { return }
             for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: new) }
             kept = kept.map { $0 == name ? new : $0 }; if taxLine == name { taxLine = new }
+            if let month = gone.removeValue(forKey: name) { gone[new] = max(month, gone[new] ?? month) }
         }
         /// A line's entries are under another one now.
         mutating func entriesMoved(from name: String, to new: String) { move(\.carry.over, name, to: new) }
         /// A pot is gone, or isn't one any more.
-        mutating func end(_ name: String, _ end: PotEnd) {
+        mutating func end(_ name: String, _ end: PotEnd, in month: String? = nil) {
             guard let held = carry.held[name] else { return }
+            if let month { gone[name] = month }
             switch end {
             case .pot(let other):
                 for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: other) }
                 if kept.contains(name), !kept.contains(other) { kept.append(other) }
             case .free, .kept:
                 let freed = max(0, min(held, fromNet[name] ?? 0, end == .free ? .infinity : carry.unmoved[name] ?? 0))
-                carry.money = ((carry.money + freed) * 100).rounded() / 100; carry.freed += freed; inPots -= held; account += freed
+                carry.money = ((carry.money + freed) * 100).rounded() / 100; carry.freed += freed
+                // (What the plan had for it and nothing moved is in the account already.)
+                let there = min(held, max(0, carry.unmoved[name] ?? 0)); inPots -= held - there; account += freed - there
                 carry.paidWithin += max(0, potPaid[name] ?? 0)      // a refund of what it paid for comes back to Net
                 for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: nil) }
             }
@@ -150,6 +156,7 @@ extension NetCarry {
         func adding(_ now: State, since then: State) -> State {
             guard now != then else { return self }
             var state = self; state.kept = kept == then.kept ? now.kept : Set(kept + now.kept).sorted()
+            state.gone = gone.merging(now.gone, uniquingKeysWith: max)
             for path in [\State.carry.money, \.carry.unspent, \.carry.paidOver, \.carry.paidWithin, \.account, \.inPots] {
                 state[keyPath: path] = abs(self[keyPath: path] - then[keyPath: path]) < 0.005 ? now[keyPath: path] : max(0, self[keyPath: path] + now[keyPath: path] - then[keyPath: path])
             }
@@ -191,6 +198,8 @@ extension NetCarry {
         /// How the month began before it was edited, and by each edit since: `state` and the rest, as the edit left them. What two devices
         /// both have is told apart by these from what only one of them did.
         var steps: [Step] = []
+        /// Edits that led here whose steps aren't kept any more.
+        var dropped: [String] = []
         /// `Records.own` right after the edit, and when each balance had been typed.
         var own: [String: Double] = [:]
         var typedAt: [String: Date] = [:]
@@ -208,22 +217,28 @@ extension NetCarry {
             var own: [String: Double] = [:]
             var typedAt: [String: Date] = [:]
         }
-        static let stepsKept = 16
-        private var edits: Set<String> { Set(steps.flatMap(\.edits)) }
+        static let stepsKept = 32
+        private var edits: Set<String> { Set(steps.flatMap(\.edits) + dropped) }
+        /// Whether this was made on a device that had `other`, or an edit after it.
+        func knows(_ other: Checkpoint) -> Bool { other.steps.last?.edits.last.map(edits.contains) ?? true }
         /// Notes an edit that led to what's here now.
         mutating func step(_ edit: String) {
             let now = Step(edits: [edit], state: state, own: own, typedAt: typedAt)
             if let last = steps.last, last.state == now.state, last.own == now.own, last.typedAt == now.typedAt { steps[steps.count - 1].edits.append(edit) } else { steps.append(now) }
-            if steps.count > Self.stepsKept { steps.remove(at: 1) }
+            while steps.count > Self.stepsKept { dropped += steps.remove(at: 1).edits }
         }
         /// Two devices edited the plan in the same month, neither knowing of the other's last edit: what both did.
         func adding(_ other: Checkpoint) -> Checkpoint {
             let mine = edits, theirs = other.edits
-            guard let last = other.steps.last?.edits.last, !mine.contains(last), let base = other.steps.last(where: { !mine.isDisjoint(with: $0.edits) }) else { return self }
+            guard let last = other.steps.last?.edits.last, !mine.contains(last) else { return self }
             guard let own = steps.last?.edits.last, !theirs.contains(own) else { return other }     // made from this one
-            var both = combined(with: other, since: base)
+            // The newest both have. If one doesn't keep that step any more, the other may; if neither does, the oldest that came after it.
+            func newest(_ steps: [Step], known: Set<String>) -> Int { steps.lastIndex { !known.isDisjoint(with: $0.edits) } ?? 0 }
+            let theirBase = newest(other.steps, known: mine), myBase = newest(steps, known: theirs)
+            let base = theirBase > 0 ? other.steps[theirBase] : myBase > 0 ? steps[myBase] : !Set(dropped).isDisjoint(with: other.dropped) && other.steps.count > 1 ? other.steps[1] : other.steps[0]
+            var both = combined(with: other, since: base); both.dropped += other.dropped.filter { !mine.contains($0) }
             for step in other.steps {
-                if let index = both.steps.firstIndex(where: { !Set($0.edits).isDisjoint(with: step.edits) }) { both.steps[index].edits += step.edits.filter { !mine.contains($0) } } else { both.steps.append(step) }
+                if let index = both.steps.firstIndex(where: { !Set($0.edits).isDisjoint(with: step.edits) }) { both.steps[index].edits += step.edits.filter { !mine.contains($0) } } else if !dropped.contains(where: step.edits.contains) { both.steps.append(step) }
             }
             both.step([own, last].sorted().joined(separator: "+"))      // the same on every device that has both
             return both
@@ -285,7 +300,9 @@ extension NetCarry {
         var point = Checkpoint(month: key, state: state, own: records.own(taxLineName: records.taxLineName), typedAt: records.balancesAt)
         point.fundPaid = records.fundPaid.mapValues { $0.filter { $0.key < key } }.filter { !$0.value.isEmpty }; point.paidNow = records.fundPaid.compactMapValues { $0[key] }
         point.plan = records.plan(before: key, ended: ended); point.totals = records.totals(before: key, calendar: calendar); point.lines = records.lines.map(\.name)
-        point.counts = records.counts(before: key, calendar: calendar); point.steps = steps; point.step(String(UUID().uuidString.prefix(12)))
+        point.counts = records.counts(before: key, calendar: calendar); point.steps = steps
+        if !steps.isEmpty { point.dropped = checkpoints.last { $0.month == key }?.dropped ?? [] }
+        point.step(String(UUID().uuidString.prefix(12)))
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)      // before any are left out
         point.records = earlier(point, records, from: latest(before, records, ended, now, calendar, asStep: true), ended, calendar)
         var kept = before + [point]

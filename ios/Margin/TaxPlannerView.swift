@@ -14,6 +14,7 @@ struct TaxPlannerView: View {
     @Query private var bookedJobs: [BookedJob]
     /// Set by "Record a payment". The sheet hangs off the Form: a sheet attached inside a Form section never presents.
     @State private var paymentDraft: TaxPaymentDraft?
+    private var reserve: Double { TaxReserve.balance(adjustment: FinanceSettings.pick(settingsList)?.taxReserveAdjustment ?? 0, allocations: allocations, payments: payments) }
 
     var body: some View {
         Form {
@@ -21,7 +22,7 @@ struct TaxPlannerView: View {
                 TaxPlanSections(settings: settings, transactions: transactions, categories: categories, payments: payments, allocations: allocations, trips: trips.entries(bookings: bookedJobs), paymentDraft: $paymentDraft)
             }
         }
-        .sheet(item: $paymentDraft) { RecordTaxPaymentView(reserve: $0.reserve, suggestedFederal: $0.federal, suggestedState: $0.state, year: $0.year) }
+        .sheet(item: $paymentDraft) { RecordTaxPaymentView(reserve: reserve, suggestedFederal: $0.federal, suggestedState: $0.state, year: $0.year) }
         .numberPadDone().navigationTitle("Taxes")
         .task { _ = FinanceSettings.current(in: context) }
     }
@@ -62,7 +63,7 @@ private struct TaxPlanSections: View {
                 LabeledContent("Q\(next.quarter) due \(next.dueDate.formatted(date: .abbreviated, time: .omitted))", value: (plan.dueNextFederal + plan.dueNextState).money).bold()
                 if plan.dueNextState > 0 { Text("\(plan.dueNextFederal.money) to the IRS · \(plan.dueNextState.money) to your state").font(.caption).foregroundStyle(.secondary) }
             }
-            Button { paymentDraft = TaxPaymentDraft(reserve: reserve, federal: plan.dueNextFederal, state: plan.dueNextState, year: year) } label: { Label("Record a payment", systemImage: "checkmark.circle") }
+            Button { paymentDraft = TaxPaymentDraft(federal: plan.dueNextFederal, state: plan.dueNextState, year: year) } label: { Label("Record a payment", systemImage: "checkmark.circle") }
         }
 
         Section {
@@ -140,7 +141,7 @@ private struct TaxPlanSections: View {
 /// What the payment sheet starts from.
 struct TaxPaymentDraft: Identifiable {
     let id = UUID()
-    let reserve: Double, federal: Double, state: Double, year: Int
+    let federal: Double, state: Double, year: Int
 }
 
 private struct RecordTaxPaymentView: View {
@@ -163,7 +164,11 @@ private struct RecordTaxPaymentView: View {
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle("Tax payment").saveProblem($problem)
      .onAppear { taxYear = year; let due = isState ? suggestedState : suggestedFederal; if due > 0 { amount = String(format: "%.2f", due) } }
-     .onChange(of: isState) { let due = isState ? suggestedState : suggestedFederal; amount = due > 0 ? String(format: "%.2f", due) : "" }
+     .onChange(of: isState) { was, now in
+        // A typed amount stays.
+        func due(_ state: Bool) -> String { let due = state ? suggestedState : suggestedFederal; return due > 0 ? String(format: "%.2f", due) : "" }
+        if amount == due(was) || amount.isEmpty { amount = due(now) }
+     }
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {

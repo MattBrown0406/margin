@@ -4,13 +4,15 @@ struct SpendingExplanationView: View {
     let transactions: [Transaction]
     let categories: [BudgetCategory]
     let funding: FlexibleFunding?
+    /// The same for yesterday, for when that day's amount wasn't recorded.
+    let fundingThen: (Date) -> FlexibleFunding?
 
     var body: some View {
         let defaults = UserDefaults(suiteName: WidgetSnapshot.appGroup)
         let yesterday = Calendar.books.date(byAdding: .day, value: -1, to: .now) ?? .now
         let previous = [WidgetSnapshot.load(from: defaults), WidgetSnapshot.previous(from: defaults)]
             .compactMap { $0 }.first { $0.isFor(yesterday) }
-        let change = SpendingChange.explain(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: funding, previous: previous, now: .now)
+        let change = SpendingChange.explain(entries: transactions.ledgerEntries, lines: categories.map(\.planLine), funding: funding, fundingThen: previous == nil ? fundingThen(yesterday) : nil, previous: previous, now: .now)
         List {
             Section {
                 LabeledContent("Yesterday", value: change.yesterday.moneyExact)

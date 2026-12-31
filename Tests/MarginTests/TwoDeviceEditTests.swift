@@ -28,7 +28,7 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
 
     private static let lineF: [Field<BudgetCategory>] = [f(\.name), f(\.monthlyLimit), f(\.isFlexible), f(\.isFund), f(\.dueDay), f(\.fundBalance), f(\.fundBalanceDate), f(\.fundPaidJSON), f(\.createdAt), f(\.sortOrder), f(\.addedByHand), f(\.pastPlansJSON)]
     private static let txF: [Field<Transaction>] = [f(\.title), f(\.amount), f(\.date), f(\.category), f(\.isIncome), f(\.ledgerScope), f(\.incomeKind), f(\.splitsJSON)]
-    private static let alF: [Field<NetAllocation>] = [f(\.batchID), f(\.date), f(\.monthStart), f(\.monthKey), f(\.target), f(\.kind), f(\.amount), f(\.byHand)]
+    private static let alF: [Field<NetAllocation>] = [f(\.batchID), f(\.date), f(\.monthStart), f(\.monthKey), f(\.target), f(\.kind), f(\.amount), f(\.byHand), f(\.paidOut)]
     private static let chF: [Field<LineChange>] = [f(\.kind), f(\.fromName), f(\.toName), f(\.removed), f(\.changedAt), f(\.pastPlansJSON), f(\.movedEntriesJSON), f(\.checkpointJSON)]
     private static let goF: [Field<SavingsGoal>] = [f(\.name), f(\.target), f(\.saved), f(\.targetDate), f(\.createdAt), f(\.addedByHand)]
     private static let seF: [Field<FinanceSettings>] = [f(\.createdAt), f(\.taxLineName), f(\.surplusTarget)]
@@ -193,6 +193,38 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
             #expect(close(onlyA, onlyB) && close(onlyA, truth), "\(name), round \(turn + 1): \(onlyA) and \(onlyB) not \(truth)")
             let left = [a, one].map { NetAssignment.leftToAssign(in: $0.context) }; #expect(abs(left[0] - left[1]) < 0.02, "\(name), round \(turn + 1): left \(left)")
         }
+    }
+    /// However many edits one device made since, what both have counts once.
+    @Test(arguments: [3, 16, 31, 32, 45]) func manyEditsSinceTheLastBothHave(count: Int) throws {
+        var r = Rng2(s: 0x1234567)
+        try Self.inTurns("\(count) edits", [([.typed("Home", 2000)], []), ((0..<count).map { .typed("Car", Double(100 + $0 * 7)) }, [.amount("Food", 700)]), ([.amount("Gym", 90)], [.typed("Pet", 10)])], &r)
+    }
+    @Test func manyEditsOnBothSinceTheLastBothHave() throws {
+        var r = Rng2(s: 0x1234567)
+        try Self.inTurns("both", [([.typed("Home", 2000)], []), ((0..<20).map { .typed("Car", Double(100 + $0 * 7)) }, (0..<20).map { .typed("Trip", Double(90 + $0 * 5)) }), ([.amount("Gym", 90)], [.typed("Pet", 10)])], &r)
+    }
+    /// Net given to the everyday lines together, which each device then moves or frees part of.
+    nonisolated private static let shared: [(name: String, a: [Op], b: [Op])] = [
+        ("the same line made a bill", [.kind("Food", .fixed)], [.kind("Food", .fixed)]),
+        ("the same line made a fund", [.kind("Food", .fund)], [.kind("Food", .fund)]),
+        ("two lines made bills", [.kind("Food", .fixed)], [.kind("Fun", .fixed)]),
+        ("two lines made funds", [.kind("Food", .fund)], [.kind("Fun", .fund)]),
+        ("one made a bill and one lowered", [.kind("Food", .fixed)], [.amount("Fun", 200)]),
+        ("both lowered", [.amount("Food", 700)], [.amount("Fun", 200)]),
+        ("one deleted and one lowered", [.delete("Food", nil)], [.amount("Fun", 200)]),
+    ]
+    @Test(arguments: shared.indices, [false, true]) func sharedNetCountsOnce(index: Int, spent: Bool) throws {
+        let (name, onA, onB) = Self.shared[index]; var r = Rng2(s: 0x1234567)
+        let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        if !spent { for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) } }
+        a.context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: Self.month(0), target: NetAllocator.flexibleName, kind: "flexible", amount: 1100))
+        for device in [b, one] { _ = try Self.sync(a, device, Base()) }
+        var base = Self.snapshot(a)
+        for op in onA { try Self.apply(op, a); try Self.apply(op, one) }; for op in onB { try Self.apply(op, b); if name.hasPrefix("the same") == false { try Self.apply(op, one) } }
+        for _ in 1...3 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
+        let left = [a, b, one].map { NetAssignment.leftToAssign(in: $0.context) }
+        #expect(abs(left[0] - left[1]) < 0.02 && abs(left[0] - left[2]) < 0.02, "\(name): left \(left)")
+        #expect(try !a.tidy() && !b.tidy(), "\(name): settled")
     }
     /// Different lines on each, at random. Once both know everything, one more edit changes nothing either.
     @Test(arguments: 1...3) func randomEditsToDifferentLines(count: Int) throws {
