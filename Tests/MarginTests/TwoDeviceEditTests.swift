@@ -28,7 +28,7 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
 
     private static let lineF: [Field<BudgetCategory>] = [f(\.name), f(\.monthlyLimit), f(\.isFlexible), f(\.isFund), f(\.dueDay), f(\.fundBalance), f(\.fundBalanceDate), f(\.fundPaidJSON), f(\.createdAt), f(\.sortOrder), f(\.addedByHand), f(\.pastPlansJSON)]
     private static let txF: [Field<Transaction>] = [f(\.title), f(\.amount), f(\.date), f(\.category), f(\.isIncome), f(\.ledgerScope), f(\.incomeKind), f(\.splitsJSON)]
-    private static let alF: [Field<NetAllocation>] = [f(\.batchID), f(\.date), f(\.monthStart), f(\.monthKey), f(\.target), f(\.kind), f(\.amount), f(\.byHand), f(\.paidOut)]
+    private static let alF: [Field<NetAllocation>] = [f(\.batchID), f(\.date), f(\.monthStart), f(\.monthKey), f(\.target), f(\.kind), f(\.amount), f(\.byHand), f(\.paidOut), f(\.movedFrom)]
     private static let chF: [Field<LineChange>] = [f(\.kind), f(\.fromName), f(\.toName), f(\.removed), f(\.changedAt), f(\.pastPlansJSON), f(\.movedEntriesJSON), f(\.checkpointJSON)]
     private static let goF: [Field<SavingsGoal>] = [f(\.name), f(\.target), f(\.saved), f(\.targetDate), f(\.createdAt), f(\.addedByHand)]
     private static let seF: [Field<FinanceSettings>] = [f(\.createdAt), f(\.taxLineName), f(\.surplusTarget)]
@@ -238,5 +238,57 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
             guard let line = a.all(BudgetCategory.self).filter({ !$0.isFund }).sorted(by: { $0.name < $1.name }).first else { continue }
             try Self.apply(.amount(line.name, line.monthlyLimit + 10), a); #expect(try Self.close(a.carry(), synced), "seed \(seed): then \(line.name)")
         }
+    }
+
+    private static func give(_ x: Dev, _ target: String, _ kind: String, _ amount: Double) { x.context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: target, kind: kind, amount: amount)) }
+    private static func assigned(_ x: Dev) -> [String: Double] { Dictionary(x.all(NetAllocation.self).filter { $0.monthKey == Calendar.books.monthKey(for: .now) }.map { ("\($0.target) \($0.kind)", $0.amount) }, uniquingKeysWith: +) }
+
+    /// A phone that gets both devices' edits before one of the lines, its new amount or a purchase takes nothing from what was assigned to it.
+    @Test(arguments: ["Rent", "Food", "Gym", "purchase"]) func whatHasNotArrivedKeepsItsNet(late: String) throws {
+        var r = Rng2(s: 0x1234567); let a = try Dev(), b = try Dev(), c = try Dev(); try Self.setUp(a, &r)
+        for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) }
+        a.context.insert(Transaction(title: "Repair", amount: 1700, date: .now, category: "Rent", ledgerScope: "personal"))
+        Self.give(a, "Rent", "planned", 1700); Self.give(a, NetAllocator.flexibleName, "flexible", 1100)
+        var base = try Self.sync(a, b, Base())
+        try Self.apply(.amount("Gym", 250), a); Self.give(a, "Gym", "planned", 250); try Self.apply(.amount("Pet", 70), b)
+        for _ in 1...2 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
+        let whole = Self.assigned(a); #expect(whole["Rent planned"] == 1700 && whole["Gym planned"]! >= 250 && whole["\(NetAllocator.flexibleName) flexible"] == 1100)
+        _ = try Self.sync(a, c, Base())
+        switch late {
+        case "purchase": c.context.delete(c.all(Transaction.self).first { $0.title == "Repair" }!)
+        case "Gym": c.line("Gym")!.monthlyLimit = 100
+        default: c.context.delete(c.line(late)!)
+        }
+        try c.context.save(); let then = Self.snapshot(c)
+        try c.tidy(); #expect(Self.assigned(c) == whole)
+        _ = try Self.sync(a, c, then); try c.tidy(); try a.tidy()
+        #expect(Self.assigned(c) == whole && Self.assigned(a) == whole)
+    }
+    /// The same edit on both moves the same Net once.
+    @Test(arguments: [Op.kind("Food", .fixed), .kind("Food", .fund), .delete("Food", nil)]) func theSameEditOnBothMovesNetOnce(op: Op) throws {
+        var r = Rng2(s: 0x1234567); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) }
+        a.context.insert(Transaction(title: "Shop", amount: 200, date: .now, category: "Food", ledgerScope: "personal")); Self.give(a, NetAllocator.flexibleName, "flexible", 300)
+        for device in [b, one] { _ = try Self.sync(a, device, Base()) }; var base = Self.snapshot(a)
+        for device in [a, b, one] { try Self.apply(op, device) }
+        for _ in 1...3 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
+        #expect(Self.assigned(a) == Self.assigned(one) && Self.assigned(b) == Self.assigned(one)); #expect(abs(NetAssignment.leftToAssign(in: a.context) - NetAssignment.leftToAssign(in: one.context)) < 0.02)
+    }
+    @Test func theSameTaxLineOnBothMovesNetOnce() throws {
+        var r = Rng2(s: 0x1234567); let a = try Dev(), b = try Dev(), one = try Dev(); try Self.setUp(a, &r)
+        for tx in a.all(Transaction.self) where tx.date >= Self.month(0) && !tx.isIncome { a.context.delete(tx) }
+        let settings = FinanceSettings(); settings.taxLineName = "Rent"; a.context.insert(settings)
+        a.context.insert(Transaction(title: "Tax", amount: 400, date: .now, category: "Rent", ledgerScope: "personal")); Self.give(a, "Rent", "tax", 900)
+        for device in [b, one] { _ = try Self.sync(a, device, Base()) }; var base = Self.snapshot(a)
+        for device in [a, b, one] { BudgetEditor.chooseTaxLine("Gym", settings: device.all(FinanceSettings.self)[0], in: device.context); try device.context.save() }
+        for _ in 1...3 { base = try Self.sync(a, b, base); try a.tidy(); try b.tidy() }
+        #expect(Self.assigned(a) == Self.assigned(one) && Self.assigned(b) == Self.assigned(one))
+    }
+    /// What an earlier version saved is still read when a later one keeps more.
+    @Test func aMonthSavedWithFewerFieldsIsStillRead() throws {
+        let old = #"{"month":"2026-11","state":{"carry":{"money":12.5}},"steps":[{"edits":[""],"state":{}}]}"#
+        let point = try JSONDecoder().decode(NetCarry.Checkpoint.self, from: Data(old.utf8)); #expect(point.state.carry.money == 12.5 && point.steps.count == 1 && point.planNow.isEmpty)
+        var full = point; full.dropped = ["x"]; full.planNow = ["Rent": "fixed 1"]; full.purchases = 3; full.state.gone = ["Car": "2026-10"]; full.state.carry.paysThisMonth = ["Car": 1]; full.ownThen = ["Car": 2]; full.typedThen = ["Car": Date(timeIntervalSince1970: 5)]
+        #expect(try JSONDecoder().decode(NetCarry.Checkpoint.self, from: JSONEncoder().encode(full)) == full)
     }
 }

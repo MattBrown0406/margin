@@ -163,6 +163,6 @@ private struct CloseReview: View {
         let writer = ModelContext(context.container)
         writer.autosaveEnabled = false
         writer.insert(ClosedMonth(monthKey: Calendar.books.monthKey(for: month), closedAt: now, workbook: bytes))
-        do { try writer.save(); error = nil } catch { self.error = error.localizedDescription }
+        do { try writer.save(); error = nil } catch { self.error = "The month wasn’t closed. \(BudgetEditor.tryAgain)" }
     }
 }

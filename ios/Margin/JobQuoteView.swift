@@ -131,10 +131,13 @@ private struct JobHoursEditor: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    /// What the job had when the sheet opened.
+    @State private var shown: String
     @State private var error: String?
     init(job: Transaction) {
         self.job = job
-        _text = State(initialValue: job.workHours.map { $0.formatted(.number.grouping(.never)) } ?? "")
+        let now = job.workHours.map { $0.formatted(.number.grouping(.never)) } ?? ""
+        _shown = State(initialValue: now); _text = State(initialValue: now)
     }
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
@@ -147,9 +150,9 @@ private struct JobHoursEditor: View {
             if let error { Text(error).foregroundStyle(.red) }
             Button("Save hours") {
                 guard job.modelContext != nil, !job.isDeleted else { dismiss(); return }
-                let original = job.workHours
+                guard text != shown else { dismiss(); return }     // left alone, so it keeps what another device may have put since
                 job.workHours = text.isEmpty ? nil : Double(moneyInput: text)
-                do { try context.save(); dismiss() } catch { job.workHours = original; self.error = error.localizedDescription }
+                error = BudgetEditor.saveProblem(context); if error == nil { dismiss() }
             }.disabled(!text.isEmpty && Double(moneyInput: text) == nil)
         }.numberPadDone().navigationTitle("Job hours").toolbar { Button("Cancel") { dismiss() } } }
     }

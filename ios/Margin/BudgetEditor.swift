@@ -122,6 +122,7 @@ extension BudgetCategory {
         // What each edit did is kept apart from how the month began, for when another device edits it as well.
         var steps = [NetCarry.Checkpoint.Step(edits: [""], state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)]
         if let known = points.last(where: { $0.month == key }), !known.steps.isEmpty { steps = known.steps.map { var step = $0; step.state = step.state.adding(state, since: known.state); return step } }
+        let planFirst = points.last { $0.month == key }.map(\.planFirst) ?? thisMonthsPlan(context)
         change()
         let (after, _, endedNow) = facts(context, now), lines = all(BudgetCategory.self, context), history = all(LineChange.self, context).history()
         var begun = NetCarry.Checkpoint(month: key, state: state, own: before.own(taxLineName: before.taxLineName), typedAt: before.balancesAt)
@@ -147,10 +148,13 @@ extension BudgetCategory {
         for record in records where record.fromName == key || !kept.contains(where: { $0.month == record.fromName }) { context.delete(record) }
         for point in kept where point.month == key || !points.contains(point) {
             for record in records where record.fromName == point.month { context.delete(record) }
+            var point = point; if point.month == key { point.planFirst = planFirst; point.planNow = thisMonthsPlan(context); point.purchases = purchasesThisMonth(context, now) }
             let record = LineChange(kind: .month, from: point.month, to: nil, removed: false); record.checkpoint = point; context.insert(record)
         }
     }
     private static var isEditing = false
+    private static func thisMonthsPlan(_ context: ModelContext) -> [String: String] { Dictionary(all(BudgetCategory.self, context).map { ($0.name, "\($0.kind) \($0.monthlyLimit)") }, uniquingKeysWith: max) }
+    private static func purchasesThisMonth(_ context: ModelContext, _ now: Date) -> Int { all(Transaction.self, context).filter { !$0.isIncome && $0.ledgerScope == "personal" && Calendar.books.isSameMonth($0.date, now) }.count }
     /// What the lines Net is assigned to without a fund holding it need this month, by the plan or by what was spent if that's more: each bill,
     /// and the everyday lines together.
     private static func needs(_ context: ModelContext, _ now: Date) -> (bills: [UUID: Double], everyday: Double) {
@@ -380,7 +384,8 @@ extension BudgetCategory {
         var left = ((paid + more) * 100).rounded() / 100; let moved = left
         for allocation in shared where left > 0.005 {
             let part = min(left, allocation.amount); left -= part
-            let own = NetAllocation(batchID: allocation.batchID, date: line.kind == .fund ? min(allocation.date, beforeToday) : allocation.date, monthStart: allocation.monthStart, target: line.name, kind: (line.kind == .fund ? AllocationTarget.Kind.fund : .planned).rawValue, amount: (part * 100).rounded() / 100)
+            let own = allocation.moved(to: line.name, kind: line.kind == .fund ? .fund : .planned, amount: part)
+            if line.kind == .fund { own.date = min(allocation.date, beforeToday) }
             own.byHand = line.kind == .fund; own.paidOut = own.byHand; context.insert(own)
             free(part, from: [allocation], in: context)
         }
@@ -399,8 +404,7 @@ extension BudgetCategory {
                 var used = (min(spentThisMonth([old.name], context, .now), given.reduce(0) { $0 + $1.amount }, max(0, reserve)) * 100).rounded() / 100
                 for allocation in given.sorted(by: { $0.date < $1.date }) where used > 0.005 {
                     let part = (min(used, allocation.amount) * 100).rounded() / 100; used -= part
-                    context.insert(NetAllocation(batchID: allocation.batchID, date: allocation.date, monthStart: allocation.monthStart, target: old.isFlexible ? NetAllocator.flexibleName : old.name,
-                                                 kind: (old.isFlexible ? AllocationTarget.Kind.flexible : .planned).rawValue, amount: part))
+                    context.insert(allocation.moved(to: old.isFlexible ? NetAllocator.flexibleName : old.name, kind: old.isFlexible ? .flexible : .planned, amount: part))
                     free(part, from: [allocation], in: context)
                 }
             }
@@ -509,11 +513,16 @@ extension BudgetCategory {
     private static func freeWhatBothMoved(_ changes: [LineChange], in context: ModelContext, now: Date = .now) -> Bool {
         let key = Calendar.books.monthKey(for: now), edits = changes.filter { !$0.isDeleted && $0.kind == LineChangeInfo.Kind.month.rawValue && $0.fromName == key }
         guard edits.count > 1, let last = edits.map(\.changedAt).max() else { return false }
-        let points = edits.compactMap(\.checkpoint)
-        guard points.indices.contains(where: { a in points.indices.contains { b in b > a && !points[a].knows(points[b]) && !points[b].knows(points[a]) } }) else { return false }
+        let points = edits.compactMap(\.checkpoint), apart = points.indices.filter { a in !points.indices.contains { b in b != a && points[b].knows(points[a]) && (b < a || !points[a].knows(points[b])) } }.map { points[$0] }
+        // A line, its amount or a purchase that isn't here yet would look like one that needs nothing.
+        guard apart.count > 1, NetCarry.Checkpoint.haveArrived(apart, plan: thisMonthsPlan(context), purchases: purchasesThisMonth(context, now)) else { return false }
         let lines = all(BudgetCategory.self, context), needed = needs(context, now), names = Set(lines.map(\.name))
-        let mine = all(NetAllocation.self, context).filter { isThisMonth($0) && !$0.isDeleted && $0.date <= last }
-        var changed = false
+        var mine = all(NetAllocation.self, context).filter { isThisMonth($0) && !$0.isDeleted && $0.date <= last }, changed = false
+        // Both made the same edit, and each moved the same Net. (Every device keeps the same one.)
+        for same in Dictionary(grouping: mine.filter(\.isWhereItMoved), by: \.movedFrom).values where same.count > 1 {
+            for extra in same.sorted(by: { ($1.amount, $0.id.uuidString) < ($0.amount, $1.id.uuidString) }).dropFirst() { context.delete(extra); changed = true }
+        }
+        mine.removeAll(where: \.isDeleted)
         func fit(_ allocations: [NetAllocation], to need: Double) {
             let more = allocations.reduce(0) { $0 + $1.amount } - need
             if more > 0.005 { free(more, from: allocations, in: context); changed = true }

@@ -209,6 +209,10 @@ extension NetCarry {
         /// `own` and `typedAt` as `records` was worked out by, if another device's edits have been added to them since (`adding`).
         var ownThen: [String: Double]?
         var typedThen: [String: Date]?
+        /// This month's plan before its first edit and after this one, and how many purchases it had. Another device can tell by these
+        /// whether everything that goes with the edit has arrived.
+        var planFirst: [String: String] = [:], planNow: [String: String] = [:]
+        var purchases = 0
 
         struct Step: Codable, Equatable {
             /// The edits that led here: the last one, and any after it that changed none of this. "" is the beginning.
@@ -216,6 +220,15 @@ extension NetCarry {
             var state: State
             var own: [String: Double] = [:]
             var typedAt: [String: Date] = [:]
+        }
+        /// Whether this month's plan here is what these edits, none of which knew of the others, came to together: each line as the one that
+        /// changed it left it. Otherwise part of them is still on its way.
+        static func haveArrived(_ edits: [Checkpoint], plan: [String: String], purchases: Int) -> Bool {
+            guard edits.allSatisfy({ !$0.planNow.isEmpty && $0.purchases <= purchases }) else { return false }
+            return Set(edits.flatMap { $0.planNow.keys } + edits.flatMap { $0.planFirst.keys } + plan.keys).allSatisfy { name in
+                let changed = edits.filter { $0.planNow[name] != $0.planFirst[name] }
+                return (changed.isEmpty ? edits : changed).contains { $0.planNow[name] == plan[name] }
+            }
         }
         static let stepsKept = 32
         private var edits: Set<String> { Set(steps.flatMap(\.edits) + dropped) }
@@ -308,5 +321,39 @@ extension NetCarry {
         var kept = before + [point]
         if kept.count > checkpointsKept { kept.removeFirst(kept.count - checkpointsKept); kept[0].records = nil }
         return kept
+    }
+}
+
+// Something saved by an earlier version, without a field that came later, reads as if it had that field's usual value.
+extension KeyedDecodingContainer {
+    func value<T: Decodable>(_ key: Key, _ usual: T) throws -> T { try decodeIfPresent(T.self, forKey: key) ?? usual }
+}
+extension NetCarry.Totals {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self); self.init()
+        net = try c.value(.net, net); spent = try c.value(.spent, spent); count = try c.value(.count, count)
+    }
+}
+extension NetCarry.State {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self); self.init()
+        carry = try c.value(.carry, carry); account = try c.value(.account, account); inPots = try c.value(.inPots, inPots); byHandLeft = try c.value(.byHandLeft, byHandLeft)
+        kept = try c.value(.kept, kept); fromNet = try c.value(.fromNet, fromNet); potPaid = try c.value(.potPaid, potPaid); taxLine = try c.value(.taxLine, taxLine); gone = try c.value(.gone, gone)
+    }
+}
+extension NetCarry.Checkpoint.Step {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self); self.init(edits: try c.decode([String].self, forKey: .edits), state: try c.decode(NetCarry.State.self, forKey: .state))
+        own = try c.value(.own, own); typedAt = try c.value(.typedAt, typedAt)
+    }
+}
+extension NetCarry.Checkpoint {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self); self.init(month: try c.decode(String.self, forKey: .month), state: try c.decode(NetCarry.State.self, forKey: .state))
+        records = try c.decodeIfPresent(NetCarry.State.self, forKey: .records); plan = try c.decodeIfPresent([String].self, forKey: .plan); totals = try c.decodeIfPresent(NetCarry.Totals.self, forKey: .totals)
+        lines = try c.value(.lines, lines); counts = try c.decodeIfPresent([String: Int].self, forKey: .counts); steps = try c.value(.steps, steps); dropped = try c.value(.dropped, dropped)
+        own = try c.value(.own, own); typedAt = try c.value(.typedAt, typedAt); fundPaid = try c.value(.fundPaid, fundPaid); paidNow = try c.value(.paidNow, paidNow)
+        ownThen = try c.decodeIfPresent([String: Double].self, forKey: .ownThen); typedThen = try c.decodeIfPresent([String: Date].self, forKey: .typedThen)
+        planFirst = try c.value(.planFirst, planFirst); planNow = try c.value(.planNow, planNow); purchases = try c.value(.purchases, purchases)
     }
 }

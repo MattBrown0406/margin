@@ -82,7 +82,7 @@ struct BudgetEditorView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     private func reorder(_ numbers: [UUID: Int]) { BudgetEditor.apply(numbers, to: categories); save() }
-    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That change wasn’t saved: \(error.localizedDescription)" } }
+    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That change wasn’t saved. \(BudgetEditor.tryAgain)" } }
     private func renameGroup() {
         guard let old = renamingGroup else { return }
         let new = BudgetNames.clean(groupName)
@@ -340,7 +340,7 @@ private struct DeleteLineView: View {
         .confirmationDialog("Delete \(name)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete \(name)", role: .destructive) {
                 BudgetEditor.delete(line, movingTo: target, in: context)
-                do { try BudgetEditor.save(context); done() } catch { self.error = "Nothing was deleted: \(error.localizedDescription)" }
+                do { try BudgetEditor.save(context); done() } catch { self.error = BudgetEditor.tryAgain }
             }
         } message: { Text(target.map { "Its entries move to \($0.name)." } ?? "Its entries keep the name \(name).") }
     }
@@ -427,7 +427,7 @@ struct GoalEditView: View {
         Button("Delete goal", role: .destructive) {
             guard let goal else { return }
             BudgetEditor.delete(goal, in: context)
-            do { try BudgetEditor.save(context); dismiss() } catch { self.error = "Nothing was deleted: \(error.localizedDescription)" }
+            do { try BudgetEditor.save(context); dismiss() } catch { self.error = BudgetEditor.tryAgain }
         }
      } message: { Text(fund != nil ? "The fund in your budget stays, with its balance." : "Your savings aren’t affected; Stabilis just stops tracking this goal.") }
      .toolbar {

@@ -20,7 +20,7 @@ All JSON. Errors are `{ "error": string, "code"?: string }`. `code` is only ever
 
 | Route | Auth | Body | Success |
 | --- | --- | --- | --- |
-| `GET /health` | none | | `200 { ok, plaidEnvironment, credentialsConfigured, appleRevocation }` (`on`, `off`, `misconfigured`, or `rejected` when Apple turned the credentials down); `503` with `ok: false`, and the reason in the log, when the data file can't be read or written or the encryption key isn't the one its tokens were saved with |
+| `GET /health` | none | | `200 { ok, plaidEnvironment, credentialsConfigured, appleRevocation }` (`on`, `off`, `misconfigured`, or `rejected` when Apple turned the credentials down); `503` with `ok: false`, and the reason in the log, when the data file can't be read or the encryption key isn't the one its tokens were saved with; `200` with `ok: false` when it can be read but not written |
 | `POST /v1/auth/apple` | none | `{ identityToken, nonce, authorizationCode? }` | `200 { sessionToken, expiresAt, userId }` |
 | `POST /v1/plaid/link-token` | bearer | `{ itemId? }` | `200 { linkToken, expiration }` |
 | `POST /v1/plaid/exchange` | bearer | `{ publicToken, institutionName? }` | `201 { itemId, institutionName, accounts }` |
@@ -55,7 +55,7 @@ Data files written by the earlier timestamp scheme still load: every user listed
 
 1. The user record is marked `deleting`. From then on a link (`POST /v1/plaid/exchange`) is refused with `409` "Account is being deleted" and the just-exchanged Item is removed at Plaid, so nothing billed is left behind. The flag is cleared if deletion fails or the service restarts, so an abandoned deletion doesn't block new links; a retry sets it again.
 2. Each linked Item is revoked at Plaid (`/item/remove`; Items Plaid already forgot are treated as removed) and deleted locally. Any other Plaid failure stops the request with that error; the remaining Items and the session are kept.
-3. When Apple credentials are configured and a refresh token is stored, it is revoked at `https://appleid.apple.com/auth/revoke`. If that fails, the encrypted token moves to a top-level `pendingAppleRevocations` queue (`{ token, queuedAt }`, outliving the user record) and deletion continues. The server retries the queue at start and then hourly (only with Apple credentials): an entry is dropped once Apple accepts it, kept while it fails, and dropped with a warning after 30 days. An Apple refresh token from a sign-in that lands mid-deletion goes straight to that queue.
+3. A stored Apple refresh token is revoked at `https://appleid.apple.com/auth/revoke`. If that fails, or Apple credentials aren't configured, the encrypted token moves to a top-level `pendingAppleRevocations` queue (`{ token, queuedAt }`, outliving the user record) and deletion continues. The server goes through the queue at start and then hourly: with Apple credentials it tries each entry again and drops it once Apple accepts it. With or without them, an entry is dropped with a warning after 30 days. An Apple refresh token from a sign-in that lands mid-deletion goes straight to that queue.
 4. One atomic store step deletes the user record and bumps the session generation together, ending every session; it refuses with `409` if an Item is somehow still stored, so an Item is never dropped without being revoked at Plaid.
 
 Deleting an account with no data also returns `200`. A link that completes after its session ended is refused with `401` and its Item is likewise removed at Plaid.

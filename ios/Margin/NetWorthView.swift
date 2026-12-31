@@ -191,7 +191,7 @@ private struct AssetEditView: View {
     @State private var name = ""; @State private var kind = "cash"; @State private var value = ""
     /// What the asset had when the sheet opened.
     @State private var shown: (name: String, kind: String, value: String)?
-    @State private var problem: String?
+    @State private var recorded = false; @State private var problem: String?
 
     private var amount: Double? { planningNumber(value) }
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
@@ -218,8 +218,11 @@ private struct AssetEditView: View {
                 }
                 guard let amount else { return }
                 let trimmed = name.trimmingCharacters(in: .whitespaces)
-                if let asset { asset.name = trimmed; asset.kind = kind; asset.value = amount } else { context.insert(Asset(name: trimmed, kind: kind, value: amount)) }
-                problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() }
+                if let asset { asset.name = trimmed; asset.kind = kind; asset.value = amount } else {
+                    guard !recorded else { return }     // a second tap while the sheet closes
+                    recorded = true; context.insert(Asset(name: trimmed, kind: kind, value: amount))
+                }
+                problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false }
             }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || amount == nil)
         }
      } } }

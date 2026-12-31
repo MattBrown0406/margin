@@ -561,10 +561,18 @@ enum StarterBudget {
     var byHand: Bool = false
     /// In a fund only because the line's purchases were paid with it before it was a fund: it never was in the balance.
     var paidOut: Bool = false
+    /// Which assignment this was part of until a plan edit moved it, and what to: two devices that made the same edit each have one.
+    var movedFrom: String = ""
+    var isWhereItMoved: Bool { !movedFrom.isEmpty && movedFrom.hasSuffix("|\(kind)|\(target)") }
 
     init(batchID: UUID, date: Date, monthStart: Date, target: String, kind: String, amount: Double) {
         self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.books.monthKey(for: monthStart)
         self.target = target; self.kind = kind; self.amount = amount
+    }
+    /// Part of this, moved to another line.
+    func moved(to target: String, kind: AllocationTarget.Kind, amount: Double) -> NetAllocation {
+        let part = NetAllocation(batchID: batchID, date: date, monthStart: monthStart, target: target, kind: kind.rawValue, amount: (amount * 100).rounded() / 100)
+        part.movedFrom = "\(id.uuidString)|\(kind.rawValue)|\(target)"; return part
     }
 }
 

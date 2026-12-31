@@ -606,3 +606,11 @@ extension Int {
         return "\(self)\(suffix)"
     }
 }
+
+// (See `KeyedDecodingContainer.value` in Checkpoint.swift.)
+extension NetCarry.Carry {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self); self.init()
+        money = try c.value(.money, money); unspent = try c.value(.unspent, unspent); paidAhead = try c.value(.paidAhead, paidAhead); held = try c.value(.held, held); counted = try c.value(.counted, counted); unmoved = try c.value(.unmoved, unmoved); assigned = try c.value(.assigned, assigned); freed = try c.value(.freed, freed); over = try c.value(.over, over); paidOver = try c.value(.paidOver, paidOver); paidWithin = try c.value(.paidWithin, paidWithin); paysThisMonth = try c.value(.paysThisMonth, paysThisMonth)
+    }
+}

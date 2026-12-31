@@ -250,7 +250,7 @@ private struct DebtEditView: View {
     @State private var confirmDelete = false
     /// What the debt had when the sheet opened.
     @State private var shown: Fields?
-    @State private var problem: String?
+    @State private var recorded = false; @State private var problem: String?
 
     private struct Fields: Equatable {
         var name: String, kind: String, balance: String, apr: String, minimum: String
@@ -314,10 +314,14 @@ private struct DebtEditView: View {
             debt.name = trimmed; debt.kind = kind; debt.balance = balanceValue; debt.apr = rateValue; debt.minimumPayment = minimumValue
             if changed { onFiguresChanged() }
         }
-        else { context.insert(Debt(name: trimmed, kind: kind, balance: balanceValue, apr: rateValue, minimumPayment: minimumValue, customRank: nextRank)) }
+        else {
+            guard !recorded else { return }     // a second tap while the sheet closes
+            recorded = true
+            context.insert(Debt(name: trimmed, kind: kind, balance: balanceValue, apr: rateValue, minimumPayment: minimumValue, customRank: nextRank))
+        }
         close()
     }
-    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } }
+    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false } }
 }
 
 private struct DebtPaymentView: View {
