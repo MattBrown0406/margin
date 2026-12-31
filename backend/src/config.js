@@ -3,17 +3,22 @@ import crypto from 'node:crypto';
 export const MAX_SESSION_TTL_DAYS = 90;
 
 // A .p8 key as it survives being pasted into a dashboard: quoted, with `\n` for line breaks, with its line breaks turned
-// into spaces or lost, or without its BEGIN/END lines. Rebuilt as proper PEM; '' when there is no key in it.
+// into spaces or lost, without all of its BEGIN/END lines, or with its variable's name in front. Rebuilt as proper PEM;
+// '' when there is no key in it.
 export function normalizePem(value) {
-  const base64 = String(value || '').replace(/\\r|\\n/g, '').replace(/-----(BEGIN|END)[A-Z ]*-----/g, '').replace(/["'\s]/g, '');
+  const base64 = String(value || '').replace(/^\s*["'“”]?APPLE_PRIVATE_KEY\s*=/, '').replace(/\\+[rn]/g, '').replace(/-*\s*(BEGIN|END)\s*(EC\s*)?PRIVATE\s*KEY\s*-*/g, '').replace(/[^A-Za-z0-9+/=]/g, '');
   return base64 ? `-----BEGIN PRIVATE KEY-----\n${base64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` : '';
 }
+
+// Apple's ids are 10 capital letters and digits. Quotes, or the whole name of the key's file, may have come along.
+const appleId = value => String(value || '').replace(/["'“”\s]/g, '').replace(/^AuthKey_/i, '').replace(/\.p8$/i, '').toUpperCase();
 
 // Why the Sign in with Apple REST credentials can't be used, or null when they can (or none are set).
 function appleCredentialsProblem({ appleTeamId, appleKeyId, applePrivateKey }) {
   const credentials = [appleTeamId, appleKeyId, applePrivateKey];
   if (!credentials.some(Boolean)) return null;
   if (!credentials.every(Boolean)) return 'APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY must be set together';
+  for (const [name, value] of [['APPLE_TEAM_ID', appleTeamId], ['APPLE_KEY_ID', appleKeyId]]) if (!/^[A-Z0-9]{10}$/.test(value)) return `${name} must be the 10-character id Apple shows`;
   let key; try { key = crypto.createPrivateKey(applePrivateKey); } catch { return 'APPLE_PRIVATE_KEY must be the .p8 PEM private key'; }
   // Apple's client secret is ES256: anything but a P-256 EC key would only fail later, at the first exchange.
   if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return 'APPLE_PRIVATE_KEY must be a P-256 (ES256) .p8 key';
@@ -38,8 +43,8 @@ export function loadConfig(environment = process.env) {
     dataFile: env.DATA_FILE || './data/margin-bank-data.json',
     appleBundleId: env.APPLE_BUNDLE_ID || '',
     // Sign in with Apple REST credentials (optional): enable token revocation on account deletion.
-    appleTeamId: env.APPLE_TEAM_ID || '',
-    appleKeyId: env.APPLE_KEY_ID || '',
+    appleTeamId: appleId(env.APPLE_TEAM_ID),
+    appleKeyId: appleId(env.APPLE_KEY_ID),
     applePrivateKey: normalizePem(env.APPLE_PRIVATE_KEY),
     sessionTtlDays: env.MARGIN_SESSION_TTL_DAYS ? Number(env.MARGIN_SESSION_TTL_DAYS) : 30,
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',

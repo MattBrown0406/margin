@@ -90,6 +90,8 @@ export class AppleIdentityVerifier {
 // app's authorization code for a refresh token at sign-in and revokes it when the account is deleted.
 export class AppleTokenClient {
   constructor({ bundleId, teamId, keyId, privateKey, fetchImpl = fetch, now = () => Date.now() }) { this.bundleId = bundleId || ''; this.teamId = teamId || ''; this.keyId = keyId || ''; this.privateKey = (privateKey || '').replace(/\\n/g, '\n'); this.fetch = fetchImpl; this.now = now; }
+  // Apple turned down our own credentials (a wrong or revoked key, or the two ids swapped), as of the last request.
+  rejected = false;
   get configured() { return Boolean(this.bundleId && this.teamId && this.keyId && this.privateKey); }
 
   // ES256 client secret JWT, valid for five minutes.
@@ -104,6 +106,7 @@ export class AppleTokenClient {
     if (!this.configured) throw Object.assign(new Error('Apple token client is not configured'), { status: 503 });
     const response = await this.fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams({ client_id: this.bundleId, client_secret: this.clientSecret(), ...form }).toString(), signal: AbortSignal.timeout(10000) });
     const data = await response.json().catch(() => ({}));
+    this.rejected = !response.ok && data?.error === 'invalid_client';
     if (!response.ok) { const code = typeof data?.error === 'string' && /^[a-z_]{1,64}$/.test(data.error) ? ` ${data.error}` : ''; throw Object.assign(new Error(`Apple ${new URL(url).pathname} failed: HTTP ${response.status}${code}`), { status: 502 }); }
     return data;
   }

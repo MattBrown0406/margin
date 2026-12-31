@@ -25,19 +25,21 @@ const publicCode = (error, status) => typeof error.code === 'string' && ERROR_CO
 const NEEDS_PERSON = new Set(['ITEM_LOGIN_REQUIRED', ...ALREADY_REMOVED]);
 const GLOBAL_ASK_KEY = '*';
 // Ask failures that cost the user nothing useful (and, for 503/429, aren't billed): their quota slots are handed back.
-// Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; a billed
-// response with no usable text (error.billed) keeps it, or empty replies could spend past the caps.
+// Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; one that was or may be
+// billed (error.billed: a reply with no usable text, or none in time) keeps it, or those could spend past the caps.
 export const MAX_BANK_CONNECTIONS = 10;
 const ASK_UNCOUNTED = new Set([429, 502, 503]);
 const APPLE_RETRY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Retries Apple refresh-token revocations that failed during account deletion: an entry is dropped once Apple
 // accepts it, kept when the retry fails, and dropped with a warning once it is 30 days old. Safe to overlap:
+// without credentials (appleTokens null) entries only wait or expire;
 // revoking twice is harmless and entries are dropped by identity.
 export async function retryPendingAppleRevocations({ store, appleTokens, now = () => Date.now() }) {
   const done = [], result = { revoked: 0, kept: 0, expired: 0 };
   for (const entry of await store.pendingAppleRevocations()) {
     if (!(now() - Date.parse(entry.queuedAt) < APPLE_RETRY_MAX_AGE_MS)) { console.warn(`Giving up on an Apple token revocation queued at ${entry.queuedAt} (older than 30 days)`); done.push(entry); result.expired++; continue; }
+    if (!appleTokens) { result.kept++; continue; }
     try { if (!entry.refreshToken) throw new Error('queued token could not be decrypted'); await appleTokens.revoke(entry.refreshToken); done.push(entry); result.revoked++; }
     catch (error) { console.warn(`Apple token revocation retry failed: ${error?.message || 'unknown error'}`); result.kept++; }
   }
@@ -59,12 +61,15 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
   };
   const handle = async (req, res) => {
     try {
-      const { pathname, searchParams } = new URL(req.url || '/', 'http://localhost');
-      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
+      const url = URL.parse(req.url || '/', 'http://localhost');
+      if (!url) return json(res, 404, { error: 'Not found' });
+      const { pathname, searchParams } = url;
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const appleRevocation = Boolean(appleTokens?.configured) || Boolean(config.appleCredentialsProblem) || await store.hasAppleTokens().catch(() => false), page = privacyPolicyHtml({ appleRevocation }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
       if (req.method === 'GET' && pathname === '/health') {
-        // Without its data file the service can answer nothing else, so it isn't healthy. The reason stays in the log.
-        const readable = await store.read().then(() => true, error => { warn('Data file could not be read', error); return false; });
-        return json(res, readable ? 200 : 503, { ok: readable, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? 'on' : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
+        // Without its saved connections the service can do nothing else, so it isn't healthy. The reason stays in the log.
+        const problem = await store.problem();
+        if (problem) console.warn(`Not healthy: ${problem}`);
+        return json(res, problem ? 503 : 200, { ok: !problem, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? (appleTokens.rejected ? 'rejected' : 'on') : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
       }
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
         if (!apple || !config.appleBundleId || !config.jwtSecret || config.jwtSecret.length < 32) throw httpError(503, 'Sign in with Apple is not configured');
@@ -97,6 +102,8 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         // With an itemId this creates an update-mode token so the user can repair a broken login.
         const input = await body(req), itemId = cleanText(input.itemId, 128);
         const accessToken = itemId ? await store.getAccessToken(userId, itemId) : undefined;
+        // Refused before the person logs in to their bank for nothing.
+        if (!itemId && store.wrongKey(await store.read())) throw httpError(503, 'Bank connections are temporarily unavailable');
         // Each new link is a billed Plaid Item; a person never needs more than a handful.
         if (!itemId && Object.keys((await store.getUser(userId)).items).length >= MAX_BANK_CONNECTIONS) throw httpError(409, `You can connect up to ${MAX_BANK_CONNECTIONS} banks. Disconnect one to add another.`);
         const result = await plaid.createLinkToken(userId, accessToken);
@@ -169,11 +176,12 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
           }
         }
         catch (error) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw error; }
-        // c) Revoke the Apple refresh token; on failure it is queued for retryPendingAppleRevocations, never lost.
-        if (appleTokens?.configured) {
-          try { const refreshToken = await store.getAppleRefreshToken(userId); if (refreshToken) await appleTokens.revoke(refreshToken); }
-          catch (error) { warn('Apple token revocation failed; queued for retry', error); await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
-        }
+        // c) Revoke the Apple refresh token; on failure, or while the credentials for it are missing or wrong, it is
+        // queued for retryPendingAppleRevocations, never lost.
+        try {
+          const refreshToken = await store.getAppleRefreshToken(userId);
+          if (refreshToken) { if (!appleTokens?.configured) throw new Error('the Sign in with Apple credentials are not set'); await appleTokens.revoke(refreshToken); }
+        } catch (error) { warn('Apple token revocation failed; queued for retry', error); await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
         // d) One atomic step: refuses (409) if an Item is still stored, else deletes the user and ends every session.
         try { await store.deleteUser(userId); }
         catch (error) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw error; }
