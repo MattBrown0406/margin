@@ -105,6 +105,7 @@ struct TripEditView: View {
     let trip: MileageTrip?; let jobs: [Job]
     @State private var date = Date.now; @State private var miles = ""; @State private var roundTrip = false
     @State private var purpose = ""; @State private var destination = ""; @State private var jobID: UUID?
+    @State private var saved = false
     @State private var loaded = false; @State private var error: String?
 
     private var total: Double? { MileageLog.miles(miles).map { MileageLog.total(oneWay: $0, roundTrip: roundTrip) } }
@@ -148,13 +149,13 @@ struct TripEditView: View {
         miles = String(format: "%.2f", trip.isRoundTrip ? trip.miles / 2 : trip.miles)
     }
     private func save() {
-        guard let total, !reason.isEmpty else { return }
+        guard let total, !reason.isEmpty, !saved else { return }     // a second tap while the sheet closes
         let place = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trip {
             guard trip.modelContext != nil, !trip.isDeleted else { dismiss(); return }
             if date != trip.date { trip.date = Calendar.books.entryDate(for: date) }
             trip.miles = total; trip.isRoundTrip = roundTrip; trip.purpose = reason; trip.destination = place; trip.jobID = jobID
         } else { context.insert(MileageTrip(date: date, miles: total, isRoundTrip: roundTrip, purpose: reason, destination: place, jobID: jobID)) }
-        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); saved = true; dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
     }
 }

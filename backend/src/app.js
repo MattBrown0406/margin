@@ -142,11 +142,10 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         if (!itemId) throw httpError(400, 'itemId is required');
         const user = await store.getUser(userId), item = Object.hasOwn(user.items, itemId) ? user.items[itemId] : undefined;
         if (!item) throw httpError(404, 'Bank connection not found');
-        const accessToken = await store.getAccessToken(userId, itemId);
-        let synced;
+        let accessToken, synced;
         const startCursor = item.cursor ?? null;
         // An update cut off at the page cap resumes from its cursor but restarts from where that update began.
-        try { synced = await plaid.syncAll(accessToken, startCursor, 'paginationStart' in item ? item.paginationStart : startCursor); }
+        try { accessToken = await store.getAccessToken(userId, itemId); synced = await plaid.syncAll(accessToken, startCursor, 'paginationStart' in item ? item.paginationStart : startCursor); }
         catch (error) { if (NEEDS_PERSON.has(error.code)) await store.updateItem(userId, itemId, { requiresAttention: true }); throw error; }
         // Transaction pages list only accounts with activity. Refresh the complete inventory at
         // the end of a sync so an idle savings or investment account stays in net worth.
@@ -183,7 +182,10 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         try {
           const refreshToken = await store.getAppleRefreshToken(userId);
           if (refreshToken) { if (!appleTokens?.configured) throw new Error('the Sign in with Apple credentials are not set'); await appleTokens.revoke(refreshToken); }
-        } catch (error) { warn('Apple token revocation failed; queued for retry', error); await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
+        } catch (error) { warn('Apple token revocation failed; queued for retry', error); 
+          try { await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
+          catch (failure) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw failure; }
+        }
         // d) One atomic step: refuses (409) if an Item is still stored, else deletes the user and ends every session.
         try { await store.deleteUser(userId); }
         catch (error) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw error; }

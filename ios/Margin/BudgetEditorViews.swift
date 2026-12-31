@@ -113,6 +113,18 @@ struct LineEditView: View {
     @State private var balance = ""; @State private var target = ""; @State private var hasTargetDate = false; @State private var targetDate = Date.now
     @State private var canWait = false
     @State private var loaded = false
+    /// What the form showed when it opened.
+    @State private var shown: Fields?
+    private struct Fields {
+        let name: String, icon: String, group: String, amount: String, kind: LineKind, hasDueDay: Bool, dueDay: Int, canWait: Bool
+        let balance: String, target: String, hasTargetDate: Bool, targetDate: Date
+        init(_ line: BudgetCategory) {
+            name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
+            hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
+            balance = String(format: "%.2f", line.fundBalance); target = String(format: "%.2f", line.fundTarget)
+            hasTargetDate = line.fundTargetDate != nil; targetDate = line.fundTargetDate ?? .now
+        }
+    }
     @State private var error: String?
 
     private static let newGroupTag = "\u{1}new"
@@ -215,16 +227,25 @@ struct LineEditView: View {
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         if let line, line.isFund { unshown = NetAssignment.unshown(line.name, in: context) }
         guard let line else { group = groupNames.first ?? Self.newGroupTag; if groupNames.isEmpty { newGroup = "Everyday" }; return }
-        name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
-        hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
-        balance = String(format: "%.2f", line.fundBalance); target = String(format: "%.2f", line.fundTarget)
-        hasTargetDate = line.fundTargetDate != nil; targetDate = line.fundTargetDate ?? .now
+        let now = Fields(line); shown = now
+        name = now.name; icon = now.icon; group = now.group; amount = now.amount; kind = now.kind; hasDueDay = now.hasDueDay; dueDay = now.dueDay; canWait = now.canWait
+        balance = now.balance; target = now.target; hasTargetDate = now.hasTargetDate; targetDate = now.targetDate
+    }
+    /// Fields the person left alone take what the line has now: another device may have changed them while this was open.
+    private func takeNewer(from line: BudgetCategory) {
+        guard let shown else { return }
+        let now = Fields(line)
+        func take<T: Equatable>(_ field: Binding<T>, _ key: KeyPath<Fields, T>) { if field.wrappedValue == shown[keyPath: key] { field.wrappedValue = now[keyPath: key] } }
+        take($name, \.name); take($icon, \.icon); take($group, \.group); take($amount, \.amount); take($kind, \.kind); take($hasDueDay, \.hasDueDay); take($dueDay, \.dueDay)
+        take($canWait, \.canWait); take($balance, \.balance); take($target, \.target); take($hasTargetDate, \.hasTargetDate); take($targetDate, \.targetDate)
+        self.shown = now
     }
 
     private func save() {
-        guard canSave, let planned = planningNumber(amount) else { return }
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
+        if let line { takeNewer(from: line) }
+        guard canSave, let planned = planningNumber(amount) else { return }
         let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
         let leftBefore = line?.isFund == true && kind != .fund ? NetAssignment.carry(in: context).money : nil
         if let line {
@@ -350,6 +371,12 @@ struct GoalEditView: View {
     @State private var name = ""; @State private var icon = "star.fill"; @State private var date = Calendar.books.date(byAdding: .year, value: 1, to: .now) ?? .now
     @State private var added = ""; @State private var saved = ""; @State private var target = ""
     @State private var loaded = false; @State private var confirmDelete = false; @State private var error: String?
+    /// What the form showed when it opened.
+    @State private var shown: Fields?
+    private struct Fields {
+        let name: String, icon: String, date: Date, saved: String, target: String
+        init(_ goal: SavingsGoal) { name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target) }
+    }
 
     private func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
     /// Blank or "0" means zero; anything else must be a valid amount.
@@ -410,9 +437,20 @@ struct GoalEditView: View {
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         guard let goal else { return }
         unshown = NetAssignment.unshown(goal.name, in: context)
-        name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target)
+        let now = Fields(goal); shown = now
+        name = now.name; icon = now.icon; date = now.date; saved = now.saved; target = now.target
+    }
+    /// Fields the person left alone take what the goal has now: another device may have added to it while this was open.
+    private func takeNewer(from goal: SavingsGoal) {
+        guard let shown else { return }
+        let now = Fields(goal)
+        func take<T: Equatable>(_ field: Binding<T>, _ key: KeyPath<Fields, T>) { if field.wrappedValue == shown[keyPath: key] { field.wrappedValue = now[keyPath: key] } }
+        take($name, \.name); take($icon, \.icon); take($date, \.date); take($saved, \.saved); take($target, \.target)
+        self.shown = now
     }
     private func save() {
+        if let goal, goal.modelContext == nil || goal.isDeleted { dismiss(); return }
+        if let goal { takeNewer(from: goal) }
         guard canSave, let add = amountOrZero(added), let current = amountOrZero(saved), let goalTarget = Double(moneyInput: target) else { return }
         let moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0
         let new = BudgetNames.clean(name), total = ((current + add) * 100).rounded() / 100, item: SavingsGoal

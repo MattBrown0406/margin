@@ -364,8 +364,7 @@ struct AssignNetView: View {
     private func amount(for line: AllocationLine) -> Double? {
         guard let text = overrides[line.id] else { return line.amount }
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
-        return Double(moneyInput: trimmed)
+        return trimmed.isEmpty ? 0 : planningNumber(trimmed)
     }
 
     var body: some View {

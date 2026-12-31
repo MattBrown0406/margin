@@ -200,6 +200,7 @@ struct BookJobView: View {
     /// The booking being changed; nil books a new one. Changing one keeps the record itself, so its payment, the
     /// payments marked "not this one" and its place in the forecast all stay attached.
     var job: BookedJob? = nil
+    @State private var recorded = false
     @State private var title = ""; @State private var gross = ""; @State private var net = ""; @State private var date = Date()
     /// The last Net estimate Margin filled in; once the person types something else, stop overwriting it.
     @State private var autoNet = ""
@@ -263,6 +264,8 @@ struct BookJobView: View {
     private func save() {
         guard let grossValue = Double(moneyInput: gross) else { return }
         let netValue = Double(moneyInput: net) ?? (grossValue * rate).rounded()
+        guard !recorded else { return }     // a second tap while the sheet closes
+        recorded = true
         context.insert(BookedJob(title: title.trimmingCharacters(in: .whitespaces), expectedGross: grossValue, expectedNet: netValue, expectedDate: date))
         try? context.save(); dismiss()
     }
@@ -275,6 +278,7 @@ struct MarkJobPaidView: View {
     let recordedPayments: [Transaction]
     @State private var gross = ""; @State private var date = Date(); @State private var net = ""; @State private var netDate = Date()
     @State private var existingJobID: UUID?
+    @State private var recorded = false
 
     private var canSave: Bool { existingJobID != nil || (Double(moneyInput: gross) != nil && (net.isEmpty || Double(moneyInput: net) != nil)) }
 
@@ -307,6 +311,8 @@ struct MarkJobPaidView: View {
             try? context.save(); dismiss(); return
         }
         guard let grossValue = Double(moneyInput: gross) else { return }
+        guard !recorded else { return }     // a second tap while the sheet closes
+        recorded = true
         let jobID = UUID()
         context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
         if let netValue = Double(moneyInput: net) { context.insert(Transaction(title: job.title, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }

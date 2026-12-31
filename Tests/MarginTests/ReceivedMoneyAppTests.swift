@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import Testing
+import UserNotifications
 @testable import Margin
 
 /// Only money that has been received counts, worked out from the app's real records the way the screens do it.
@@ -37,6 +38,12 @@ import Testing
         NetAssignment.leftToAssign(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: try all(EstimatedTaxPayment.self), settings: try all(FinanceSettings.self).first, now: now ?? self.now)
     }
 
+    /// iOS reads date parts without a calendar in the phone's own, where the year may be 543 off.
+    @Test func remindersSayWhichCalendarTheirDateIsIn() throws {
+        let date = Calendar.books.startOfDay(for: .now).addingTimeInterval(3 * 86_400 + 9 * 3_600), trigger = Reminders.trigger(at: date)
+        #expect(trigger.nextTriggerDate() == date)
+        #expect(trigger.dateComponents.calendar?.identifier == .gregorian)
+    }
     @Test func bookingsAndPayStillToComeChangeNothingButTheirOwnFigure() throws {
         income(4000, "net", day(-10)); spend(200, "Food", day(-2))
         let before = try facts()

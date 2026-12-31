@@ -118,7 +118,9 @@ private struct BankReviewCache: Codable {
         // A bank disconnected on another device takes its waiting items with it. An account the bank didn't list this time
         // says nothing: a service whose balance lookup failed only knows the accounts that had activity.
         let live = Set(latest.map(\.itemId))
-        reviewTransactions.removeAll { $0.itemId.map { !live.contains($0) } ?? false }
+        // Items an older version kept don't say which bank they're from; those go by account, once every bank lists its own.
+        let accounts = latest.allSatisfy { !$0.accounts.isEmpty } ? Set(latest.flatMap(\.accounts).map(\.id)) : nil
+        reviewTransactions.removeAll { waiting in waiting.itemId.map { !live.contains($0) } ?? accounts.map { !$0.contains(waiting.accountId) } ?? false }
         BankAccountOwners.remember(latest.flatMap { connection in connection.accounts.map { ($0.id, connection.itemId) } })
         saveReview()
     }

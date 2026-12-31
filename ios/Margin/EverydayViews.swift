@@ -299,11 +299,17 @@ enum Reminders {
         for reminder in keep {
             let content = UNMutableNotificationContent(); content.title = reminder.title; content.body = reminder.body; content.sound = .default
             if let screen = reminder.screen { content.userInfo = [AppRouter.key: screen.rawValue] }
-            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.date)
-            try? await center.add(UNNotificationRequest(identifier: prefix + reminder.id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+            try? await center.add(UNNotificationRequest(identifier: prefix + reminder.id, content: content, trigger: trigger(at: reminder.date)))
         }
         let planned = Set(keep.map { prefix + $0.id })
         center.removePendingNotificationRequests(withIdentifiers: ours.filter { !planned.contains($0) })
+    }
+
+    /// The parts say which calendar they're in. Without it iOS reads them in the phone's own, and a 2026 there may be long past.
+    static func trigger(at date: Date) -> UNCalendarNotificationTrigger {
+        var parts = Calendar.books.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        parts.calendar = Calendar.books
+        return UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
     }
 
     /// Asks for permission the first time a reminder is turned on. False if the person declined (now or before).

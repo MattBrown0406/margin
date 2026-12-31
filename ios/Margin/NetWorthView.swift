@@ -190,11 +190,7 @@ private struct AssetEditView: View {
     let asset: Asset?
     @State private var name = ""; @State private var kind = "cash"; @State private var value = ""
 
-    private var amount: Double? {
-        let trimmed = value.trimmingCharacters(in: .whitespaces)
-        if Double(trimmed) == 0 { return 0 }
-        return Double(moneyInput: trimmed)
-    }
+    private var amount: Double? { planningNumber(value) }
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
         if let asset, asset.modelContext == nil || asset.isDeleted { Color.clear.onAppear { dismiss() } } else { form }

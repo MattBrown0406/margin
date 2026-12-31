@@ -252,8 +252,7 @@ private struct DebtEditView: View {
     /// A balance may be 0 (paid off); a rate is 0–100%; a minimum may be 0.
     private func amountOrZero(_ text: String) -> Double? {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
-        return Double(moneyInput: trimmed)
+        return trimmed.isEmpty ? 0 : planningNumber(trimmed)
     }
     private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "").replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
     private var canSave: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && amountOrZero(balance) != nil && rate != nil && amountOrZero(minimum) != nil }
@@ -304,7 +303,7 @@ private struct DebtPaymentView: View {
     let debt: Debt; let planLine: BudgetCategory?
     /// What the plan has this debt getting for the rest of this month (minimum, plus extra and rolled-over payments).
     let suggested: Double
-    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true
+    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true; @State private var recorded = false
 
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
@@ -331,6 +330,8 @@ private struct DebtPaymentView: View {
     private func save() {
         guard debt.modelContext != nil, !debt.isDeleted else { dismiss(); return }
         guard let value = Double(moneyInput: amount) else { return }
+        guard !recorded else { return }     // a second tap while the sheet closes
+        recorded = true
         // A bank-linked balance comes from the bank; the payment only counts toward this month here.
         if debt.linkedAccountID != nil { debt.countTowardMonth(value, on: date) } else { debt.recordPayment(value, on: date) }
         if recordExpense, let planLine, planLine.modelContext != nil, !planLine.isDeleted { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }

@@ -146,7 +146,7 @@ private struct RecordTaxPaymentView: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.modelContext) private var context
     let reserve: Double; let suggestedFederal: Double; let suggestedState: Double; let year: Int
     @State private var amount = ""; @State private var date = Date(); @State private var isState = false; @State private var fromReserve = true
-    @State private var taxYear = 0
+    @State private var taxYear = 0; @State private var recorded = false
 
     var body: some View { NavigationStack { Form {
         Section {
@@ -167,6 +167,8 @@ private struct RecordTaxPaymentView: View {
 
     private func save() {
         guard let value = Double(moneyInput: amount) else { return }
+        guard !recorded else { return }     // a second tap while the sheet closes
+        recorded = true
         let used = fromReserve ? min(max(0, reserve), value) : 0
         context.insert(EstimatedTaxPayment(date: date, amount: value, taxYear: taxYear, isState: isState, reserveUsed: used))
         try? context.save(); dismiss()

@@ -480,7 +480,7 @@ struct RecordNetTransferView: View {
     let grossEntry: Transaction
     let transactions: [Transaction]
     @State private var amount = ""; @State private var date = Date()
-    @State private var existingID: UUID?
+    @State private var existingID: UUID?; @State private var recorded = false
     private var existing: Transaction? { existingID.flatMap { id in unlinkedTransfers.first { $0.id == id } } }
 
     /// Transfers already recorded (e.g. a bank import left "Not linked") that aren't tied to any job's Gross.
@@ -524,6 +524,8 @@ struct RecordNetTransferView: View {
                 existing.jobID = grossEntry.jobID; try? context.save(); dismiss(); return
             }
             guard let value = Double(moneyInput: amount) else { return }
+            guard !recorded else { return }     // a second tap while the sheet closes
+            recorded = true
             context.insert(Transaction(title: grossEntry.title, amount: value, date: date, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: grossEntry.jobID)); try? context.save(); dismiss()
         }.frame(maxWidth: .infinity).bold().disabled(existing == nil && Double(moneyInput: amount) == nil) }
     }.numberPadDone().navigationTitle("Record Net").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
