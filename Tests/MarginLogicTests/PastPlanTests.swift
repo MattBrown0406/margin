@@ -58,11 +58,4 @@ import Testing
         let c = carry([line("Rent", 3000), line("Food", 2000, flexible: true), car])
         #expect((c.held["Car"] ?? 0) == 0); #expect(c.money == 36 * 600)
     }
-
-    @Test func plansAddUpMonthByMonth() {
-        var food = line("Food", 900, flexible: true, was: 700, through: "2026-08")
-        food.past = PastPlan.adding([PastPlan(through: "2026-05", line: line("Dining", 100)), PastPlan(through: "2026-10", line: line("Dining", 250))], to: food)
-        #expect(["2026-04", "2026-05", "2026-06", "2026-08", "2026-09", "2026-10", "2026-11"].map { food.planned(in: $0).monthlyLimit } == [800, 800, 950, 950, 1150, 1150, 900])
-        #expect(food.planned(in: "2026-05").isFlexible)
-    }
 }

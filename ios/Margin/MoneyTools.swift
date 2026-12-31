@@ -146,19 +146,28 @@ enum NetAssignment {
     /// - Parameter nets: the transfers to work it out for, if they aren't the recorded ones (an edit being made).
     static func carry(entries: [LedgerEntry], nets: [(date: Date, amount: Double)]? = nil, categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?,
                       now: Date = .now) -> NetCarry.Carry {
-        let calendar = Calendar.books, taxLineName = settings?.taxLineName ?? "Tax reserve", setAside = taxSetAside(entries: entries, allocations: allocations, now: now)
-        let deleted = deletedLines(besides: categories), entries = entries.asPlanned(deleted)
+        let context = categories.lazy.compactMap(\.modelContext).first
+        func all<T: PersistentModel>(_ type: T.Type) -> [T] { (try? context?.fetch(FetchDescriptor<T>())) ?? [] }
+        let changes = all(LineChange.self)
+        return NetCarry.carry(records(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, deleted: changes.deletedLines(), now: now),
+                              checkpoints: changes.checkpoints, ended: changes.potEnds(lines: categories.map(\.planLine), goals: all(SavingsGoal.self).map(\.name)), now: now)
+    }
+    static func records(entries: [LedgerEntry], nets: [(date: Date, amount: Double)]? = nil, categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?,
+                        deleted: [DeletedLine], now: Date = .now) -> NetCarry.Records {
+        // Always in the same order, which decides the pot that's short when they can't all be right.
+        let categories = categories.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+        let calendar = Calendar.books, taxLineName = settings?.taxLineName ?? "Tax reserve", setAside = taxSetAside(entries: entries, allocations: allocations, now: now), entries = entries.asPlanned(deleted)
         var balances = Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundBalance) }, uniquingKeysWith: +)
         if let tax = categories.first(where: { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }) {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
         }
-        return NetCarry.carry(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
+        return NetCarry.Records(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
                        balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
                        fundPaid: Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundPaid) }, uniquingKeysWith: { $0.merging($1, uniquingKeysWith: +) }),
                        moved: allocations.filter { $0.kind == AllocationKinds.rollover }.map { NetAssigned(month: calendar.monthKey(for: $0.date), target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
-                       taxPaid: paid(taxPayments, now: now), now: now)
+                       taxPaid: paid(taxPayments, now: now))
     }
     static func paid(_ payments: [EstimatedTaxPayment], now: Date = .now) -> [(date: Date, amount: Double, fromReserve: Double)] {
         EstimatedTaxPayment.posted(payments, through: now).map { ($0.date, $0.amount, $0.reserveUsed) }

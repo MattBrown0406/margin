@@ -246,38 +246,41 @@ struct LineEditView: View {
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
         if let line { takeNewer(from: line) }
         guard canSave, let planned = planningNumber(amount) else { return }
-        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
-        let leftBefore = line?.isFund == true && kind != .fund ? NetAssignment.carry(in: context).money : nil
-        if let line {
-            BudgetEditor.rename(line, to: new, in: context)
-            if abs(line.monthlyLimit - planned) > 0.004 || line.kind != kind || line.dueDay != (kind == .fixed && hasDueDay ? dueDay : nil) { BudgetEditor.keepPast(of: line) }
-            if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
-            saved = line
-        } else {
-            saved = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
-            saved.addedByHand = true
-            context.insert(saved); BudgetEditor.takeName(new, in: context)
-        }
-        saved.icon = icon
-        saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday
-        saved.dueDay = kind == .fixed && hasDueDay ? dueDay : nil
-        if line == nil { BudgetEditor.startPlan(of: saved, in: context) }
-        let wasWaiting = saved.canWait
-        saved.canWait = canWait && !isTaxLine
-        if saved.canWait, !wasWaiting { saved.waitOrder = (categories.filter { $0.canWait && $0.id != saved.id }.map(\.waitOrder).max() ?? 0) + 1 }
-        if kind == .fund {
-            saved.fundBalance = planningNumber(balance.isEmpty ? "0" : balance) ?? 0; saved.fundTarget = planningNumber(target.isEmpty ? "0" : target) ?? 0
-            saved.fundTargetDate = hasTargetDate ? targetDate : nil
-            // A fund and a goal with the same name are one pot of money. A goal that already holds something wins over a
-            // fund only now taking its name; otherwise the figures just typed do.
-            if let goal = goals.first(where: { same($0.name, new) }) {
-                if before != .fund, saved.fundBalance == 0 { saved.fundBalance = goal.saved } else { goal.saved = saved.fundBalance }
-                if saved.fundTarget == 0 { saved.fundTarget = goal.target } else { goal.target = saved.fundTarget }
+        let new = BudgetNames.clean(name), before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
+        var made: BudgetCategory! = line
+        BudgetEditor.edit(in: context) {
+            if let line {
+                BudgetEditor.rename(line, to: new, in: context)
+                if abs(line.monthlyLimit - planned) > 0.004 || line.kind != kind || line.dueDay != (kind == .fixed && hasDueDay ? dueDay : nil) { BudgetEditor.keepPast(of: line) }
+                if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
+            } else {
+                made = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
+                made.addedByHand = true
+                context.insert(made); BudgetEditor.takeName(new, in: context)
             }
+            let saved: BudgetCategory = made
+            saved.icon = icon
+            saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday
+            saved.dueDay = kind == .fixed && hasDueDay ? dueDay : nil
+            if line == nil { BudgetEditor.startPlan(of: saved, in: context) }
+            let wasWaiting = saved.canWait
+            saved.canWait = canWait && !isTaxLine
+            if saved.canWait, !wasWaiting { saved.waitOrder = (categories.filter { $0.canWait && $0.id != saved.id }.map(\.waitOrder).max() ?? 0) + 1 }
+            if kind == .fund {
+                saved.fundBalance = planningNumber(balance.isEmpty ? "0" : balance) ?? 0; saved.fundTarget = planningNumber(target.isEmpty ? "0" : target) ?? 0
+                saved.fundTargetDate = hasTargetDate ? targetDate : nil
+                // A fund and a goal with the same name are one pot of money. A goal that already holds something wins over a
+                // fund only now taking its name; otherwise the figures just typed do.
+                if let goal = goals.first(where: { same($0.name, new) }) {
+                    if before != .fund, saved.fundBalance == 0 { saved.fundBalance = goal.saved } else { goal.saved = saved.fundBalance }
+                    if saved.fundTarget == 0 { saved.fundTarget = goal.target } else { goal.target = saved.fundTarget }
+                }
+            }
+            if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
+            if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
+            if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
         }
-        if let before { BudgetEditor.kindChanged(saved, from: before, leftBefore: leftBefore, in: context) }
-        if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
-        if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
+        let saved: BudgetCategory = made
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]
         if line == nil || saved.groupName != chosenGroup {
             saved.groupName = chosenGroup
@@ -326,7 +329,7 @@ private struct DeleteLineView: View {
             if line.isFund, line.fundBalance > 0.005 {
                 Section { Text(goalKeepsIt ? "Your \(name) goal keeps the \(line.fundBalance.moneyExact) saved in this fund."
                                : target?.isFund == true ? "Its balance of \(line.fundBalance.moneyExact) moves to \(target?.name ?? "")."
-                               : "Its balance of \(line.fundBalance.moneyExact) won’t be tracked any more. Move it to another fund to keep counting it. No real money moves.").font(.subheadline) }
+                               : "What you saved in it from your Net goes back to “to assign”. The rest of its \(line.fundBalance.moneyExact) won’t be tracked any more, unless you move it to another fund. No real money moves.").font(.subheadline) }
             }
             Section {
                 Button("Delete \(name)", role: .destructive) { confirming = true }.accessibilityIdentifier("confirmDelete")

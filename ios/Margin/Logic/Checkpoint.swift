@@ -1,0 +1,194 @@
+import Foundation
+
+/// What became of a fund that isn't one any more.
+enum PotEnd: Equatable {
+    /// Its money can be assigned again.
+    case free
+    /// Another fund has it now.
+    case pot(String)
+    /// A goal of the same name goes on holding it.
+    case kept
+}
+
+extension NetCarry {
+    /// Everything `carry` goes by.
+    struct Records {
+        var nets: [(date: Date, amount: Double)]
+        var entries: [LedgerEntry]
+        var lines: [PlanLine]
+        var removed: [PlanLine] = []
+        var assigned: [NetAssigned]
+        var taxLineName: String
+        var setAside: [String: Double] = [:]
+        var balances: [String: Double] = [:]
+        var balancesAt: [String: Date] = [:]
+        var fundPaid: [String: [String: Double]] = [:]
+        var moved: [NetAssigned] = []
+        var taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = []
+
+        func isTax(_ name: String) -> Bool { name.caseInsensitiveCompare(taxLineName) == .orderedSame }
+        /// What was recorded as put in a pot.
+        func recorded(_ name: String) -> Double {
+            let toTax = AllocationTarget.Kind.tax.rawValue, toFund = AllocationTarget.Kind.fund.rawValue, extra = AllocationTarget.Kind.extra.rawValue
+            return assigned.filter { isTax(name) ? $0.kind == toTax || ($0.kind == extra && $0.target == name) : [toFund, extra].contains($0.kind) && $0.target == name }.reduce(0) { $0 + $1.amount }
+                + moved.filter { $0.target == name }.reduce(0) { $0 + $1.amount } + (isTax(name) ? setAside.values.reduce(0, +) : 0)
+        }
+        /// Each pot's balance, but for what was recorded as put in it.
+        func own(taxLineName: String) -> [String: Double] {
+            Dictionary(lines.filter { $0.isFund || isTax($0.name) }.map { ($0.name, (balances[$0.name] ?? 0) - recorded($0.name)) }, uniquingKeysWith: { a, _ in a })
+        }
+        /// The plan of the months before one, by the lines there are now.
+        func plan(before month: String) -> [String] {
+            let parts = month.split(separator: "-").compactMap { Int($0) }, year = parts.first ?? 0, number = parts.last ?? 1
+            let previous = number > 1 ? String(format: "%04d-%02d", year, number - 1) : String(format: "%04d-12", year - 1)
+            func text(_ line: PlanLine, _ kind: String) -> String {
+                let past = line.past.filter { $0.through < month }.map { "\($0.through) \($0.limit) \($0.isFlexible) \($0.isFund) \($0.dueDay ?? 0)" }, last = line.planned(in: previous)
+                // The rest of those months go by whatever came next.
+                let rest = line.past.contains { $0.through == previous } ? [] : ["\(last.monthlyLimit) \(last.isFlexible) \(last.isFund) \(last.dueDay ?? 0)"]
+                return ([line.name, kind] + past + rest).joined(separator: "|")
+            }
+            return (lines.map { text($0, isTax($0.name) ? "tax" : $0.isFund ? "fund" : "") } + removed.map { text($0, "gone") }).sorted()
+        }
+        /// Only what's from before a month. The entries, only as far back as months followed from `since` look.
+        func before(_ month: String, since: String? = nil, calendar: Calendar) -> Records {
+            guard let start = calendar.startOfMonth(key: month) else { return self }
+            var past = self
+            let from = since.flatMap { calendar.startOfMonth(key: $0) }?.addingTimeInterval(-62 * 86_400) ?? .distantPast
+            past.nets = nets.filter { $0.date < start }; past.entries = entries.filter { $0.date < start && $0.date >= from }; past.assigned = assigned.filter { $0.month < month }
+            past.setAside = setAside.filter { $0.key < month }; past.moved = moved.filter { $0.month < month }; past.taxPaid = taxPaid.filter { $0.date < start }
+            return past
+        }
+    }
+
+    /// How a month began: `Carry`, and what working it on needs besides.
+    struct State: Codable, Equatable {
+        var carry = Carry()
+        /// The money itself, as an upper limit: in the account, and in the pots.
+        var account = 0.0, inPots = 0.0
+        /// Of balances kept up by hand (`kept`), what may include plan amounts still to come.
+        var byHandLeft: [String: Double] = [:]
+        var kept: [String] = []
+        /// The part of each pot that was Net received here: free again if the pot goes. And what each pot has paid for.
+        var fromNet: [String: Double] = [:], potPaid: [String: Double] = [:]
+        var taxLine = ""
+
+        private var total: Double { carry.money + carry.unspent + carry.held.values.reduce(0, +) }
+        /// What a balance says that isn't known to be there.
+        private var beyond: Double { max(0, total - account - inPots) }
+        /// A balance is taken at the person's word, so there's at least that much.
+        mutating func balance() { inPots = max(0, inPots); account = max(0, account); inPots += max(0, total - account - inPots) }
+
+        private mutating func move(_ path: WritableKeyPath<State, [String: Double]>, _ name: String, to other: String?) {
+            guard let value = self[keyPath: path].removeValue(forKey: name), let other else { return }
+            self[keyPath: path][other, default: 0] += value
+        }
+        /// A line has a new name.
+        mutating func rename(_ name: String, to new: String) {
+            guard name != new else { return }
+            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: new) }
+            kept = kept.map { $0 == name ? new : $0 }; if taxLine == name { taxLine = new }
+        }
+        /// A line's entries are under another one now.
+        mutating func entriesMoved(from name: String, to new: String) { move(\.carry.over, name, to: new) }
+        /// A pot is gone, or isn't one any more.
+        mutating func end(_ name: String, _ end: PotEnd) {
+            guard let held = carry.held[name] else { return }
+            switch end {
+            case .pot(let other):
+                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: other) }
+                if kept.contains(name), !kept.contains(other) { kept.append(other) }
+            case .free, .kept:
+                let freed = end == .free ? max(0, min(held, fromNet[name] ?? 0)) : 0
+                carry.money = ((carry.money + freed) * 100).rounded() / 100; inPots -= held; account += freed
+                carry.paidWithin += max(0, potPaid[name] ?? 0)      // a refund of what it paid for comes back to Net
+                for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: nil) }
+            }
+            kept.removeAll { $0 == name }; balance()
+        }
+
+        /// This, with what changed in the records of earlier months since.
+        func adding(_ now: State, since then: State) -> State {
+            guard now != then else { return self }
+            var state = self; state.kept = kept == then.kept ? now.kept : Set(kept + now.kept).sorted()
+            for path in [\State.carry.money, \.carry.unspent, \.carry.paidOver, \.carry.paidWithin, \.account, \.inPots] {
+                state[keyPath: path] = abs(self[keyPath: path] - then[keyPath: path]) < 0.005 ? now[keyPath: path] : max(0, self[keyPath: path] + now[keyPath: path] - then[keyPath: path])
+            }
+            for path in [\State.carry.paidAhead, \.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.carry.over, \.byHandLeft, \.fromNet, \.potPaid] {
+                for name in Set(now[keyPath: path].keys).union(then[keyPath: path].keys) {
+                    let change = (now[keyPath: path][name] ?? 0) - (then[keyPath: path][name] ?? 0)
+                    guard abs(change) > 0.005 else { continue }
+                    let sum = (state[keyPath: path][name] ?? 0) + change; state[keyPath: path][name] = name == taxLine || abs((self[keyPath: path][name] ?? 0) - (then[keyPath: path][name] ?? 0)) < 0.005 ? sum : max(0, sum)
+                }
+            }
+            // Never more than is there, beyond what a balance was taken at the person's word for: first what may have been spent anyway.
+            var excess = max(0, state.beyond - max(beyond, now.beyond))
+            func less(_ value: inout Double) { let gone = min(excess, max(0, value)); value -= gone; excess -= gone }
+            less(&state.carry.unspent); less(&state.carry.money)
+            for name in state.carry.held.keys.sorted() { var held = state.carry.held[name] ?? 0; less(&held); state.carry.held[name] = held }
+            state.carry.money = (state.carry.money * 100).rounded() / 100; state.carry.unspent = (state.carry.unspent * 100).rounded() / 100
+            return state
+        }
+    }
+
+    /// How the month the plan was edited in had begun, worked out before the edit. Months are followed from here on, so no edit can change
+    /// what earlier ones left over, whatever was renamed, merged, deleted or made a different kind of line.
+    struct Checkpoint: Codable, Equatable {
+        /// "2026-11"
+        var month: String
+        var state: State
+        /// What the earlier months came to by their records right after the edit. A purchase, Net or refund recorded there later changes
+        /// that, and `state` by as much. Nil: too long ago to follow.
+        var records: State?
+        /// The plan `records` was worked out by. Edited since, on a device that hadn't heard of this, the two can't be compared.
+        var plan: [String]? = nil
+        /// `Records.own` right after the edit, and when each balance had been typed.
+        var own: [String: Double] = [:]
+        var typedAt: [String: Date] = [:]
+        /// Of each fund's purchases, what its balance came down for: before the month, by month, and in it.
+        var fundPaid: [String: [String: Double]] = [:]
+        var paidNow: [String: Double] = [:]
+    }
+
+    /// The last edit up to `now`, and how its month began.
+    static func latest(_ checkpoints: [Checkpoint], _ records: Records, _ ended: (String) -> PotEnd, _ now: Date, _ calendar: Calendar) -> (point: Checkpoint, state: State)? {
+        let key = calendar.monthKey(for: now)
+        var last: (point: Checkpoint, state: State)?
+        // Before the first Net there was nothing to keep.
+        guard let first = records.nets.map(\.date).min().map({ calendar.monthKey(for: $0) }) else { return nil }
+        let points = checkpoints.filter { $0.month <= key && $0.month > first }.sorted { $0.month < $1.month }
+        guard !points.isEmpty else { return nil }
+        var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)
+        for point in points {
+            // (An older one was only ever a step to the next, by whatever plan.)
+            let comparable = point.month != points.last?.month || point.plan == records.plan(before: point.month)
+            last = (point, point.records.flatMap { comparable ? point.state.adding(earlier(point, records, from: last, ended, calendar), since: $0) : nil } ?? point.state)
+        }
+        return last
+    }
+    /// What the months before a checkpoint come to by their records, with the funds' balances as they were then.
+    private static func earlier(_ point: Checkpoint, _ records: Records, from last: (point: Checkpoint, state: State)?, _ ended: (String) -> PotEnd, _ calendar: Calendar) -> State {
+        guard let start = calendar.startOfMonth(key: point.month) else { return State() }
+        var past = records.before(point.month, since: last?.point.month, calendar: calendar)
+        past.balances = Dictionary(past.lines.map { ($0.name, max(0, (point.own[$0.name] ?? 0) + (point.paidNow[$0.name] ?? 0) + past.recorded($0.name))) }, uniquingKeysWith: { a, _ in a })
+        past.balancesAt = point.typedAt.mapValues { min($0, start) }; past.fundPaid = point.fundPaid
+        return follow(past, from: last, ended: ended, now: start, calendar: calendar).start
+    }
+    /// How this month began: what a checkpoint keeps when the plan is about to be edited.
+    static func start(_ records: Records, checkpoints: [Checkpoint], ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> State {
+        follow(records, from: latest(checkpoints, records, ended, now, calendar), ended: ended, now: now, calendar: calendar).start
+    }
+    /// How many edits (of a month each) are followed one by one.
+    static let checkpointsKept = 24
+    /// The checkpoints with this month's in place, right after the edit. `state` is how the month began, by the plan as it is now.
+    static func keeping(_ state: State, in checkpoints: [Checkpoint], _ records: Records, ended: (String) -> PotEnd, now: Date, calendar: Calendar = .books) -> [Checkpoint] {
+        let key = calendar.monthKey(for: now), before = checkpoints.filter { $0.month < key }.sorted { $0.month < $1.month }
+        var point = Checkpoint(month: key, state: state, own: records.own(taxLineName: records.taxLineName), typedAt: records.balancesAt)
+        point.fundPaid = records.fundPaid.mapValues { $0.filter { $0.key < key } }.filter { !$0.value.isEmpty }; point.paidNow = records.fundPaid.compactMapValues { $0[key] }
+        point.plan = records.plan(before: key)
+        var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)      // before any are left out
+        point.records = earlier(point, records, from: latest(before, records, ended, now, calendar), ended, calendar)
+        var kept = before + [point]
+        if kept.count > checkpointsKept { kept.removeFirst(kept.count - checkpointsKept); kept[0].records = nil }
+        return kept
+    }
+}

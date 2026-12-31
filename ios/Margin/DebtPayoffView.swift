@@ -205,13 +205,13 @@ private struct DebtPayoffList: View {
         for (offset, debt) in debts.filter({ $0.balance <= 0.005 }).enumerated() { debt.customRank = list.count + offset }
     }
     private func putInPlan(_ amount: Double) {
-        if let line = planLine { BudgetEditor.keepPast(of: line); line.monthlyLimit = amount }
+        BudgetEditor.edit(in: context) { if let line = planLine { BudgetEditor.keepPast(of: line); line.monthlyLimit = amount }
         else {
             let line = BudgetCategory(name: BudgetEditor.debtLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")
             line.addedByHand = true
             context.insert(line); BudgetEditor.takeName(line.name, in: context); BudgetEditor.startPlan(of: line, in: context)
             BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
-        }
+        } }
         try? context.save()
     }
 }

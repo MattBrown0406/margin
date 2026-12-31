@@ -108,14 +108,14 @@ struct LeanPlanView: View {
         } message: { Text((suggestion?.trims ?? []).map { "\($0.name) \($0.planned.money) → \($0.newAmount.money)" }.joined(separator: ", ") + ". You can put them back here any time.") }
         .confirmationDialog("Put the earlier amounts back?", isPresented: $restoring, titleVisibility: .visible) {
             Button("Put them back") {
-                for line in trimmed { BudgetEditor.keepPast(of: line); line.monthlyLimit = line.leanOriginalLimit ?? line.monthlyLimit; clear(line) }
+                BudgetEditor.edit(in: context) { for line in trimmed { BudgetEditor.keepPast(of: line); line.monthlyLimit = line.leanOriginalLimit ?? line.monthlyLimit; clear(line) } }
                 save()
             }
         } message: { Text(trimmed.map { "\($0.name) \((($0.leanOriginalLimit ?? 0)).money)" }.joined(separator: ", ")) }
     }
 
     private func apply(_ suggestion: LeanSuggestion, until month: Date) {
-        for trim in suggestion.trims {
+        BudgetEditor.edit(in: context) { for trim in suggestion.trims {
             // Only the plan that was shown: skip a line that changed meanwhile on another device.
             guard let line = categories.first(where: { $0.id == trim.id }), abs(line.monthlyLimit - trim.planned) < 0.005 else { continue }
             // Trimmed twice: the amount to go back to is still the first one.
@@ -123,7 +123,7 @@ struct LeanPlanView: View {
             BudgetEditor.keepPast(of: line)
             line.monthlyLimit = trim.newAmount; line.leanTrimmedLimit = trim.newAmount
             line.leanUntilMonthKey = max(line.leanUntilMonthKey, Calendar.books.monthKey(for: month))
-        }
+        } }
         save()
     }
     private func clear(_ line: BudgetCategory) { line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }

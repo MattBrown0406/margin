@@ -277,7 +277,7 @@ import Testing
         _ = used("Rent", 3000, kind: .fixed); let loan = used("Loan", 400, kind: .fixed); _ = used("Food", 1000)
         paid(4400, [("Rent", 3000), ("Food", 1000)]); try context.save()
         #expect(try leftOver() == 0)
-        BudgetEditor.keepPast(of: loan); loan.isFund = true; BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
+        change(loan, to: .fund); BudgetEditor.delete(loan, movingTo: nil, in: context); try context.save()
         #expect(try leftOver() == 0)
     }
     @Test func twoDevicesDeletingALineCountItsPlanOnce() throws {
@@ -294,6 +294,17 @@ import Testing
         BudgetEditor.delete(dining, movingTo: nil, in: context); BudgetEditor.delete(gym, movingTo: food, in: context); try context.save()
         let text = String(decoding: XLSXExporter.makeWorkbook(transactions: try all(Transaction.self), categories: try all(BudgetCategory.self), trips: [], bookings: [], reportMonth: month(-1).addingTimeInterval(20 * 86_400)), as: UTF8.self)
         for expected in ["Deleted since", "<v>321.0</v>", "<v>21.0</v>", "<v>1057.0</v>"] { #expect(text.contains(expected), "\(expected)") }
+    }
+    /// As the line's form does it.
+    private func change(_ line: BudgetCategory, to kind: LineKind, limit: Double? = nil, balance: Double? = nil) {
+        BudgetEditor.edit(in: context) {
+            let before = line.kind, held = line.isFund ? line.fundBalance : nil
+            BudgetEditor.keepPast(of: line); line.isFund = kind == .fund; line.isFlexible = kind == .everyday
+            if let limit { line.monthlyLimit = limit }
+            if kind == .fund, let balance { line.fundBalance = balance }
+            BudgetEditor.kindChanged(line, from: before, in: context)
+            if kind == .fund { BudgetEditor.balanceTyped(line, was: held, in: context) }
+        }
     }
     private enum FundEnd: String, CaseIterable { case deleted, intoBill, intoEveryday, intoFund, becomesBill, becomesEveryday }
     /// However a fund ends, no money is lost: what it held is free again, in another fund, or still in the goal of its name.
@@ -319,9 +330,7 @@ import Testing
             case .intoBill: BudgetEditor.delete(car, movingTo: rent, in: context)
             case .intoEveryday: BudgetEditor.delete(car, movingTo: food, in: context)
             case .intoFund: BudgetEditor.delete(car, movingTo: trip, in: context)
-            case .becomesBill, .becomesEveryday:
-                BudgetEditor.keepPast(of: car); car.isFund = false; car.isFlexible = end == .becomesEveryday
-                BudgetEditor.kindChanged(car, from: .fund, leftBefore: before.money, in: context)
+            case .becomesBill, .becomesEveryday: change(car, to: end == .becomesBill ? .fixed : .everyday)
             }
             try context.save()
             let after = try carried(), note = "\(what): \(after.money) \(after.unspent) \(after.held), was \(before.money) \(before.unspent) \(before.held)"
@@ -347,7 +356,7 @@ import Testing
         paid(3600, [("Rent", 3000)]); try context.save()
         #expect(try leftOver() == 0)
         BudgetEditor.delete(trip, movingTo: car, in: context); try context.save()
-        #expect(try leftOver() == 0); #expect(try planned(-1)["Car"] == 600)
+        #expect(try leftOver() == 0); #expect(try planned(-1)["Car"] == 500 && planned(-1)["Trip"] == 100)
         BudgetEditor.delete(car, movingTo: nil, in: context); try context.save()
         #expect(try leftOver() == 3600)
     }

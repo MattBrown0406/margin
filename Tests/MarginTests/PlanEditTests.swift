@@ -1,0 +1,210 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import Margin
+
+private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() -> UInt64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s } }
+
+/// Whatever is done to the plan's lines, the money is all still there.
+@MainActor @Suite struct PlanEditTests {
+    private let container: ModelContainer
+    private var context: ModelContext { container.mainContext }
+    init() throws { container = try ModelContainer(for: MarginStore.schema, configurations: [ModelConfiguration(schema: MarginStore.schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]) }
+
+    private func all<T: PersistentModel>(_ type: T.Type) throws -> [T] { try context.fetch(FetchDescriptor<T>()) }
+    private func month(_ offset: Int) -> Date { Calendar.books.date(byAdding: .month, value: offset, to: Calendar.books.startOfMonth(for: .now))! }
+    private func key(_ offset: Int) -> String { Calendar.books.monthKey(for: month(offset)) }
+    @discardableResult private func line(_ name: String, _ limit: Double, _ kind: LineKind = .everyday, balance: Double = 0) -> BudgetCategory {
+        let line = BudgetCategory(name: name, icon: "circle", monthlyLimit: limit, colorHex: "000000", isFlexible: kind == .everyday, isFund: kind == .fund, fundBalance: balance)
+        line.createdAt = month(-9); context.insert(line); return line
+    }
+    @discardableResult private func buy(_ amount: Double, _ category: String, _ back: Int, day: Int = 5, split: [(String, Int)] = []) -> Transaction {
+        let tx = Transaction(title: "Shop", amount: amount, date: month(-back).addingTimeInterval(Double(day) * 86_400), category: category, ledgerScope: "personal")
+        tx.splitsJSON = PurchaseSplit.encode(split.map { SplitPart(category: $0.0, cents: $0.1) }, scope: "personal"); context.insert(tx); return tx
+    }
+    private func net(_ amount: Double, _ back: Int) { context.insert(Transaction(title: "Pay", amount: amount, date: month(-back).addingTimeInterval(86_400), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net")) }
+    private func give(_ amount: Double, _ fund: BudgetCategory, _ back: Int, _ kind: String = "fund") {
+        let date = month(-back).addingTimeInterval(9 * 86_400)
+        context.insert(NetAllocation(batchID: UUID(), date: date, monthStart: kind == "rollover" ? month(-back - 1) : month(-back), target: fund.name, kind: kind, amount: amount)); fund.fundBalance += amount
+    }
+    private func carried() throws -> NetCarry.Carry {
+        try context.save()
+        return NetAssignment.carry(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: try all(NetAllocation.self), taxPayments: [], settings: try all(FinanceSettings.self).first)
+    }
+    private func total(_ carry: NetCarry.Carry) -> Double { ((carry.money + carry.unspent + carry.held.values.reduce(0, +)) * 100).rounded() / 100 }
+    /// As the line's form does it.
+    private func change(_ line: BudgetCategory, to kind: LineKind, limit: Double? = nil, balance: Double? = nil) {
+        BudgetEditor.edit(in: context) {
+            let before = line.kind, held = line.isFund ? line.fundBalance : nil
+            BudgetEditor.keepPast(of: line); line.isFund = kind == .fund; line.isFlexible = kind == .everyday
+            if let limit { line.monthlyLimit = limit }
+            if kind == .fund, let balance { line.fundBalance = balance }
+            BudgetEditor.kindChanged(line, from: before, in: context)
+            if kind == .fund { BudgetEditor.balanceTyped(line, was: held, in: context) }
+        }
+    }
+    private func add(_ name: String, _ limit: Double, _ kind: LineKind) -> BudgetCategory {
+        let line = BudgetCategory(name: name, icon: "circle", monthlyLimit: limit, colorHex: "000000")
+        BudgetEditor.edit(in: context) {
+            context.insert(line); BudgetEditor.takeName(name, in: context); line.isFund = kind == .fund; line.isFlexible = kind == .everyday; BudgetEditor.startPlan(of: line, in: context)
+            if kind == .fund { BudgetEditor.balanceTyped(line, was: nil, in: context) }
+        }
+        return line
+    }
+    private func was(_ line: BudgetCategory, _ kind: LineKind, _ limit: Double, through back: Int) {
+        line.pastPlansJSON = [PastPlan(through: key(-back), line: PlanLine(name: line.name, monthlyLimit: limit, isFlexible: kind == .everyday, isFund: kind == .fund))].stored
+    }
+
+    @Test(arguments: [LineKind.fixed, .everyday]) func aFundMovesIntoOneThatWasSomethingElse(then: LineKind) throws {
+        line("Rent", 2000, .fixed); line("Food", 1000); let car = line("Car", 200, .fund), insurance = line("Insurance", 100, .fund); was(insurance, then, 100, through: 3)
+        for back in 1...6 { net(3300, back); buy(2000, "Rent", back); buy(1000, "Food", back); if back > 2 { buy(100, "Insurance", back) } }
+        let before = try carried(); #expect(before.held["Car"] == 1200)
+        BudgetEditor.delete(car, movingTo: insurance, in: context)
+        let after = try carried(); #expect(after.held["Insurance"] == 1200 + (before.held["Insurance"] ?? 0)); #expect(total(after) == total(before) && after.money == before.money)
+    }
+    @Test func aFormerBillsPaymentsArentMoneyInTheNextFund() throws {
+        line("Rent", 2000, .fixed); let insurance = line("Insurance", 100, .fixed), car = line("Car repairs", 200, .fund)
+        for back in 1...6 { net(2300, back); buy(2000, "Rent", back); buy(100, "Insurance", back); give(200, car, back) }
+        let before = try carried(); #expect(before.held["Car repairs"] == 1200)
+        change(insurance, to: .fund, balance: 0); BudgetEditor.delete(insurance, movingTo: car, in: context)
+        let after = try carried(); #expect(after == before); #expect(car.fundBalance == 1200)
+    }
+    @Test func aFundThatIsOneAgainCountsOnce() throws {
+        line("Rent", 2000, .fixed); line("Food", 1000); let car = line("Car", 200, .fund)
+        for back in 1...6 { net(3500, back); buy(2000, "Rent", back); buy(1000, "Food", back); give(200, car, back) }
+        let before = try carried(); #expect(total(before) == 3000)
+        change(car, to: .fixed); #expect(car.fundBalance == 0); #expect(try carried().money == 3000)
+        change(car, to: .fund, balance: car.fundBalance); #expect(total(try carried()) == 3000)
+        // Money it had from before Net was recorded isn't Net to assign, and is there again.
+        let old = line("Old", 100, .fund, balance: 700); _ = old
+        let with = try carried(); change(old, to: .everyday); #expect(old.fundBalance == 700); change(old, to: .fund, balance: old.fundBalance); let after = try carried()
+        #expect(after.held["Old"] == 700 && total(after) == total(with), "\(after) not \(with)")
+    }
+    @Test func sharedReceiptsStayWhereTheyWere() throws {
+        line("Rent", 1000, .fixed); let food = line("Food", 700), pets = line("Pets", 150, .fixed)
+        for back in 1...6 { net(2500, back); buy(1000, "Rent", back); buy(550, "Food", back, split: [("Pets", 15000)]) }
+        let before = try carried(); BudgetEditor.delete(food, movingTo: pets, in: context); #expect(try carried() == before)
+    }
+    @Test(arguments: ["Auto", "Zebra"]) func deletionsInAChainKeepEveryDollar(bill: String) throws {
+        line("Rent", 2000, .fixed); let food = line("Food", 1000), mid = line(bill, 100, .fixed), car = line("Car", 200, .fund, balance: 1500); line("Misc", 400)
+        for back in 1...6 { net(4500, back); buy(2000, "Rent", back); buy(300, "Food", back) }; buy(2200, "Car", 3)
+        let before = try carried()
+        BudgetEditor.delete(car, movingTo: mid, in: context); let first = try carried()
+        #expect(first.money >= before.money && first.unspent == before.unspent && total(first) <= total(before))
+        BudgetEditor.delete(mid, movingTo: food, in: context); let second = try carried(); #expect(second.money == first.money && second.unspent == first.unspent && second.held == first.held)
+    }
+    @Test func aNameUsedAgainStartsFresh() throws {
+        line("Rent", 2000, .fixed); line("Food", 1000); let car = line("Car", 100, .fund)
+        for back in 1...6 { net(3400, back); buy(2000, "Rent", back); buy(600, "Food", back) }; buy(900, "Car", 2)
+        BudgetEditor.delete(car, movingTo: nil, in: context); let before = try carried()
+        let again = add("Car", 50, .everyday); #expect(try carried() == before)
+        change(again, to: .fund, balance: 50); #expect(try carried().held["Car"] == 50)
+    }
+    @Test(arguments: [false, true]) func aFundFilledBeyondThePayGivesItBack(kindOnly: Bool) throws {
+        line("Rent", 1000, .fixed); line("Food", 800); line("Health", 200); let trip = line("Trip", 100, .fund)
+        for back in 1...6 { net(2000, back); buy(1000, "Rent", back); buy(800, "Food", back); buy(100, "Health", back); give(100, trip, back) }
+        let before = try carried(); #expect(before.held["Trip"] == 600)
+        if kindOnly { change(trip, to: .fixed) } else { BudgetEditor.delete(trip, movingTo: nil, in: context) }
+        let after = try carried(); #expect(after.money == before.money + 600); #expect(total(after) == total(before))
+    }
+    @Test func leftoverMovedToAFundComesBackWithIt() throws {
+        line("Rent", 1000, .fixed); line("Food", 800); let trip = line("Trip", 100, .fund); line("Gym", 100, .fixed)
+        for back in 1...6 { net(2000, back); buy(1000, "Rent", back); buy(600, "Food", back); buy(100, "Gym", back); if back < 6 { give(200, trip, back, "rollover") } }
+        let before = try carried(); BudgetEditor.delete(trip, movingTo: nil, in: context); #expect(total(try carried()) == total(before))
+    }
+    /// Two devices delete the same line, or make different edits, before either hears of the other.
+    @Test(arguments: [false, true], [false, true]) func editsOnTwoDevicesCountOnce(hasGoal: Bool, sameEdit: Bool) throws {
+        line("Rent", 2000, .fixed); let food = line("Food", 1000), peace = line("Peace", 100, .fund)
+        for back in 1...6 { net(3500, back); buy(2000, "Rent", back); buy(1000, "Food", back); give(100, peace, back) }
+        if hasGoal { context.insert(SavingsGoal(name: "Peace", target: 5000, saved: 600, targetDate: .now)) }
+        let before = try carried(); #expect(before.held["Peace"] == 600)
+        // The other device's edit, made without this one's.
+        if !sameEdit { BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: food); food.monthlyLimit = 1100 } }
+        let theirs = try all(LineChange.self).first { $0.kind == "month" }?.checkpointJSON
+        BudgetEditor.delete(peace, movingTo: nil, in: context); let mine = try carried()
+        #expect(mine.money == before.money + (hasGoal ? 0 : 600))
+        let copy = LineChange(kind: sameEdit ? .line : .month, from: sameEdit ? "Peace" : key(0), to: nil, removed: sameEdit); copy.changedAt = .now.addingTimeInterval(60)
+        if sameEdit { copy.pastPlansJSON = [PastPlan(through: key(-1), line: PlanLine(name: "Peace", monthlyLimit: 100, isFlexible: false, isFund: true))].stored } else { copy.checkpointJSON = theirs }
+        context.insert(copy)
+        if sameEdit, let record = try all(LineChange.self).first(where: { $0.kind == "month" }) { let twin = LineChange(kind: .month, from: record.fromName, to: nil, removed: false); twin.checkpointJSON = record.checkpointJSON; context.insert(twin) }
+        let after = try carried(); #expect(after.money == mine.money && after.held == mine.held, "\(after) not \(mine)")
+        _ = BudgetEditor.tidy(lines: try all(BudgetCategory.self), goals: try all(SavingsGoal.self), transactions: try all(Transaction.self), changes: try all(LineChange.self), in: context)
+        #expect(try carried().money == mine.money)
+        buy(100, "Food", 2); #expect(try carried().money == mine.money - 100)
+        #expect(!BudgetEditor.tidy(lines: try all(BudgetCategory.self), goals: try all(SavingsGoal.self), transactions: try all(Transaction.self), changes: try all(LineChange.self), in: context))
+    }
+    /// A purchase or refund recorded late for an earlier month still counts, whatever became of the plan since.
+    @Test func whatIsRecordedLateStillCounts() throws {
+        line("Rent", 2000, .fixed); let food = line("Food", 1000), car = line("Car", 200, .fund)
+        for back in 1...6 { net(3500, back); buy(2000, "Rent", back); buy(1000, "Food", back) }
+        BudgetEditor.delete(car, movingTo: nil, in: context); BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: food); food.monthlyLimit = 700 }
+        #expect(try carried().money == 3000)
+        let late = buy(400, "Food", 2); #expect(try carried().money == 2600)
+        context.delete(late); #expect(try carried().money == 3000)
+        net(1000, 3); #expect(try carried().money == 4000)
+    }
+    @Test func theTaxLineCanBeAnother() throws {
+        line("Rent", 2000, .fixed); line("Tax reserve", 300, .fixed); line("IRS", 100, .fixed); let settings = FinanceSettings(); context.insert(settings)
+        for back in 1...6 { net(2700, back); buy(2000, "Rent", back); buy(100, "IRS", back); context.insert(NetAllocation(batchID: UUID(), date: month(-back), monthStart: month(-back), target: "Tax reserve", kind: "tax", amount: 300)) }
+        let before = try carried(); BudgetEditor.edit(in: context) { settings.taxLineName = "IRS" }
+        let after = try carried(); #expect(after.money == before.money && total(after) == total(before), "\(after) not \(before)")
+    }
+
+    /// Any run of edits: not a cent appears or goes missing. Money in a fund stays in one, is free to assign, or stays in the goal of its name; what the
+    /// everyday lines left stays, and no other fund changes. (Of savings from before the records, none becomes Net to assign that wasn't there.)
+    @Test(arguments: 0..<8) func anyRunOfEditsKeepsEveryDollar(part: Int) throws {
+        var notes: [String] = []
+        for round in 0..<14 where notes.count < 4 {
+            for record in try all(BudgetCategory.self) { context.delete(record) }
+            for record in try all(Transaction.self) { context.delete(record) }
+            for record in try all(NetAllocation.self) { context.delete(record) }
+            for record in try all(LineChange.self) { context.delete(record) }
+            for record in try all(SavingsGoal.self) { context.delete(record) }
+            var r = Rng(s: UInt64(part * 100 + round) &* 0x9E3779B97F4A7C15 &+ 0xFACE | 1)
+            func roll(_ range: ClosedRange<Int>) -> Double { Double(Int.random(in: range, using: &r)) }
+            func chance(_ p: Int) -> Bool { Int.random(in: 0..<100, using: &r) < p }
+            var lines = [line("Rent", 1500, .fixed), line("Food", 800), line("Fun", 300), line("Gym", 100, .fixed), line("Car", 200, .fund), line("Trip", 100, .fund), line("Home", 150, .fund)]
+            let given = chance(60), rolls = chance(30), own = chance(35)
+            if own { for line in lines where line.isFund && chance(60) { line.fundBalance = roll(50...1500) } }
+            if own || chance(20) { context.insert(SavingsGoal(name: "Trip", target: 5000, saved: 300, targetDate: .now)) }
+            for back in 1...6 {
+                net(roll(2000...4200), back); if chance(30) { net(roll(100...900), back) }
+                for line in lines {
+                    let most = Int(line.monthlyLimit)
+                    if line.isFund { if chance(25) { buy(roll(20...900), line.name, back, day: Int(roll(2...25))) }; if given, chance(70) { give(roll(10...most), line, back) }; if rolls, chance(20) { give(roll(10...100), line, back, "rollover") } }
+                    else if chance(90) { buy(roll(most / 3...most * 5 / 4), line.name, back, day: Int(roll(2...25)), split: chance(15) ? [("Food", 1000)] : []) }
+                }
+                if chance(25) { buy(-roll(5...120), chance(50) ? "Food" : "Car", back, day: 27) }
+            }
+            var log: [String] = [], before = try carried(), names = 0
+            for _ in 0..<7 {
+                // Between edits: something recorded late, or a balance typed.
+                if chance(25), let line = lines.randomElement(using: &r) { buy(roll(10...300), line.name, Int(roll(1...5)), day: Int(roll(2...25))); log.append("late \(line.name)"); before = try carried() }
+                if own, chance(25), let fund = lines.filter(\.isFund).randomElement(using: &r) { let held = fund.fundBalance; fund.fundBalance = roll(0...1500); BudgetEditor.balanceTyped(fund, was: held, in: context); log.append("\(fund.name) typed \(fund.fundBalance)"); before = try carried() }
+                let index = Int.random(in: 0..<lines.count, using: &r), line = lines[index], other = lines[(index + 1 + Int.random(in: 0..<(lines.count - 1), using: &r)) % lines.count]
+                let kind = LineKind.allCases[Int.random(in: 0..<3, using: &r)], heldBefore = before.held[line.name] ?? 0, name = line.name, wasFund = line.isFund, goal = try all(SavingsGoal.self).contains { $0.name == name }; var freed = 0.0, moves: String?
+                switch Int.random(in: 0..<10, using: &r) {
+                case 0...2 where lines.count > 3:
+                    let to = chance(70) ? other : nil; log.append("delete \(name) (\(line.kind)) into \(to.map { "\($0.name) (\($0.kind))" } ?? "nothing")")
+                    if wasFund { if goal { moves = "" } else if let to, to.isFund { moves = to.name } else { freed = heldBefore } }
+                    BudgetEditor.delete(line, movingTo: to, in: context); lines.remove(at: index)
+                case 3...5: log.append("\(name) from \(line.kind) to \(kind)"); if wasFund, kind != .fund { if goal { moves = "" } else { freed = heldBefore } }; change(line, to: kind, balance: line.fundBalance)
+                case 6: names += 1; log.append("rename \(name) to New \(names)"); BudgetEditor.rename(line, to: "New \(names)", in: context); moves = wasFund ? line.name : nil
+                case 7: let old = ["Rent", "Food", "Car", "Trip", "Gym"].first { gone in !lines.contains { $0.name == gone } } ?? "Extra \(names)"; names += 1; log.append("add \(old) as \(kind)"); lines.append(add(old, roll(10...300), kind))
+                default: let limit = roll(0...900); log.append("\(name) at \(limit)"); BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: line); line.monthlyLimit = limit }
+                }
+                let after = try carried()
+                var expected = before.held.filter { $0.value > 0.005 }
+                if freed > 0 || moves != nil { expected[name] = nil }
+                if let moves, !moves.isEmpty, heldBefore > 0.005 { expected[moves, default: 0] += heldBefore }
+                let same = Set(expected.keys).union(after.held.keys).allSatisfy { abs((expected[$0] ?? 0) - (after.held[$0] ?? 0)) < 0.02 }
+                let back = after.money - before.money, right = own ? back > -0.02 && back < freed + 0.02 : abs(back - freed) < 0.02
+                if !right || abs(after.unspent - before.unspent) > 0.02 || !same {
+                    notes.append("part \(part) round \(round): \(log.joined(separator: "; ")): \(before.money) \(before.unspent) \(before.held.filter { $0.value > 0 }) became \(after.money) \(after.unspent) \(after.held.filter { $0.value > 0 })"); break
+                }
+                before = after
+            }
+        }
+        #expect(notes.isEmpty, "\(notes.joined(separator: "\n"))")
+    }
+}

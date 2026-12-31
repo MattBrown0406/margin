@@ -51,15 +51,6 @@ struct PastPlan: Codable, Equatable {
     init(through: String, line: PlanLine, limit: Double? = nil) {
         self.through = through; self.limit = limit ?? line.monthlyLimit; isFlexible = line.isFlexible; isFund = line.isFund; dueDay = line.dueDay
     }
-
-    /// The history of a fund that another one's money moved to: the two plans together, month by month.
-    static func adding(_ other: [PastPlan], to line: PlanLine) -> [PastPlan] {
-        guard !other.isEmpty else { return line.past }
-        return Set((line.past + other).map(\.through)).sorted().map { month in
-            let mine = line.planned(in: month)
-            return PastPlan(through: month, line: mine, limit: mine.monthlyLimit + (other.first { $0.through >= month }?.limit ?? 0))
-        }
-    }
 }
 
 /// A deleted line, for the months it was there. Its entries may be under another line now: earlier months still count them against
@@ -70,14 +61,12 @@ struct DeletedLine: Equatable {
     var entriesNow: String? = nil
     /// The purchases (and refunds) that moved, by day ("2026-11-03").
     var moved: [String: [Double]] = [:]
-    /// By day, how much of a former fund's purchases was paid with money that never was Net received here.
-    var covered: [String: Double] = [:]
 }
 
 extension Array where Element == LedgerEntry {
     /// The entries as the months gone by saw them: what a deleted line had is its own again.
     func asPlanned(_ deleted: [DeletedLine], calendar: Calendar = .books) -> [LedgerEntry] {
-        let deleted = deleted.filter { ($0.entriesNow != nil && !$0.moved.isEmpty) || !$0.covered.isEmpty }
+        let deleted = deleted.filter { $0.entriesNow != nil && !$0.moved.isEmpty }
         guard !deleted.isEmpty else { return self }
         // Refunds are matched to purchases where both are now; a refund of a purchase that moves back still knows what it undid.
         var entries = matchingRefunds(calendar: calendar)
@@ -85,13 +74,7 @@ extension Array where Element == LedgerEntry {
         var byDay = Dictionary(grouping: entries.indices.filter { entries[$0].isPersonalExpense && names.contains(entries[$0].category.lowercased()) }) { entries[$0].category.lowercased() + calendar.dayKey(for: entries[$0].date) }
         for gone in deleted {
             let now = (gone.entriesNow ?? gone.line.name).lowercased()
-            for (day, amount) in gone.covered {
-                var left = amount
-                for index in byDay[now + day] ?? [] where left > 0.005 && entries[index].amount > 0 {
-                    let part = Swift.min(left, entries[index].amount); entries[index].amount -= part; left -= part
-                }
-            }
-            for (day, amounts) in gone.moved where gone.entriesNow != nil {
+            for (day, amounts) in gone.moved {
                 let key = now + day
                 for amount in amounts {
                     // One that was deleted, changed or moved elsewhere since isn't found, and stays as it is.
@@ -113,7 +96,7 @@ extension [PlanLine] {
     /// - Parameter removed: lines deleted since, with what they were (`past`).
     func planned(in month: String, removed: [PlanLine] = []) -> [PlanLine] {
         map { $0.planned(in: month) } + removed.compactMap { line in
-            // What was in a deleted fund was dealt with when it went; its amounts were paid out like any bill's.
+            // A deleted fund has no pot to follow; what became of its money is in the checkpoint of when it went (`NetCarry.Checkpoint`).
             guard !contains(where: { $0.name == line.name }), line.past.contains(where: { $0.through >= month }) else { return nil }
             var then = line.planned(in: month); then.isFund = false
             return then

@@ -161,7 +161,7 @@ extension Array where Element == MileageTrip {
 /// devices never overwrite each other.
 @Model final class LineChange {
     var id: UUID = UUID()
-    /// `line` or `goal`.
+    /// `line`, `goal`, or `month` (a checkpoint, not a change to a name).
     var kind: String = "line"
     var fromName: String = ""
     var toName: String?
@@ -171,8 +171,8 @@ extension Array where Element == MileageTrip {
     var pastPlansJSON: String?
     /// Which of its purchases in those months are under another line now (`DeletedLine.moved`).
     var movedEntriesJSON: String?
-    /// How much of a former fund's purchases its own money paid for (`DeletedLine.covered`).
-    var coveredJSON: String?
+    /// For kind `month`: how the month in `fromName` ("2026-12") had begun when the plan was edited in it (`NetCarry.Checkpoint`).
+    var checkpointJSON: String?
 
     init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
         self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
@@ -181,9 +181,9 @@ extension Array where Element == MileageTrip {
 }
 
 extension LineChange {
-    var covered: [String: Double] {
-        get { coveredJSON.flatMap { try? JSONDecoder().decode([String: Double].self, from: Data($0.utf8)) } ?? [:] }
-        set { coveredJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
+    var checkpoint: NetCarry.Checkpoint? {
+        get { checkpointJSON.flatMap { try? JSONDecoder().decode(NetCarry.Checkpoint.self, from: Data($0.utf8)) } }
+        set { checkpointJSON = newValue.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) } }
     }
     var movedEntries: [String: [Double]] {
         get { movedEntriesJSON.flatMap { try? JSONDecoder().decode([String: [Double]].self, from: Data($0.utf8)) } ?? [:] }
@@ -202,8 +202,24 @@ extension Array where Element == LineChange {
     func deletedLines() -> [DeletedLine] {
         let history = history()
         return Dictionary(grouping: self) { $0.fromName.lowercased() }.values.compactMap(\.planned).map {
-            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries, covered: $0.covered)
+            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries)
         }.sorted { $0.line.name < $1.line.name }
+    }
+    /// The newest checkpoint of each month: two devices may each have edited the plan.
+    var checkpoints: [NetCarry.Checkpoint] {
+        Dictionary(grouping: filter { $0.kind == LineChangeInfo.Kind.month.rawValue }) { $0.fromName }.values
+            .compactMap { $0.sorted { ($0.changedAt, $0.id.uuidString) > ($1.changedAt, $1.id.uuidString) }.lazy.compactMap(\.checkpoint).first }.sorted { $0.month < $1.month }
+    }
+    /// What became of a fund that isn't one any more.
+    func potEnds(lines: [PlanLine], goals: [String]) -> (String) -> PotEnd {
+        let history = history()
+        func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+        return { name in
+            if !lines.contains(where: { $0.isFund && same($0.name, name) }), goals.contains(where: { same($0, name) }) { return .kept }
+            guard let now = history.current(name) else { return .free }
+            if let fund = lines.first(where: { $0.isFund && same($0.name, now) }) { return .pot(fund.name) }
+            return history.current(name, renamesOnly: true) != nil && goals.contains { same($0, now) } ? .kept : .free
+        }
     }
     func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }
 }
