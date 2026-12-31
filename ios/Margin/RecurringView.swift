@@ -28,7 +28,7 @@ struct RecurringChargesSection: View {
             return (c.name, day, c.monthlyLimit, BillPayments.isPaid(BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now), planned: c.monthlyLimit))
         }
         let paidEarly = BillPayments.paidEarly(bills, entries: entries, now: .now)
-        let upcoming = BillPayments.lessPartPayments(RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, now: .now, until: until), bills: bills, entries: entries, now: .now)
+        let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, entries: entries, now: .now, until: until)
         let active = recurring.filter { !$0.mayHaveStopped }
 
         VStack(alignment: .leading, spacing: 12) {

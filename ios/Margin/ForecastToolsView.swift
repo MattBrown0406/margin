@@ -74,16 +74,10 @@ struct PaymentDelayView: View {
         let bills = lines.compactMap { line -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let due = line.dueDay, !line.isFund, line.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
             let paid = BillPayments.paid(line.name, dueDay: due, planned: line.monthlyLimit, in: now, entries: entries, now: now)
-            return (line.name, due, line.monthlyLimit, paid >= line.monthlyLimit - 0.005)
+            return (line.name, due, line.monthlyLimit, BillPayments.isPaid(paid, planned: line.monthlyLimit))
         }
         let recurring = RecurringDetector.detect(entries: entries, now: now, ignoredKeys: ignoredMerchants)
-        let charges = RecurringDetector.upcoming(recurring: recurring, bills: bills, now: now, until: delayed).map { charge in
-            var bill = charge
-            if bill.isBudgetBill, let due = bills.first(where: { $0.name == bill.name })?.dueDay {
-                bill.amount = max(0, bill.amount - max(0, BillPayments.paid(bill.name, dueDay: due, planned: bill.amount, in: bill.date, entries: entries, now: now)))
-            }
-            return bill
-        }.filter { $0.amount > 0 }
+        let charges = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: BillPayments.paidEarly(bills, entries: entries, now: now), entries: entries, now: now, until: delayed)
         let scheduled = entries.filter { $0.isNet && $0.date >= threshold }.map { (date: $0.date, amount: $0.amount) }
         let other = (jobs + followingMonthJobs).filter { $0.id != job.id }.map { (date: $0.expectedDate, amount: $0.expectedNet) } + scheduled
         let baseline = PaymentDelay.coverage(cash: cash, incomes: other + [(original, job.expectedNet)], bills: charges, now: now, through: delayed)

@@ -42,7 +42,7 @@ Margin answers one useful daily question: **What can I safely spend today and st
   - **Assign Net**: every Net transfer gets a job — bills due before the next expected job first, then taxes, funds, the rest of the plan, and everyday money; extra goes to a chosen fund; each assignment can be undone. At the start of a month, last month's unspent flexible money can roll into a fund
   - **Debt payoff**: a fixed monthly debt payment (all minimums plus an extra amount); you choose which debt goes first (smallest balance, highest rate, highest interest cost, fastest freed-up cash flow, or your own order), and each paid-off debt's payment rolls into the next. Shows the debt-free date, interest, and savings versus minimums only
   - **Net worth**: what you own (entered or from connected accounts) minus what you owe, with a monthly trend
-- Plan › Bills lists what's due before the next job pays and recurring charges found in your transactions (subscriptions, price increases, charges that may have stopped)
+- Plan › Bills lists what's due before the next job pays and recurring charges found in your transactions (subscriptions, price increases, charges that may have stopped). A bill counts as paid once at least half of its planned amount is, since bills vary; with less, the rest stays due, so lower the plan if a bill really came to less than half. A part payment of under half made in the last days of the month before isn't credited to the next month's bill
 
 ### Native planning and reporting
 

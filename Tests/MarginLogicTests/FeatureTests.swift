@@ -49,8 +49,16 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
     @Test(arguments: [(200.0, [800.0]), (500, []), (0, [1000])]) func aPartPaymentLeavesTheRestDue(paid: Double, due: [Double]) {
         let now = d(2026, 12, 10), entries = [spend(paid, "Rent", d(2026, 12, 5))]
         let bills = [(name: "Rent", dueDay: 28, amount: 1000.0, paidThisMonth: BillPayments.isPaid(BillPayments.paid("Rent", dueDay: 28, planned: 1000, in: now, entries: entries, now: now, calendar: utc), planned: 1000))]
-        let upcoming = RecurringDetector.upcoming(recurring: [], bills: bills, now: now, until: d(2026, 12, 30), calendar: utc)
-        #expect(BillPayments.lessPartPayments(upcoming, bills: bills, entries: entries, now: now, calendar: utc).map(\.amount) == due)
+        #expect(RecurringDetector.upcoming(recurring: [], bills: bills, entries: entries, now: now, until: d(2026, 12, 30), calendar: utc).map(\.amount) == due)
+    }
+    /// One line can cover several bills. What it plans for isn't listed again under each of them; only what goes past it is.
+    @Test(arguments: [(450.0, 5, [450.0]), (450, 10, [300]), (450, 16, [100]), (200, 5, [200, 80, 50]), (1000, 5, [1000])]) func aLineThatCoversSeveralBills(planned: Double, day: Int, due: [Double]) {
+        let now = d(2026, 12, day), all = [("Power", 150.0, 8), ("Water", 80, 15), ("Gas", 100, 20)]
+        let entries = (8...12).flatMap { month in all.map { spend($0.1, "Utilities", d(2026, month, $0.2), title: $0.0) } }.filter { $0.date <= now }
+        let recurring = RecurringDetector.detect(entries: entries, now: now, calendar: utc); #expect(recurring.count == 3)
+        let paid = BillPayments.isPaid(BillPayments.paid("Utilities", dueDay: 12, planned: planned, in: now, entries: entries, now: now, calendar: utc), planned: planned)
+        let listed = RecurringDetector.upcoming(recurring: recurring, bills: [(name: "Utilities", dueDay: 12, amount: planned, paidThisMonth: paid)], entries: entries, now: now, until: d(2026, 12, 31), calendar: utc)
+        #expect(listed.map(\.amount) == due, "\(listed)")
     }
     @Test func everyCategoryTotalHonorsTheSplit() {
         let day = d(2026, 12, 10), whole = spend(100, "Groceries", day, title: "Costco")

@@ -230,12 +230,12 @@ private struct BankReviewCache: Codable {
     func completeLink(publicToken: String, institutionName: String) async {
         linkToken = nil
         let repaired = repairingItemID; repairingItemID = nil
+        guard let api else { errorMessage = Self.sessionEnded; return }
         if let repaired {
             // Gone meanwhile: another device disconnected it.
             guard let connection = connections.first(where: { $0.itemId == repaired }) else { errorMessage = "That bank is no longer connected. Connect it again to keep importing."; return }
             await sync(connection); return
         }
-        guard let api else { errorMessage = Self.sessionEnded; return }
         await work {
             _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self)
             self.received(try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections)
