@@ -6,7 +6,7 @@ enum PotEnd: Equatable {
     case free
     /// Another fund has it now.
     case pot(String)
-    /// A goal of the same name goes on holding it.
+    /// A goal of the same name goes on holding what was moved there. What the plan put in it, that nobody is known to have moved, is free.
     case kept
 }
 
@@ -49,6 +49,12 @@ extension NetCarry {
             }
             return (lines.map { text($0, isTax($0.name) ? "tax" : $0.isFund ? "fund" : "") } + removed.map { text($0, "gone") }).sorted()
         }
+        /// What came in and went out before a month, whatever line it's under.
+        func totals(before month: String, calendar: Calendar) -> Totals {
+            guard let start = calendar.startOfMonth(key: month) else { return Totals() }
+            let past = entries.filter { $0.date < start }
+            return Totals(net: nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: past.count)
+        }
         /// Only what's from before a month. The entries, only as far back as months followed from `since` look.
         func before(_ month: String, since: String? = nil, calendar: Calendar) -> Records {
             guard let start = calendar.startOfMonth(key: month) else { return self }
@@ -58,6 +64,12 @@ extension NetCarry {
             past.setAside = setAside.filter { $0.key < month }; past.moved = moved.filter { $0.month < month }; past.taxPaid = taxPaid.filter { $0.date < start }
             return past
         }
+    }
+
+    struct Totals: Codable, Equatable {
+        var net = 0.0, spent = 0.0, count = 0
+        /// Far fewer entries than another device had: most likely the rest hasn't arrived from iCloud yet.
+        func isFarShort(of other: Totals) -> Bool { Double(count + 3) < Double(other.count) * 0.8 }
     }
 
     /// How a month began: `Carry`, and what working it on needs besides.
@@ -98,14 +110,24 @@ extension NetCarry {
                 for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: other) }
                 if kept.contains(name), !kept.contains(other) { kept.append(other) }
             case .free, .kept:
-                let freed = end == .free ? max(0, min(held, fromNet[name] ?? 0)) : 0
-                carry.money = ((carry.money + freed) * 100).rounded() / 100; inPots -= held; account += freed
+                let freed = max(0, min(held, fromNet[name] ?? 0, end == .free ? .infinity : carry.unmoved[name] ?? 0))
+                carry.money = ((carry.money + freed) * 100).rounded() / 100; carry.freed += freed; inPots -= held; account += freed
                 carry.paidWithin += max(0, potPaid[name] ?? 0)      // a refund of what it paid for comes back to Net
                 for path in [\State.carry.held, \.carry.counted, \.carry.unmoved, \.carry.assigned, \.byHandLeft, \.fromNet, \.potPaid] { move(path, name, to: nil) }
             }
             kept.removeAll { $0 == name }; balance()
         }
 
+        /// This, with what came in and went out in earlier months since, when more can't be told.
+        func adding(_ now: Totals, since then: Totals) -> State {
+            let change = (now.net - then.net) - (now.spent - then.spent)
+            guard abs(change) > 0.005 else { return self }
+            var state = self; state.account = max(0, account + change)
+            var gone = max(0, -change)
+            func less(_ value: inout Double) { let part = min(gone, max(0, value)); value = ((value - part) * 100).rounded() / 100; gone -= part }
+            if change > 0 { state.carry.money = ((carry.money + change) * 100).rounded() / 100 } else { less(&state.carry.unspent); less(&state.carry.money) }
+            return state
+        }
         /// This, with what changed in the records of earlier months since.
         func adding(_ now: State, since then: State) -> State {
             guard now != then else { return self }
@@ -139,8 +161,13 @@ extension NetCarry {
         /// What the earlier months came to by their records right after the edit. A purchase, Net or refund recorded there later changes
         /// that, and `state` by as much. Nil: too long ago to follow.
         var records: State?
-        /// The plan `records` was worked out by. Edited since, on a device that hadn't heard of this, the two can't be compared.
+        /// The plan `records` was worked out by. If it's another now, the two can't be compared: it was edited on a device that hadn't heard of
+        /// this, or part of it hasn't arrived from iCloud yet. Then only `totals` can.
         var plan: [String]? = nil
+        /// Nil: while the edit is being worked out, nothing has changed since.
+        var totals: Totals?
+        /// The lines there were.
+        var lines: [String] = []
         /// `Records.own` right after the edit, and when each balance had been typed.
         var own: [String: Double] = [:]
         var typedAt: [String: Date] = [:]
@@ -150,7 +177,8 @@ extension NetCarry {
     }
 
     /// The last edit up to `now`, and how its month began.
-    static func latest(_ checkpoints: [Checkpoint], _ records: Records, _ ended: (String) -> PotEnd, _ now: Date, _ calendar: Calendar) -> (point: Checkpoint, state: State)? {
+    /// - Parameter asStep: on the way to a newer one, that's being made. It has to come to the same as when the newer one is read.
+    static func latest(_ checkpoints: [Checkpoint], _ records: Records, _ ended: (String) -> PotEnd, _ now: Date, _ calendar: Calendar, asStep: Bool = false) -> (point: Checkpoint, state: State)? {
         let key = calendar.monthKey(for: now)
         var last: (point: Checkpoint, state: State)?
         // Before the first Net there was nothing to keep.
@@ -160,8 +188,9 @@ extension NetCarry {
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)
         for point in points {
             // (An older one was only ever a step to the next, by whatever plan.)
-            let comparable = point.month != points.last?.month || point.plan == records.plan(before: point.month)
-            last = (point, point.records.flatMap { comparable ? point.state.adding(earlier(point, records, from: last, ended, calendar), since: $0) : nil } ?? point.state)
+            let comparable = asStep || point.month != points.last?.month || point.plan == records.plan(before: point.month)
+            guard comparable else { last = (point, point.totals.map { point.state.adding(records.totals(before: point.month, calendar: calendar), since: $0) } ?? point.state); continue }
+            last = (point, point.records.map { point.state.adding(earlier(point, records, from: last, ended, calendar), since: $0) } ?? point.state)
         }
         return last
     }
@@ -184,9 +213,9 @@ extension NetCarry {
         let key = calendar.monthKey(for: now), before = checkpoints.filter { $0.month < key }.sorted { $0.month < $1.month }
         var point = Checkpoint(month: key, state: state, own: records.own(taxLineName: records.taxLineName), typedAt: records.balancesAt)
         point.fundPaid = records.fundPaid.mapValues { $0.filter { $0.key < key } }.filter { !$0.value.isEmpty }; point.paidNow = records.fundPaid.compactMapValues { $0[key] }
-        point.plan = records.plan(before: key)
+        point.plan = records.plan(before: key); point.totals = records.totals(before: key, calendar: calendar); point.lines = records.lines.map(\.name)
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)      // before any are left out
-        point.records = earlier(point, records, from: latest(before, records, ended, now, calendar), ended, calendar)
+        point.records = earlier(point, records, from: latest(before, records, ended, now, calendar, asStep: true), ended, calendar)
         var kept = before + [point]
         if kept.count > checkpointsKept { kept.removeFirst(kept.count - checkpointsKept); kept[0].records = nil }
         return kept

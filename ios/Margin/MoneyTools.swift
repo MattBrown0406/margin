@@ -287,7 +287,7 @@ struct RolloverCard: View {
         let settings = FinanceSettings.pick(settingsList), entries = transactions.ledgerEntries
         let carry = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings)
         let carriedBefore = NetAssignment.carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: previousMonth).money
-        return min(NetAssignment.unspent(carry, allocations: allocations), NetCarry.leftover(flexibleLeft: flexibleLeft, received: net, carriedIn: carriedBefore, spent: personalSpend, saved: setAside, carriedOut: carry.money, rolled: rolled))
+        return min(NetAssignment.unspent(carry, allocations: allocations), NetCarry.leftover(flexibleLeft: flexibleLeft, received: net, carriedIn: carriedBefore, spent: personalSpend, saved: setAside, carriedOut: max(0, carry.money - carry.freed), rolled: rolled))
     }
     private var funds: [String] { categories.filter(\.isFund).map(\.name).sorted() }
 

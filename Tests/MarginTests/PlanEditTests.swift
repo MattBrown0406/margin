@@ -112,6 +112,40 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         for back in 1...6 { net(2000, back); buy(1000, "Rent", back); buy(600, "Food", back); buy(100, "Gym", back); if back < 6 { give(200, trip, back, "rollover") } }
         let before = try carried(); BudgetEditor.delete(trip, movingTo: nil, in: context); #expect(total(try carried()) == total(before))
     }
+    /// The plan was edited in an earlier month too, and those months are followed from there.
+    @Test(arguments: ["delete", "merge", "bill"]) func anEarlierEditChangesNothingForALaterOne(edit: String) throws {
+        line("Rent", 1000, .fixed); let food = line("Food", 500), trip = line("Trip", 100, .fund), car = line("Car", 50, .fund)
+        for back in 1...6 { net(1650, back); buy(1000, "Rent", back); buy(500, "Food", back) }
+        let then = month(-3).addingTimeInterval(9 * 86_400)
+        for limit in [510.0, 500] { BudgetEditor.edit(in: context, now: then) { BudgetEditor.keepPast(of: food, now: then); food.monthlyLimit = limit } }
+        let before = try carried(); #expect(before.held["Trip"] == 600 && before.held["Car"] == 300)
+        switch edit {
+        case "delete": BudgetEditor.delete(trip, movingTo: nil, in: context)
+        case "merge": BudgetEditor.delete(trip, movingTo: car, in: context)
+        default: change(trip, to: .fixed)
+        }
+        let after = try carried(); #expect(after.money == before.money + (edit == "merge" ? 0 : 600) && after.held["Car"] == (edit == "merge" ? 900 : 300), "\(after)")
+        #expect(after.freed == (edit == "merge" ? 0 : 600))       // not last month's leftover, so the rollover card can still offer that
+    }
+    /// A refund goes back to what paid: Net, if the line was a bill or everyday line when it was bought.
+    @Test(arguments: ["Rent", "Food"], [false, true]) func aRefundOnALineThatBecameAFund(name: String, refundFirst: Bool) throws {
+        let rent = line("Rent", 1000, .fixed), food = line("Food", 500); line("Car", 200, .fund)
+        for back in 1...3 { net(1700, back); buy(1000, "Rent", back); buy(500, "Food", back) }
+        if refundFirst { buy(-300, name, 0, day: 0) }
+        change(name == "Rent" ? rent : food, to: .fund, balance: 0)
+        if !refundFirst { buy(-300, name, 0, day: 0) }
+        let after = try carried(); #expect(after.money == 300 && after.held["Car"] == 600 && total(after) == 900, "\(after)")
+    }
+    @Test func aRefundFollowsAFundIntoAnother() throws {
+        let rent = line("Rent", 1000, .fixed), car = line("Car", 200, .fund), gym = line("Gym", 100, .fund)
+        for back in 1...3 { net(1300, back); buy(1000, "Rent", back) }; buy(50, "Gym", 1)
+        BudgetEditor.delete(gym, movingTo: car, in: context); #expect(try carried().held["Car"] == 850)
+        buy(-50, "Car", 0, day: 0); #expect(try carried().held["Car"] == 900 && carried().money == 0)
+        // A bill's refund, though its purchases are the fund's now, is Net.
+        BudgetEditor.delete(rent, movingTo: car, in: context)
+        buy(-300, "Car", 0, day: 0); let after = try carried(); #expect(total(after) == 1200 && after.money == 300, "\(after)")
+        BudgetEditor.delete(car, movingTo: nil, in: context); #expect(try carried().money == 1200)
+    }
     /// Two devices delete the same line, or make different edits, before either hears of the other.
     @Test(arguments: [false, true], [false, true]) func editsOnTwoDevicesCountOnce(hasGoal: Bool, sameEdit: Bool) throws {
         line("Rent", 2000, .fixed); let food = line("Food", 1000), peace = line("Peace", 100, .fund)
@@ -198,7 +232,8 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
                 if freed > 0 || moves != nil { expected[name] = nil }
                 if let moves, !moves.isEmpty, heldBefore > 0.005 { expected[moves, default: 0] += heldBefore }
                 let same = Set(expected.keys).union(after.held.keys).allSatisfy { abs((expected[$0] ?? 0) - (after.held[$0] ?? 0)) < 0.02 }
-                let back = after.money - before.money, right = own ? back > -0.02 && back < freed + 0.02 : abs(back - freed) < 0.02
+                // (With a goal of its name, what only the plan put in it: `aFundsMoneyIsNeverLost`.)
+                let back = after.money - before.money, right = moves == "" ? back > -0.02 && back < heldBefore + 0.02 : own ? back > -0.02 && back < freed + 0.02 : abs(back - freed) < 0.02
                 if !right || abs(after.unspent - before.unspent) > 0.02 || !same {
                     notes.append("part \(part) round \(round): \(log.joined(separator: "; ")): \(before.money) \(before.unspent) \(before.held.filter { $0.value > 0 }) became \(after.money) \(after.unspent) \(after.held.filter { $0.value > 0 })"); break
                 }

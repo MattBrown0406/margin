@@ -361,6 +361,12 @@ test('an Apple key pasted in any of the usual ways still works', () => {
     const config = loadConfig({ ...base, APPLE_TEAM_ID: ' TEAM123456\n', APPLE_PRIVATE_KEY });
     assert.deepEqual([config.applePrivateKey, config.appleTeamId, config.appleCredentialsProblem], [p8Pem, 'TEAM123456', null], how);
   }
+  // Converted with openssl, it's labelled another way: with the plain label it couldn't be read.
+  const converted = crypto.createPrivateKey(p8Pem).export({ type: 'sec1', format: 'pem' });
+  for (const APPLE_PRIVATE_KEY of [converted, converted.replace(/\n/g, '\\n'), `"${converted}"`]) {
+    const config = loadConfig({ ...base, APPLE_PRIVATE_KEY });
+    assert.deepEqual([config.applePrivateKey, config.appleCredentialsProblem], [converted, null]);
+  }
   const ids = loadConfig({ ...base, APPLE_TEAM_ID: '"TEAM123456"', APPLE_KEY_ID: 'AuthKey_KEY1234567.p8', APPLE_PRIVATE_KEY: p8Pem });
   assert.deepEqual([ids.appleTeamId, ids.appleKeyId, ids.appleCredentialsProblem], ['TEAM123456', 'KEY1234567', null]);
   assert.equal(loadConfig({ TOKEN_ENCRYPTION_KEY: ` ${encryptionKey}\n` }).encryptionKey, encryptionKey, 'a copied space or line break is not part of a value');

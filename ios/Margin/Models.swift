@@ -205,10 +205,12 @@ extension Array where Element == LineChange {
             DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries)
         }.sorted { $0.line.name < $1.line.name }
     }
-    /// The newest checkpoint of each month: two devices may each have edited the plan.
+    /// The checkpoint of each month. An edit replaces those it knows of, so if there are two, neither device had heard of the other's: the older
+    /// can't have been worked out from lines the other had already changed. Not one made on a device that didn't have most of the entries yet.
     var checkpoints: [NetCarry.Checkpoint] {
-        Dictionary(grouping: filter { $0.kind == LineChangeInfo.Kind.month.rawValue }) { $0.fromName }.values
-            .compactMap { $0.sorted { ($0.changedAt, $0.id.uuidString) > ($1.changedAt, $1.id.uuidString) }.lazy.compactMap(\.checkpoint).first }.sorted { $0.month < $1.month }
+        let known = filter { $0.kind == LineChangeInfo.Kind.month.rawValue }.sorted { ($0.changedAt, $0.id.uuidString) < ($1.changedAt, $1.id.uuidString) }.compactMap(\.checkpoint)
+        let whole = known.filter { point in !known.contains { other in other.month <= point.month && (point.totals ?? .init()).isFarShort(of: other.totals ?? .init()) } }
+        return Dictionary(whole.map { ($0.month, $0) }, uniquingKeysWith: { oldest, _ in oldest }).values.sorted { $0.month < $1.month }
     }
     /// What became of a fund that isn't one any more.
     func potEnds(lines: [PlanLine], goals: [String]) -> (String) -> PotEnd {

@@ -104,12 +104,15 @@ extension BudgetCategory {
     /// Makes a change to the plan. How this month began is worked out first and kept with it (`NetCarry.Checkpoint`), so whatever the change
     /// does to the lines, earlier months still left what they left, and a fund's money is still somewhere: in the fund it moved to, in the
     /// goal of its name, or free to assign. Every edit of a line goes through here. (A budget still being set up this month has no past.)
-    static func edit(in context: ModelContext, now: Date = .now, _ change: () -> Void) {
-        let month = Calendar.books.startOfMonth(for: now)
+    static func edit(in context: ModelContext, now: Date = .now, _ edits: () -> Void) {
+        let month = Calendar.books.startOfMonth(for: now), planned = assignable(context)
+        func change() { edits(); freeWhatDoesNotFit(since: planned, in: context, now: now) }
         guard !isEditing, all(BudgetCategory.self, context).contains(where: { $0.createdAt < month }) || all(LineChange.self, context).contains(where: { $0.pastPlansJSON != nil || $0.checkpointJSON != nil }) else { return change() }
         isEditing = true; defer { isEditing = false }
         struct Was { var name: String, isFund: Bool }
         let (before, points, ended) = facts(context, now), key = Calendar.books.monthKey(for: now)
+        // Part of the budget is still on its way from iCloud: what the other device worked out stands, and this edit is applied to it.
+        if let last = points.last(where: { $0.month <= key }), isArriving(last, before, context) { return change() }
         let state = NetCarry.start(before, checkpoints: points, ended: ended, now: now)
         let was = Dictionary(all(BudgetCategory.self, context).map { ($0.id, Was(name: $0.name, isFund: $0.isFund)) }, uniquingKeysWith: { a, _ in a })
         change()
@@ -141,6 +144,50 @@ extension BudgetCategory {
         }
     }
     private static var isEditing = false
+    /// What the plan has for the lines Net is assigned to without a fund holding it: each bill's amount, and the everyday lines' together.
+    private static func assignable(_ context: ModelContext) -> (bills: [UUID: Double], everyday: Double) {
+        let lines = all(BudgetCategory.self, context)
+        return (Dictionary(lines.filter { !$0.isFlexible && !$0.isFund }.map { ($0.id, $0.monthlyLimit) }, uniquingKeysWith: +), lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit })
+    }
+    /// Spent on these lines this month.
+    private static func spentThisMonth(_ names: [String], _ context: ModelContext, _ now: Date) -> Double {
+        max(0, all(Transaction.self, context).ledgerEntries.filter { $0.isPersonalExpense && names.contains($0.category) && Calendar.books.isSameMonth($0.date, now) }.total)
+    }
+    /// Takes `amount` off assignments, the newest first: it's free to assign again.
+    private static func free(_ amount: Double, from allocations: [NetAllocation], in context: ModelContext) {
+        var left = (amount * 100).rounded() / 100
+        for allocation in allocations.sorted(by: { $0.date > $1.date }) where left > 0.005 {
+            let part = min(left, allocation.amount); left -= part
+            if allocation.amount - part < 0.005 { context.delete(allocation) } else { allocation.amount = ((allocation.amount - part) * 100).rounded() / 100 }
+        }
+    }
+    /// Of `moved`, assigned to a deleted bill until now, what the line that took over its purchases has no use for.
+    private static func freeWhatDoesNotFit(_ moved: Double, in line: BudgetCategory, context: ModelContext) {
+        let all = all(NetAllocation.self, context).filter { isThisMonth($0) && !$0.isDeleted }, everyday = Self.all(BudgetCategory.self, context).filter(\.isFlexible)
+        let mine = all.filter { line.isFlexible ? $0.kind == AllocationTarget.Kind.flexible.rawValue : paidForALine($0) && $0.target == line.name }
+        let limit = line.isFlexible ? everyday.reduce(0) { $0 + $1.monthlyLimit } : line.monthlyLimit, spent = spentThisMonth(line.isFlexible ? everyday.map(\.name) : [line.name], context, .now)
+        free(min(moved, mine.reduce(0) { $0 + $1.amount } - max(limit, spent)), from: mine, in: context)
+    }
+    /// Net assigned this month to a line that needs less now would count as used. As far as it wasn't spent, it's free to assign again.
+    private static func freeWhatDoesNotFit(since was: (bills: [UUID: Double], everyday: Double), in context: ModelContext, now: Date) {
+        let lines = all(BudgetCategory.self, context), mine = all(NetAllocation.self, context).filter { isThisMonth($0) && !$0.isDeleted }
+        func fit(_ allocations: [NetAllocation], names: [String], was: Double, now limit: Double) {
+            guard was - limit > 0.005, !allocations.isEmpty else { return }
+            free(min(was - limit, allocations.reduce(0) { $0 + $1.amount } - max(limit, spentThisMonth(names, context, now))), from: allocations, in: context)
+        }
+        for line in lines where !line.isFlexible && !line.isFund {
+            guard let before = was.bills[line.id] else { continue }
+            fit(mine.filter { paidForALine($0) && $0.target == line.name }, names: [line.name], was: before, now: line.monthlyLimit)
+        }
+        let everyday = lines.filter(\.isFlexible)
+        fit(mine.filter { $0.kind == AllocationTarget.Kind.flexible.rawValue }, names: everyday.map(\.name), was: was.everyday, now: everyday.reduce(0) { $0 + $1.monthlyLimit })
+    }
+    /// Whether another device had lines, or many entries, that aren't here. (A line that was renamed or deleted has a record of it.)
+    private static func isArriving(_ point: NetCarry.Checkpoint, _ records: NetCarry.Records, _ context: ModelContext) -> Bool {
+        let changes = all(LineChange.self, context).filter { $0.kind == LineChangeInfo.Kind.line.rawValue }
+        return records.totals(before: point.month, calendar: .books).isFarShort(of: point.totals ?? .init())
+            || point.lines.contains { name in !records.lines.contains { same($0.name, name) } && !changes.contains { same($0.fromName, name) } }
+    }
     /// Everything `NetCarry` goes by, as it is now.
     private static func facts(_ context: ModelContext, _ now: Date) -> (NetCarry.Records, [NetCarry.Checkpoint], (String) -> PotEnd) {
         let lines = all(BudgetCategory.self, context), changes = all(LineChange.self, context)
@@ -258,14 +305,16 @@ extension BudgetCategory {
             }
         }
         // Net assigned to it this month follows its entries if it can, and otherwise is free to assign again.
+        var following = 0.0
         for allocation in all(NetAllocation.self, context) where isThisMonth(allocation) && namesLine(allocation) && AllocationKinds.isFromNet(allocation.kind) && allocation.target == name {
             if goalKeepsIt { continue }
             guard let destination else { context.delete(allocation); continue }
             if movesBalance { allocation.target = destination.name }
             else if line.isFund || destination.isFund { context.delete(allocation) }
-            else if destination.isFlexible { allocation.target = NetAllocator.flexibleName; allocation.kind = AllocationTarget.Kind.flexible.rawValue }
-            else { allocation.target = destination.name }
+            else if destination.isFlexible { allocation.target = NetAllocator.flexibleName; allocation.kind = AllocationTarget.Kind.flexible.rawValue; following += allocation.amount }
+            else { allocation.target = destination.name; following += allocation.amount }
         }
+        if let destination, following > 0 { freeWhatDoesNotFit(following, in: destination, context: context) }
         for settings in all(FinanceSettings.self, context) where same(settings.surplusTarget, name) && !goalKeepsIt {
             settings.surplusTarget = destination?.isFund == true ? destination!.name : ""
         }
@@ -275,7 +324,12 @@ extension BudgetCategory {
 
     /// Keeps the assignments true when a line becomes a different kind of line. Part of an `edit`.
     static func kindChanged(_ line: BudgetCategory, from old: LineKind, in context: ModelContext) {
-        guard line.kind != old, old != .everyday, line.kind != .fund else { return }
+        guard line.kind != old, old != .everyday else { return }
+        // What it won't need any more is free to assign again. (A fund has what its balance says; what was assigned to the bill isn't in it.)
+        let given = all(NetAllocation.self, context).filter { isThisMonth($0) && namesLine($0) && AllocationKinds.isFromNet($0.kind) && $0.kind != AllocationTarget.Kind.tax.rawValue && $0.target == line.name }
+        let needs = max(line.kind == .fund ? 0 : line.monthlyLimit, spentThisMonth([line.name], context, .now))
+        if old != .fund || !all(SavingsGoal.self, context).contains(where: { same($0.name, line.name) }) { free(given.reduce(0) { $0 + $1.amount } - needs, from: given, in: context) }
+        guard line.kind != .fund else { return }
         let goalKeepsIt = all(SavingsGoal.self, context).contains { same($0.name, line.name) }
         for allocation in all(NetAllocation.self, context) where isThisMonth(allocation) && namesLine(allocation) && AllocationKinds.isFromNet(allocation.kind) && allocation.target == line.name {
             if old == .fund, goalKeepsIt { continue }
@@ -377,9 +431,6 @@ extension BudgetCategory {
             if let now = renamed(settings.taxLineName) { settings.taxLineName = now; changed = true }
             if !settings.surplusTarget.isEmpty, let now = renamed(settings.surplusTarget) { settings.surplusTarget = now; changed = true }
         }
-        // The plan was edited on another device too: how the month began, by both edits.
-        let (records, points, _) = facts(context, .now)
-        if let last = points.last, last.month <= Calendar.books.monthKey(for: .now), last.plan != records.plan(before: last.month) { edit(in: context) {}; changed = true }
         return changed
     }
 }

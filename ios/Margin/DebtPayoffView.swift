@@ -212,7 +212,7 @@ private struct DebtPayoffList: View {
             context.insert(line); BudgetEditor.takeName(line.name, in: context); BudgetEditor.startPlan(of: line, in: context)
             BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
         } }
-        try? context.save()
+        try? BudgetEditor.save(context)
     }
 }
 

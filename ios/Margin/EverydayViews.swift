@@ -306,9 +306,11 @@ enum Reminders {
     }
 
     /// The parts say which calendar they're in. Without it iOS reads them in the phone's own, and a 2026 there may be long past.
+    /// 9 AM stays 9 AM after a flight.
     static func trigger(at date: Date) -> UNCalendarNotificationTrigger {
         var parts = Calendar.books.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        parts.calendar = Calendar.books
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = .autoupdatingCurrent
+        parts.calendar = calendar
         return UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
     }
 

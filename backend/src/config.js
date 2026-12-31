@@ -7,7 +7,8 @@ export const MAX_SESSION_TTL_DAYS = 90;
 // '' when there is no key in it.
 export function normalizePem(value) {
   const base64 = String(value || '').replace(/^\s*["'“”]?APPLE_PRIVATE_KEY\s*=/, '').replace(/\\+[rn]/g, '').replace(/-*\s*(BEGIN|END)\s*(EC\s*)?PRIVATE\s*KEY\s*-*/g, '').replace(/[^A-Za-z0-9+/=]/g, '');
-  return base64 ? `-----BEGIN PRIVATE KEY-----\n${base64.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n` : '';
+  const label = /BEGIN\s*EC\s*PRIVATE/.test(String(value || '')) ? 'EC PRIVATE KEY' : 'PRIVATE KEY';     // converted from Apple's file, which has the plain one
+  return base64 ? `-----BEGIN ${label}-----\n${base64.match(/.{1,64}/g).join('\n')}\n-----END ${label}-----\n` : '';
 }
 
 // Apple's ids are 10 capital letters and digits. Quotes, or the whole name of the key's file, may have come along.

@@ -43,6 +43,7 @@ import UserNotifications
         let date = Calendar.books.startOfDay(for: .now).addingTimeInterval(3 * 86_400 + 9 * 3_600), trigger = Reminders.trigger(at: date)
         #expect(trigger.nextTriggerDate() == date)
         #expect(trigger.dateComponents.calendar?.identifier == .gregorian)
+        #expect(trigger.dateComponents.calendar?.timeZone == .autoupdatingCurrent)      // 9 AM wherever the phone is by then
     }
     @Test func bookingsAndPayStillToComeChangeNothingButTheirOwnFigure() throws {
         income(4000, "net", day(-10)); spend(200, "Food", day(-2))

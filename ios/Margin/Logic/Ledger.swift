@@ -13,6 +13,8 @@ struct LedgerEntry: Equatable {
     var title: String = ""
     /// For a refund: when the purchase it undoes was made (`matchingRefunds`), or its own date if none was found.
     var refundOf: Date? = nil
+    /// What that purchase came to. Several may have the same date: a bank's are all at noon.
+    var refundOfAmount: Double? = nil
 
     var isGross: Bool { isIncome && incomeKind == "gross" }
     var isNet: Bool { isIncome && incomeKind == "net" }
@@ -184,7 +186,7 @@ extension Array where Element == LedgerEntry {
             var list = purchases[entry.category] ?? [], amount = -entry.amount, found: [LedgerEntry] = []
             func take(_ index: Int, _ part: Double) {
                 list[index].left -= part; amount -= part
-                var piece = entry; piece.amount = -part; piece.refundOf = list[index].date; found.append(piece)
+                var piece = entry; piece.amount = -part; piece.refundOf = list[index].date; piece.refundOfAmount = list[index].amount; found.append(piece)
             }
             let before = list.indices.filter { list[$0].date < end && list[$0].left > 0.005 }, whole = before.filter { list[$0].left >= amount - 0.005 }
             func exact(_ index: Int) -> Bool { abs(list[index].amount - amount) < 0.005 }

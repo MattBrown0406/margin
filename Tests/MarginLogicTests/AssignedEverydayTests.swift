@@ -107,4 +107,15 @@ import Testing
         #expect(abs(cash) < 0.005)
         #expect(abs(f.safe.flexibleHere) < 0.005, "offered \(f.safe.flexibleHere) with an empty account")
     }
+
+    /// Assigning money to everyday spending doesn't spend it: what's left of it can still move to a fund next month.
+    @Test(arguments: [0.0, 400, 600], [0.0, 250, 600, 800]) func whatWasAssignedAndNotSpentIsLeft(given: Double, spent: Double) {
+        let lines = [PlanLine(name: "Rent", monthlyLimit: 1000, isFlexible: false, dueDay: 2), PlanLine(name: "Food", monthlyLimit: 600, isFlexible: true, dueDay: nil)]
+        for rent in [1000.0, 1200] {
+            var entries = [rN(1600, rD(2026, 11, 2)), rS(rent, "Rent", rD(2026, 11, 2))]; if spent > 0 { entries.append(rS(spent, "Food", rD(2026, 11, 10))) }
+            let assigned = given > 0 ? [NetAssigned(month: "2026-11", target: NetAllocator.flexibleName, kind: "flexible", amount: given, date: rD(2026, 11, 2))] : []
+            let carry = NetCarry.carry(nets: [(rD(2026, 11, 2), 1600)], entries: entries, lines: lines, assigned: assigned, taxLineName: "Tax reserve", now: rD(2026, 12, 1), calendar: rc)
+            #expect(carry.money == 0 && abs(carry.unspent - max(0, 1600 - rent - spent)) < 0.005, "given \(given), spent \(spent), rent \(rent): \(carry)")
+        }
+    }
 }

@@ -306,6 +306,28 @@ import Testing
             if kind == .fund { BudgetEditor.balanceTyped(line, was: held, in: context) }
         }
     }
+    private func assigned(_ name: String) throws -> Double { try all(NetAllocation.self).filter { $0.target == name }.reduce(0) { $0 + $1.amount } }
+    /// Net assigned to a line that needs less now can be assigned again, but for what was spent.
+    @Test(arguments: [0.0, 170]) func loweringALineFreesWhatItNoLongerNeeds(spent: Double) throws {
+        let rent = used("Rent", 200, kind: .fixed), food = used("Food", 500), fun = used("Fun", 200), power = used("Power", 50, kind: .fixed)
+        func purchase(_ amount: Double, _ name: String) { if amount > 0 { context.insert(Transaction(title: "Shop", amount: amount, date: .now, category: name, ledgerScope: "personal")) } }
+        purchase(spent, "Rent"); purchase(spent, "Food")
+        _ = assign(150, "Rent", .bill); _ = assign(50, "Rent", .bill); _ = assign(700, NetAllocator.flexibleName, .flexible); _ = assign(80, "Power", .planned)
+        BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: rent); rent.monthlyLimit = 100 }
+        #expect(try assigned("Rent") == max(100, spent) && assigned(NetAllocator.flexibleName) == 700 && assigned("Power") == 80)       // more than it needed, but by choice
+        BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: food); food.monthlyLimit = 400 }
+        #expect(try assigned(NetAllocator.flexibleName) == 600)
+        BudgetEditor.edit(in: context) { BudgetEditor.keepPast(of: food); food.monthlyLimit = 450 }     // raised again: nothing to free
+        #expect(try assigned(NetAllocator.flexibleName) == 600 && assigned("Rent") == max(100, spent))
+        BudgetEditor.delete(fun, movingTo: nil, in: context); #expect(try assigned(NetAllocator.flexibleName) == 450)
+        BudgetEditor.delete(power, movingTo: rent, in: context); #expect(try assigned("Rent") == max(100, spent))
+        change(rent, to: .fund, balance: 0); #expect(try assigned("Rent") == spent)
+    }
+    @Test func aFundThatBecomesABillKeepsOnlyWhatTheBillNeeds() throws {
+        _ = used("Rent", 1000, kind: .fixed); let trip = used("Trip", 100, kind: .fund); _ = assign(100, "Trip", .fund); _ = assign(60, "Trip", .extra); trip.fundBalance = 160
+        change(trip, to: .fixed); #expect(try assigned("Trip") == 100 && all(NetAllocation.self).allSatisfy { $0.kind == "planned" })
+        change(trip, to: .fund, balance: 0); #expect(try assigned("Trip") == 0)      // its balance says nothing's in it
+    }
     private enum FundEnd: String, CaseIterable { case deleted, intoBill, intoEveryday, intoFund, becomesBill, becomesEveryday }
     /// However a fund ends, no money is lost: what it held is free again, in another fund, or still in the goal of its name.
     @Test(arguments: FundEnd.allCases.map(\.rawValue), [false, true]) func aFundsMoneyIsNeverLost(end: String, hasGoal: Bool) throws {
@@ -334,7 +356,12 @@ import Testing
             }
             try context.save()
             let after = try carried(), note = "\(what): \(after.money) \(after.unspent) \(after.held), was \(before.money) \(before.unspent) \(before.held)"
-            if hasGoal { #expect(abs(after.money - before.money) < 0.011, "\(note)") }
+            if hasGoal {
+                // The goal holds what was moved there. What only the plan put in the fund is in nobody's balance: it's free.
+                let gained = after.money - before.money, held = before.held["Car"] ?? 0
+                #expect(gained > -0.011 && gained < held + 0.011, "\(note)")
+                if opening == 0 { #expect(abs(gained - (assigned ? 0 : held)) < 0.011, "\(note)") }
+            }
             else { #expect(after.money >= before.money - 0.011, "\(note)") }
             if opening == 0, !hasGoal { #expect(abs(total(after) - total(before)) < 0.011, "\(note)") }
             #expect(abs((after.held["Trip"] ?? 0) - (before.held["Trip"] ?? 0)) < 0.011 || end == .intoFund, "\(note)")
