@@ -60,6 +60,12 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         let listed = RecurringDetector.upcoming(recurring: recurring, bills: [(name: "Utilities", dueDay: 12, amount: planned, paidThisMonth: paid)], entries: entries, now: now, until: d(2026, 12, 31), calendar: utc)
         #expect(listed.map(\.amount) == due, "\(listed)")
     }
+    /// Rent that posts a few days before it's due, for a little less or more than planned, is that month's rent every time.
+    @Test(arguments: [900.0, 950, 1000, 1050]) func aBillPaidALittleEarlyEachMonth(paid: Double) {
+        let now = d(2026, 12, 27), entries = (8...11).map { spend(paid, "Rent", d(2026, $0, 28), title: "Acme Property") }
+        let listed = RecurringDetector.upcoming(recurring: RecurringDetector.detect(entries: entries, now: now, calendar: utc), bills: [(name: "Rent", dueDay: 5, amount: 1000, paidThisMonth: true)], entries: entries, now: now, until: d(2027, 2, 7), calendar: utc)
+        #expect(listed.map(\.amount) == [1000, 1000], "\(listed)")
+    }
     @Test func everyCategoryTotalHonorsTheSplit() {
         let day = d(2026, 12, 10), whole = spend(100, "Groceries", day, title: "Costco")
         let entries = whole.split(stored([("Mortgage", 4000)]))

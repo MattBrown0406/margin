@@ -95,10 +95,10 @@ enum BillPayments {
     }
     private static func total(_ category: String, from: Date, to: Date, _ entries: [LedgerEntry], _ now: Date, _ calendar: Calendar) -> Double {
         let end = min(to, calendar.endOfDay(for: now))
-        // A refund undoes the payment it's for, whichever month that was in.
-        return entries.matchingRefunds(calendar: calendar).filter { entry in
+        // A refund undoes the payment it's for, whichever month that was in. (That's always one in its own category.)
+        return entries.filter { $0.isPersonalExpense && $0.category == category }.matchingRefunds(calendar: calendar).filter { entry in
             let date = entry.amount < 0 ? entry.refundOf ?? entry.date : entry.date
-            return entry.isPersonalExpense && entry.category == category && date >= from && date < end && entry.date < calendar.endOfDay(for: now)
+            return date >= from && date < end && entry.date < calendar.endOfDay(for: now)
         }.total
     }
 }
@@ -225,8 +225,11 @@ enum RecurringDetector {
                 occurrence = advance(charge.nextDate, by: charge.cadence, times: guardCount, on: charge.usualDay, calendar: calendar)
                 guard let shown else { continue }
                 let same = listedBills.indices.filter { listedBills[$0].category == charge.category.lowercased() && (!listedBills[$0].isMatched || listedBills[$0].rest > 0.005) }
-                if let bill = same.first(where: { calendar.isSameMonth(listedBills[$0].due, shown) })
-                    ?? same.first(where: { (0...BillPayments.earlyDays).contains(calendar.dateComponents([.day], from: shown, to: listedBills[$0].due).day ?? -1) }) {
+                func isThatMonths(_ bill: Int) -> Bool { calendar.isSameMonth(listedBills[bill].due, shown) }
+                func isSoonAfter(_ bill: Int) -> Bool { (0...BillPayments.earlyDays).contains(calendar.dateComponents([.day], from: shown, to: listedBills[bill].due).day ?? -1) }
+                // One that's more than what's left of this month's bill is more likely the whole of the next one, paid a little early.
+                if let bill = same.first(where: { isThatMonths($0) && (!listedBills[$0].isMatched || listedBills[$0].rest >= charge.expectedAmount - 0.005) })
+                    ?? same.first(where: { isSoonAfter($0) && !listedBills[$0].isMatched }) ?? same.first(where: isThatMonths) ?? same.first(where: isSoonAfter) {
                     let more = listedBills[bill].isMatched ? charge.expectedAmount - listedBills[bill].rest : 0
                     listedBills[bill].rest -= charge.expectedAmount; listedBills[bill].isMatched = true
                     if more > 0.005 { items.append(UpcomingCharge(name: charge.name, date: shown, amount: more, isBudgetBill: false)) }
