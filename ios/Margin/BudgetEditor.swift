@@ -370,6 +370,24 @@ extension BudgetCategory {
 
     /// A balance typed today has what was put in today in it. This was put in, and spent, before.
     private static var beforeToday: Date { Calendar.books.startOfDay(for: .now).addingTimeInterval(-1) }
+    /// Net that was assigned is free to assign again, but for what a fund or goal has already spent: its balance hasn't got that to give back.
+    /// - Returns: what stays assigned, by fund.
+    @discardableResult static func undo(_ batch: [NetAllocation], in context: ModelContext) -> [String: Double] {
+        let lines = all(BudgetCategory.self, context), goals = all(SavingsGoal.self, context)
+        var spent: [String: Double] = [:]
+        for allocation in batch where !allocation.isDeleted {
+            if [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.extra.rawValue].contains(allocation.kind) {
+                if allocation.byHand { takenBack(allocation, in: context) } else {
+                    let name = allocation.target, has = lines.first { $0.isFund && same($0.name, name) }?.fundBalance ?? goals.first { same($0.name, name) }?.saved ?? allocation.amount
+                    let back = (min(allocation.amount, max(0, has)) * 100).rounded() / 100, rest = ((allocation.amount - back) * 100).rounded() / 100
+                    addToFundOrGoal(name, amount: -back, categories: lines, goals: goals)
+                    if rest > 0.005 { allocation.amount = rest; spent[name, default: 0] += rest; continue }
+                }
+            }
+            context.delete(allocation)
+        }
+        return spent
+    }
     /// Net put in a fund by hand is free to assign again; the balance stays as typed. What the fund paid with it, it didn't pay after all.
     static func takenBack(_ allocation: NetAllocation, in context: ModelContext) {
         guard allocation.paidOut, let fund = all(BudgetCategory.self, context).first(where: { $0.isFund && same($0.name, allocation.target) }), let paid = fund.fundPaid[allocation.monthKey], paid > 0 else { return }

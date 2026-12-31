@@ -95,7 +95,8 @@ extension NetCarry {
         /// What a balance says that isn't known to be there.
         private var beyond: Double { max(0, total - account - inPots) }
         /// A balance is taken at the person's word, so there's at least that much.
-        mutating func balance() { inPots = max(0, inPots); account = max(0, account); inPots += max(0, total - account - inPots) }
+        /// (Pots that paid with each other's money and ran out took the rest from the account.)
+        mutating func balance() { if inPots < 0 { account += inPots; inPots = 0 }; account = max(0, account); inPots += max(0, total - account - inPots) }
 
         private mutating func move(_ path: WritableKeyPath<State, [String: Double]>, _ name: String, to other: String?) {
             guard let value = self[keyPath: path].removeValue(forKey: name), let other else { return }

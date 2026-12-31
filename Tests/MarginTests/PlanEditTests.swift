@@ -360,6 +360,30 @@ private struct Rng: RandomNumberGenerator { var s: UInt64; mutating func next() 
         func funding() throws -> FlexibleFunding? { NetAssignment.funding(entries: try all(Transaction.self).ledgerEntries, categories: try all(BudgetCategory.self), allocations: [], taxPayments: [], settings: settings) }
         let suggested = try funding(); settings.monthlyPaycheck = 2000; #expect(try suggested != nil && suggested == funding())
         settings.incomeBuffer = 0; #expect(try suggested != funding())
+        // One only suggested isn't there while the buffer couldn't pay it. One that was typed is.
+        let none = try funding(); settings.incomeBuffer = 300; settings.monthlyPaycheck = 0; #expect(try funding() == none); settings.monthlyPaycheck = 2000; #expect(try funding() == suggested)
+    }
+    /// The fund's balance was typed after it paid for something: undoing what was assigned to it gives back only what's still in it.
+    @Test(arguments: [0.0, 500, 700]) func undoingGivesBackWhatTheFundStillHas(bought: Double) throws {
+        line("Rent", 1000, .fixed); let trip = line("Trip", 100, .fund); net(1100, 1); buy(1000, "Rent", 1); give(100, trip, 1); net(1700, 0)
+        for (amount, name, kind) in [(1000.0, "Rent", "planned"), (100, "Trip", "fund")] { context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: name, kind: kind, amount: amount)) }
+        let extra = NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: "Trip", kind: "extra", amount: 500); context.insert(extra); trip.fundBalance += 600; #expect(try left() == 100)
+        if bought > 0 { buy(bought, "Trip", 0, day: 0); BudgetEditor.edit(in: context) { let was = trip.fundBalance; trip.fundBalance -= bought; BudgetEditor.balanceTyped(trip, was: was, in: context) } }
+        let before = try left(), kept = BudgetEditor.undo([extra], in: context), stays = max(0, bought - 200)
+        #expect(kept == (stays > 0 ? ["Trip": stays] : [:])); #expect(try left() == before + 500 - stays); #expect(trip.fundBalance == max(0, 200 - bought))
+    }
+    /// Undoing when a goal of the fund's name shares its money, or when neither is there any more.
+    @Test func undoingWithAGoalOrNothing() throws {
+        line("Rent", 1000, .fixed); net(2000, 0); let goal = SavingsGoal(name: "Boat", target: 5000, targetDate: month(9)); goal.saved = 300; context.insert(goal)
+        func extra(_ name: String) -> NetAllocation { let new = NetAllocation(batchID: UUID(), date: .now, monthStart: month(0), target: name, kind: "extra", amount: 200); context.insert(new); return new }
+        let whole = try left(), one = extra("Boat"); #expect(BudgetEditor.undo([one], in: context).isEmpty && goal.saved == 100); #expect(try left() == whole)
+        let two = extra("Boat"); #expect(BudgetEditor.undo([two], in: context) == ["Boat": 100] && goal.saved == 0); #expect(try left() == whole - 100)
+        #expect(BudgetEditor.undo([extra("Nowhere")], in: context).isEmpty); #expect(try left() == whole - 100)
+    }
+    /// A fund is deleted and its money assigned again, in a month that overspends. Another fund had paid with the plan's money.
+    @Test func anEndedFundDoesntHideWhatOthersSpent() throws {
+        var state = NetCarry.State(); state.carry.held = ["Car": 800, "Trip": 0]; state.fromNet = ["Car": 800]; state.inPots = 700; state.account = 100
+        state.end("Car", .free); #expect(state.carry.money == 800 && state.inPots == 0 && state.account == 800)
     }
     /// The everyday lines share one pot: it covers what the new one was overspent by, so that isn't kept for it twice.
     @Test func anOverspentFundMadeEverydayLeavesWhatThePotCovers() throws {

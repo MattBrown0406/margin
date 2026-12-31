@@ -197,7 +197,9 @@ enum NetAssignment {
     /// This month's paycheck for someone paying themselves from an income buffer: money received earlier.
     static func paycheck(_ settings: FinanceSettings?, entries: [LedgerEntry], now: Date) -> Double {
         guard let settings, settings.incomeBuffer > 0 else { return 0 }
-        return SteadyPaycheck.inUse(chosen: settings.monthlyPaycheck, entries: entries, now: now)
+        let paycheck = SteadyPaycheck.inUse(chosen: settings.monthlyPaycheck, entries: entries, now: now)
+        // An amount the person typed is taken at their word. One only suggested, not until the buffer could pay it.
+        return settings.monthlyPaycheck > 0 || settings.incomeBuffer + 0.005 >= paycheck ? paycheck : 0
     }
     /// This month's money that's beyond the plan: saved, spent or promised.
     static func spokenFor(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry: NetCarry.Carry, now: Date) -> Affordability.SpokenFor {
@@ -352,6 +354,8 @@ struct AssignNetView: View {
     @Query private var lineChanges: [LineChange]
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
+    /// What an undo couldn't give back, for the alert.
+    @State private var stillAssigned: String?
     /// Amounts the person typed over the suggestion, by line id.
     @State private var overrides: [String: String] = [:]
 
@@ -446,6 +450,7 @@ struct AssignNetView: View {
             }
         }
         .numberPadDone().navigationTitle("Assign Net")
+        .alert("Some of it stays assigned", isPresented: Binding(get: { stillAssigned != nil }, set: { if !$0 { stillAssigned = nil } })) { Button("OK") {} } message: { Text(stillAssigned ?? "") }
         .task { _ = FinanceSettings.current(in: context) }
     }
 
@@ -464,16 +469,12 @@ struct AssignNetView: View {
     }
 
     private func undo(_ batch: [NetAllocation]) {
-        for allocation in batch {
-            switch AllocationTarget.Kind(rawValue: allocation.kind) {
-            case .fund where !allocation.byHand, .extra where !allocation.byHand: addToFundOrGoal(allocation.target, amount: -allocation.amount, categories: categories, goals: goals)
-            case .fund, .extra: BudgetEditor.takenBack(allocation, in: context)
-            default: break
-            }
-            context.delete(allocation)
-        }
+        let spent = BudgetEditor.undo(batch, in: context)
         overrides = [:]
         try? context.save()
+        guard !spent.isEmpty else { return }
+        let list = spent.sorted { $0.key < $1.key }.map { "\($0.value.moneyExact) in \($0.key)" }.formatted(.list(type: .and))
+        stillAssigned = "\(list) stays assigned, because the balance there is lower than what was put in: it looks spent. If it’s still there, correct the balance first, then undo again."
     }
 }
 
@@ -525,7 +526,7 @@ private struct SteadyPaycheckForm: View {
                   systemImage: plan.coversPlan ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .font(.subheadline).foregroundStyle(plan.coversPlan ? Color.green : Color.marginCoral)
             if facts.usualTaxFromGross >= 1 { Text("The plan includes taxes. Over the last year about \(facts.usualTaxFromGross.money) a month of that came from Gross instead, set aside as jobs paid.").font(.caption).foregroundStyle(.secondary) }
-        } header: { Text("Paycheck") } footer: { Text("Set 0 to use the suggestion: your average monthly Net over the last year, rounded down to $50.") }
+        } header: { Text("Paycheck") } footer: { Text("Set 0 to use the suggestion: your average monthly Net over the last year, rounded down to $50. A suggested paycheck only counts as money you have once your buffer could pay it. Type an amount to count it now.") }
         Section {
             MoneyField(title: "In the buffer today", value: $settings.incomeBuffer)
             if let runway = plan.runwayMonths { LabeledContent("Runway with no new work", value: "\(runway.formatted(.number.precision(.fractionLength(1)))) months") }
