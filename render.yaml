@@ -23,9 +23,9 @@ services:
         value: "22"
       - key: DATA_FILE
         value: /var/data/margin-bank-data.json
-      # Plaid: "sandbox" until Plaid approves Production, then switch to "production" and the production secret.
+      # Plaid: "production" goes with the production secret in PLAID_SECRET. For test banks use "sandbox" and the sandbox secret.
       - key: PLAID_ENV
-        value: sandbox
+        value: production
       - key: PLAID_CLIENT_ID
         sync: false
       - key: PLAID_SECRET

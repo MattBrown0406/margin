@@ -51,6 +51,16 @@ test('a dead or logged-out bank connection says what to do', async () => {
   } finally { await f.close(); }
 });
 
+test("Plaid's reason for refusing is logged by its code alone", async () => {
+  const f = await fixture({ createLinkToken: async () => { throw Object.assign(plaidError('INVALID_API_KEYS'), { message: 'secret detail' }); } }), lines = [], original = console.warn;
+  console.warn = line => lines.push(line);
+  try {
+    const { status, body } = await f.call('POST', '/v1/plaid/link-token', {});
+    assert.equal(status, 502); assert.equal(body.code, 'INVALID_API_KEYS'); assert.doesNotMatch(JSON.stringify(body), /secret detail/);
+    assert.deepEqual(lines, ['Plaid refused a request: INVALID_API_KEYS']);
+  } finally { console.warn = original; await f.close(); }
+});
+
 test('account deletion finishes when a bank is disconnected at the same moment', async () => {
   const f = await fixture({ remove: async token => { if (token === 'token-i1') await f.store.removeItem('matt', 'i2'); } });
   try {

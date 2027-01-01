@@ -213,6 +213,8 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
       return json(res, 404, { error: 'Not found' });
     } catch (caught) {
       const error = forPerson(caught), status = Number(error.status) || 500;
+      // Why Plaid refused, by its code alone: the person only sees that the service is unavailable.
+      if (caught.plaid && status >= 500) console.warn(`Plaid refused a request: ${publicCode(caught, status) || 'no reason given'}`);
       // Only our own fixed messages (expose) may describe a 5xx; anything else could leak upstream detail.
       const safeMessage = status >= 500 && status !== 503 && !error.expose ? 'Bank service temporarily unavailable' : error.message;
       return json(res, status, { error: safeMessage, code: publicCode(error, status) });
