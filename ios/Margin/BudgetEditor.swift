@@ -522,30 +522,21 @@ extension BudgetCategory {
     /// - Parameter held: the balance before; nil for a line that wasn't a fund.
     /// - Parameter moved: how much of the rise was recorded as Net put in it (`recordMoved`).
     static func balanceTyped(_ fund: BudgetCategory, was held: Double?, moved: Double = 0, in context: ModelContext, now: Date = .now) {
-        let calendar = Calendar.books, month = calendar.startOfMonth(for: now), entries = fundEntries(fund, in: context)
+        let calendar = Calendar.books, month = calendar.startOfMonth(for: now), key = calendar.monthKey(for: now), entries = fundEntries(fund, in: context)
         let unseen = entries.filter { entry in entry.date < calendar.endOfDay(for: now) && fund.fundBalanceDate.map { entry.date >= $0 } ?? true }
-        var old = held.map { $0 + moved }, pays = 0.0
-        if let held, held < 0.005, moved > 0.005, unseen.total > 0.005 {
-            // It paid for what was bought this month with what the records and the plan had put in it (the balance didn't show that). If
-            // that wasn't enough, the rest was paid with something else: what's moved in now is only what it has from here on.
-            let had = hadBefore(moved, in: fund, showing: held, in: context, now: now)
-            if had.all < 0.005 || (had.all < unseen.total - 0.005 && unseen.allSatisfy { $0.date >= month }) { old = held; pays = had.recorded }
+        // (An empty fund didn't pay for what was bought from it: what's moved in now is only what it has from here on.)
+        var old = held.map { $0 > 0.005 || unseen.total < 0.005 ? $0 + moved : $0 }, pays = 0.0
+        let given = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.target == fund.name }.reduce(0) { $0 + $1.amount }
+        if let held, held < 0.005, moved > 0.005, given < moved + 0.005, abs(fund.fundPaid[key] ?? 0) < 0.005, unseen.allSatisfy({ $0.amount > 0 }), !unseen.isEmpty {
+            // Nothing was put in it this month and no balance typed, so it may only look empty: it paid with what earlier months left in it, and
+            // this month's plan. If that was enough, the purchases are still to be taken off.
+            let balance = fund.fundBalance; fund.fundBalance = held; let had = max(0, NetAssignment.carry(in: context, now: now).canPay[fund.name] ?? 0); fund.fundBalance = balance
+            let recent = unseen.filter { $0.date >= month }.total
+            if recent > 0.005, unseen.allSatisfy({ $0.date >= month }), had + fund.monthlyLimit > recent - 0.005 { old = held + moved } else { pays = min(had, recent) }
         }
         guard var typed = FundBalance.typed(fund.fundBalance, was: old, entries: entries, paid: fund.fundPaid, asOf: fund.fundBalanceDate, now: now) else { return }
-        if pays > 0.005 { typed.paid[calendar.monthKey(for: now), default: 0] += (pays * 100).rounded() / 100 }
+        if pays > 0.005 { typed.paid[key, default: 0] += (pays * 100).rounded() / 100 }
         fund.fundPaid = typed.paid; fund.fundBalanceDate = typed.asOf
-    }
-    /// What a fund whose balance shows nothing had before `moved` was put in it: recorded (from earlier months, and Net assigned to it),
-    /// and in all, with what this month's plan has for it.
-    private static func hadBefore(_ moved: Double, in fund: BudgetCategory, showing held: Double, in context: ModelContext, now: Date) -> (recorded: Double, all: Double) {
-        let balance = fund.fundBalance; fund.fundBalance = held; defer { fund.fundBalance = balance }
-        let key = Calendar.books.monthKey(for: now), put = all(NetAllocation.self, context).filter { $0.monthKey == key && $0.target == fund.name }
-        func given(_ kind: AllocationTarget.Kind) -> Double { put.filter { $0.kind == kind.rawValue }.reduce(0) { $0 + $1.amount } }
-        // (What's moved in counts toward the plan first.)
-        let planned = given(.fund), extra = given(.extra), before = max(0, planned + extra - moved), extraBefore = max(0, extra - max(0, moved - planned))
-        // (Less what the balance came down for this month: that's gone.)
-        let recorded = max(0, (NetAssignment.carry(in: context, now: now).canPay[fund.name] ?? 0) + before - max(0, fund.fundPaid[key] ?? 0))
-        return (recorded, recorded + max(0, max(planned, fund.monthlyLimit) + extraBefore - before))
     }
     /// A fund's purchases and refunds, with those of the funds that were put in it: its balance has theirs.
     private static func fundEntries(_ fund: BudgetCategory, in context: ModelContext) -> [LedgerEntry] {
