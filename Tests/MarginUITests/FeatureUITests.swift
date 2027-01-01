@@ -283,4 +283,34 @@ final class FeatureUITests: XCTestCase {
         for _ in 0..<6 where !copies.exists { app.swipeDown() }
         XCTAssertTrue(copies.exists, "no saved copy"); shot("month closed")
     }
+
+    /// A first sync brings in hundreds of transactions: the list opens, and splitting, importing, skipping and showing more all work.
+    func testReviewABigFirstBankSync() {
+        launch(["-bankReview"])
+        reach(app.staticTexts["Bank accounts"].firstMatch).tap()
+        let count = app.staticTexts["reviewCount"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        XCTAssertTrue(count.label.hasPrefix("600 transactions"), count.label)
+        XCTAssertTrue(app.staticTexts["Bank shop 1"].waitForExistence(timeout: 10))
+
+        reach(app.buttons["splitPurchase"].firstMatch).tap()
+        enter("5", in: app.textFields["splitAmount"].firstMatch)
+        XCTAssertEqual(app.textFields["splitAmount"].firstMatch.value as? String, "5")
+        hideKeyboard()
+        shot("Bank review")
+        reach(app.buttons["Import"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["Bank shop 1"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Bank shop 2"].waitForExistence(timeout: 10))
+        reach(app.buttons["Skip"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["Bank shop 2"].waitForNonExistence(timeout: 10))
+
+        let more = app.buttons["showMoreReview"]
+        for _ in 0..<40 where !(more.exists && more.isHittable && !isBehindTabBar(more)) { app.swipeUp(velocity: .fast) }
+        XCTAssertFalse(app.staticTexts["Bank shop 29"].exists)
+        reach(more).tap()
+        for _ in 0..<6 where !app.staticTexts["Bank shop 29"].exists { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Bank shop 29"].exists)
+        for _ in 0..<60 where !count.exists || !count.isHittable { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(count.label.hasPrefix("598 transactions"), count.label)
+    }
 }

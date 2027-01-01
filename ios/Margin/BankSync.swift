@@ -290,11 +290,32 @@ struct BankAccountsView: View {
     @State private var reviewSplits: [String: SplitDraft] = [:]
     @State private var reviewExtras: Set<String> = []
     @State private var pendingDisconnect: BankConnectionDTO?
+    /// A first sync can bring in hundreds of transactions. Cards for all of them at once froze the screen until iOS closed the app.
+    private static let reviewPage = 25
+    @State private var reviewLimit = reviewPage
 
-    /// Only transactions that still need a decision: not yet imported and not skipped.
+    /// Only transactions that still need a decision: not yet imported and not skipped. Newest first, whichever bank they're from.
     private var awaitingReview: [ImportedBankTransaction] {
         let imported = Set(existing.compactMap(\.externalID)), skipped = skippedIDs
-        return model.reviewTransactions.filter { !imported.contains($0.id) && !skipped.contains($0.id) }
+        return model.reviewTransactions.filter { !imported.contains($0.id) && !skipped.contains($0.id) }.sorted { $0.date > $1.date }
+    }
+    /// What every review card needs from the budget, worked out once for all of them: each card, and each choice in its menus,
+    /// used to work it out again.
+    private struct ReviewLookup {
+        var personal: [String], rules: [MerchantRuleInfo]
+        var jobs: [Transaction], transferred: Set<UUID>
+        var entries: [(entry: Transaction, amount: Double, date: Date, externalID: String?)]
+        /// What each of Plaid's guesses is called in this budget now.
+        var starterLines: [String: String]
+        func options(for scope: String) -> [String] { scope == "business" ? businessCategoryNames : personal }
+    }
+    private func reviewLookup() -> ReviewLookup {
+        let personal = categories.inPlanOrder.map(\.name), live = Set(personal), history = lineChanges.history()
+        // The starter line, or whatever it's been renamed to (or its entries moved to) since.
+        let lines = ["Groceries", "Fuel", "Utilities", "Health", "Fun money", "Personal"].map { ($0, history.lineNow(for: $0, live: live) ?? history.lineNow(for: "Personal", live: live) ?? $0) }
+        return ReviewLookup(personal: personal, rules: rules.map(\.info), jobs: linkableJobs,
+                            transferred: Set(existing.filter { $0.isIncome && $0.incomeKind == "net" }.compactMap(\.jobID)),
+                            entries: existing.map { ($0, abs($0.amount), $0.date, $0.externalID) }, starterLines: Dictionary(lines, uniquingKeysWith: { a, _ in a }))
     }
 
     var body: some View {
@@ -334,64 +355,17 @@ struct BankAccountsView: View {
                 }
                 Button { Task { await model.beginLink() } } label: { Label(model.connections.isEmpty ? "Connect a bank" : "Connect another account", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(model.isWorking || !model.isConfigured)
 
-                if !awaitingReview.isEmpty {
+                let awaiting = awaitingReview
+                if !awaiting.isEmpty {
+                    let lookup = reviewLookup()
                     Text("Review before importing").font(.title2.bold())
-                    Text("Pending transactions stay out of your budget until they post.").font(.subheadline).foregroundStyle(.secondary)
-                    ForEach(awaitingReview) { tx in
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack {
-                                VStack(alignment: .leading) { Text(tx.name).bold(); Text("\(tx.date)\(tx.pending ? " · Pending" : "")").font(.caption).foregroundStyle(.secondary) }
-                                Spacer(); Text((tx.amount < 0 ? "+" : "") + abs(tx.amount).formatted(.currency(code: currency(of: tx)))).bold()
-                            }
-                            if currency(of: tx) != "USD" {
-                                Text("The ledger uses USD. Enter the converted amount manually.").font(.caption)
-                            }
-                            if let match = possibleDuplicate(of: tx) {
-                                Label("Possible duplicate of “\(match.title)” on \(match.date.formatted(date: .abbreviated, time: .omitted))", systemImage: "doc.on.doc").font(.caption.bold()).foregroundStyle(.orange)
-                            }
-                            if tx.amount > 0, tx.category == "TRANSFER_OUT", accountScope(tx.accountId) == "business" {
-                                Label("Looks like money moved out of the business, probably your Net transfer. Skip it: paying yourself isn’t a business expense.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
-                            } else if tx.amount > 0, ["TRANSFER_OUT", "LOAN_PAYMENTS"].contains(tx.category) {
-                                Label("Looks like a transfer or card payment. Skip it if the purchases are already counted.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if tx.amount < 0, ["TRANSFER_IN", "LOAN_PAYMENTS"].contains(tx.category) {
-                                Label("Looks like a transfer between your own accounts or a card payment. Skip it unless a job paid you.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if tx.amount < 0 {
-                                Picker("Credit type", selection: Binding(get: { reviewIncomeKind(tx) }, set: { reviewIncomeKinds[tx.id] = $0 })) {
-                                    Text("Gross → Business").tag("gross"); Text("Net → Personal").tag("net"); Text("Refund").tag("refund")
-                                }.pickerStyle(.segmented)
-                                if reviewIncomeKind(tx) == "net", !linkableJobs.isEmpty {
-                                    Picker("For job", selection: Binding(get: { netJob(for: tx) }, set: { reviewJobs[tx.id] = .some($0) })) {
-                                        Text("Not linked").tag(UUID?.none)
-                                        ForEach(linkableJobs) { job in Text("\(job.title) · \(job.date.formatted(date: .abbreviated, time: .omitted))").tag(job.jobID) }
-                                    }
-                                }
-                            }
-                            if tx.amount > 0 || reviewIncomeKind(tx) == "refund" {
-                                Picker("Ledger", selection: Binding(get: { reviewScope(tx) }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil; reviewSplits[tx.id] = nil })) {
-                                    Text("Personal").tag("personal"); Text("Business").tag("business")
-                                }.pickerStyle(.segmented)
-                                Picker("Category", selection: Binding(get: { reviewCategory(tx) }, set: { reviewCategories[tx.id] = $0 })) {
-                                    ForEach(categoryOptions(for: reviewScope(tx)), id: \.self) { Text($0).tag($0) }
-                                }
-                                SplitEditor(draft: Binding(get: { reviewSplits[tx.id] ?? SplitDraft() }, set: { reviewSplits[tx.id] = $0 }), total: abs(tx.amount), main: reviewCategory(tx), options: categoryOptions(for: reviewScope(tx)))
-                                if reviewScope(tx) == "personal", tx.amount > 0 {
-                                    Toggle("This was necessary", isOn: Binding(get: { !reviewExtras.contains(tx.id) }, set: { if $0 { reviewExtras.remove(tx.id) } else { reviewExtras.insert(tx.id) } }))
-                                }
-                                if reviewScope(tx) == "business", !linkableJobs.isEmpty {
-                                    Picker("For job", selection: Binding(get: { reviewJobs[tx.id] ?? nil }, set: { reviewJobs[tx.id] = .some($0) })) {
-                                        Text("Not tied to a job").tag(UUID?.none)
-                                        ForEach(linkableJobs) { job in Text("\(job.title) · \(job.date.formatted(date: .abbreviated, time: .omitted))").tag(job.jobID) }
-                                    }
-                                }
-                            }
-                            HStack {
-                                Button("Skip") { skip(tx) }.buttonStyle(.bordered)
-                                Spacer()
-                                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD" || !splitIsValid(tx))
-                            }
-                        }.marginCard()
+                    Text("\(awaiting.count == 1 ? "1 transaction" : "\(awaiting.count.formatted()) transactions, newest first"). Pending ones stay out of your budget until they post.").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("reviewCount")
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(awaiting.prefix(reviewLimit)) { reviewCard($0, lookup) }
+                        if awaiting.count > reviewLimit {
+                            Button { reviewLimit += Self.reviewPage } label: { Label("Show \(min(Self.reviewPage, awaiting.count - reviewLimit)) more", systemImage: "chevron.down").frame(maxWidth: .infinity) }
+                                .buttonStyle(.bordered).accessibilityIdentifier("showMoreReview")
+                        }
                     }
                 }
                 if model.isConfigured {
@@ -415,6 +389,65 @@ struct BankAccountsView: View {
         } message: { Text("Stabilis stops syncing this bank. Transactions you already imported stay in your ledger.") }
     }
 
+    private func reviewCard(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> some View {
+        let kind = reviewIncomeKind(tx), scope = reviewScope(tx), options = lookup.options(for: scope), category = reviewCategory(tx, lookup)
+        let job = kind == "net" && tx.amount < 0 ? netJob(for: tx, lookup) : nil
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                VStack(alignment: .leading) { Text(tx.name).bold(); Text("\(tx.date)\(tx.pending ? " · Pending" : "")").font(.caption).foregroundStyle(.secondary) }
+                Spacer(); Text((tx.amount < 0 ? "+" : "") + abs(tx.amount).formatted(.currency(code: currency(of: tx)))).bold()
+            }
+            if currency(of: tx) != "USD" {
+                Text("The ledger uses USD. Enter the converted amount manually.").font(.caption)
+            }
+            if let match = possibleDuplicate(of: tx, lookup) {
+                Label("Possible duplicate of “\(match.title)” on \(match.date.formatted(date: .abbreviated, time: .omitted))", systemImage: "doc.on.doc").font(.caption.bold()).foregroundStyle(.orange)
+            }
+            if tx.amount > 0, tx.category == "TRANSFER_OUT", accountScope(tx.accountId) == "business" {
+                Label("Looks like money moved out of the business, probably your Net transfer. Skip it: paying yourself isn’t a business expense.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
+            } else if tx.amount > 0, ["TRANSFER_OUT", "LOAN_PAYMENTS"].contains(tx.category) {
+                Label("Looks like a transfer or card payment. Skip it if the purchases are already counted.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
+            }
+            if tx.amount < 0, ["TRANSFER_IN", "LOAN_PAYMENTS"].contains(tx.category) {
+                Label("Looks like a transfer between your own accounts or a card payment. Skip it unless a job paid you.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
+            }
+            if tx.amount < 0 {
+                Picker("Credit type", selection: Binding(get: { kind }, set: { reviewIncomeKinds[tx.id] = $0 })) {
+                    Text("Gross → Business").tag("gross"); Text("Net → Personal").tag("net"); Text("Refund").tag("refund")
+                }.pickerStyle(.segmented)
+                if kind == "net", !lookup.jobs.isEmpty {
+                    Picker("For job", selection: Binding(get: { job }, set: { reviewJobs[tx.id] = .some($0) })) {
+                        Text("Not linked").tag(UUID?.none)
+                        ForEach(lookup.jobs) { job in Text("\(job.title) · \(job.date.formatted(date: .abbreviated, time: .omitted))").tag(job.jobID) }
+                    }
+                }
+            }
+            if tx.amount > 0 || kind == "refund" {
+                Picker("Ledger", selection: Binding(get: { scope }, set: { reviewScopes[tx.id] = $0; reviewCategories[tx.id] = nil; reviewSplits[tx.id] = nil })) {
+                    Text("Personal").tag("personal"); Text("Business").tag("business")
+                }.pickerStyle(.segmented)
+                Picker("Category", selection: Binding(get: { category }, set: { reviewCategories[tx.id] = $0 })) {
+                    ForEach(options, id: \.self) { Text($0).tag($0) }
+                }
+                SplitEditor(draft: Binding(get: { reviewSplits[tx.id] ?? SplitDraft() }, set: { reviewSplits[tx.id] = $0 }), total: abs(tx.amount), main: category, options: options)
+                if scope == "personal", tx.amount > 0 {
+                    Toggle("This was necessary", isOn: Binding(get: { !reviewExtras.contains(tx.id) }, set: { if $0 { reviewExtras.remove(tx.id) } else { reviewExtras.insert(tx.id) } }))
+                }
+                if scope == "business", !lookup.jobs.isEmpty {
+                    Picker("For job", selection: Binding(get: { reviewJobs[tx.id] ?? nil }, set: { reviewJobs[tx.id] = .some($0) })) {
+                        Text("Not tied to a job").tag(UUID?.none)
+                        ForEach(lookup.jobs) { job in Text("\(job.title) · \(job.date.formatted(date: .abbreviated, time: .omitted))").tag(job.jobID) }
+                    }
+                }
+            }
+            HStack {
+                Button("Skip") { skip(tx) }.buttonStyle(.bordered)
+                Spacer()
+                Button("Import") { importTransaction(tx) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(tx.pending || currency(of: tx) != "USD" || !splitIsValid(tx, lookup))
+            }
+        }.marginCard()
+    }
+
     /// Debts that followed one of its accounts keep their balance and go back to being updated by hand.
     private func disconnect(_ connection: BankConnectionDTO) async {
         await model.disconnect(connection)
@@ -424,43 +457,35 @@ struct BankAccountsView: View {
         try? context.save()
     }
 
-    private func categoryOptions(for scope: String) -> [String] {
-        scope == "business" ? businessCategoryNames : categories.inPlanOrder.map(\.name)
-    }
     /// Maps Plaid's primary category onto one of the user's categories for the chosen ledger.
-    private func suggestedCategory(_ plaidCategory: String, scope: String) -> String {
-        let options = categoryOptions(for: scope)
-        let guess: String
+    private func suggestedCategory(_ plaidCategory: String, scope: String, _ lookup: ReviewLookup) -> String {
+        let options = lookup.options(for: scope), guess: String
         if scope == "business" {
             switch plaidCategory { case "TRAVEL", "TRANSPORTATION": guess = "Travel"; case "FOOD_AND_DRINK": guess = "Meals"; case "GENERAL_SERVICES": guess = "Professional fees"; default: guess = "Other business" }
         } else {
             let line: String
             switch plaidCategory { case "FOOD_AND_DRINK": line = "Groceries"; case "TRANSPORTATION": line = "Fuel"; case "RENT_AND_UTILITIES": line = "Utilities"; case "MEDICAL": line = "Health"; case "ENTERTAINMENT": line = "Fun money"; default: line = "Personal" }
-            // The starter line, or whatever it's been renamed to (or its entries moved to) since.
-            let history = lineChanges.history(), live = Set(options)
-            guess = history.lineNow(for: line, live: live) ?? history.lineNow(for: "Personal", live: live) ?? line
+            guess = lookup.starterLines[line] ?? line
         }
         return options.contains(guess) ? guess : (options.first ?? guess)
     }
-    private func reviewCategory(_ tx: ImportedBankTransaction) -> String {
-        let scope = reviewScope(tx)
-        if let chosen = reviewCategories[tx.id], categoryOptions(for: scope).contains(chosen) { return chosen }
+    private func reviewCategory(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> String {
+        let scope = reviewScope(tx), options = lookup.options(for: scope)
+        if let chosen = reviewCategories[tx.id], options.contains(chosen) { return chosen }
         // The category last used for this merchant beats Plaid's guess.
-        if let remembered = MerchantRules.category(for: tx.name, scope: scope, rules: rules.map(\.info), options: categoryOptions(for: scope)) { return remembered }
-        return suggestedCategory(tx.category, scope: scope)
+        return MerchantRules.category(for: tx.name, scope: scope, rules: lookup.rules, options: options) ?? suggestedCategory(tx.category, scope: scope, lookup)
     }
-    /// Recent intervention receipts an imported Net transfer can be attached to.
+    /// Recent job payments an imported Net transfer can be attached to.
     private var linkableJobs: [Transaction] {
         let cutoff = Calendar.books.date(byAdding: .day, value: -90, to: .now) ?? .distantPast
         return existing.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && $0.date >= cutoff }.sorted { $0.date > $1.date }
     }
     /// The job an imported Net transfer belongs to: the person's choice, else the recent job still waiting for a
     /// transfer whose Gross arrived closest before it. Leaving it unlinked would count that job's Net twice.
-    private func netJob(for tx: ImportedBankTransaction) -> UUID? {
+    private func netJob(for tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> UUID? {
         if let chosen = reviewJobs[tx.id] { return chosen }
         guard let date = bankDay(tx.date) else { return nil }
-        let transferred = Set(existing.filter { $0.isIncome && $0.incomeKind == "net" }.compactMap(\.jobID))
-        return linkableJobs.filter { job in job.jobID.map { !transferred.contains($0) } == true && job.date <= date.addingTimeInterval(3 * 86_400) }
+        return lookup.jobs.filter { job in job.jobID.map { !lookup.transferred.contains($0) } == true && job.date <= date.addingTimeInterval(3 * 86_400) }
             .min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }?.jobID
     }
 
@@ -479,9 +504,9 @@ struct BankAccountsView: View {
         return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
-    private func possibleDuplicate(of tx: ImportedBankTransaction) -> Transaction? {
+    private func possibleDuplicate(of tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> Transaction? {
         guard let date = bankDay(tx.date) else { return nil }
-        return existing.first { $0.externalID != tx.id && abs(abs($0.amount) - abs(tx.amount)) < 0.005 && abs($0.date.timeIntervalSince(date)) <= 3 * 86_400 }
+        return lookup.entries.first { abs($0.amount - abs(tx.amount)) < 0.005 && $0.externalID != tx.id && abs($0.date.timeIntervalSince(date)) <= 3 * 86_400 }?.entry
     }
     private var skippedIDs: Set<String> { Set((try? JSONDecoder().decode([String].self, from: Data(skippedJSON.utf8))) ?? []) }
     private func skip(_ tx: ImportedBankTransaction) {
@@ -490,24 +515,25 @@ struct BankAccountsView: View {
     private func currency(of tx: ImportedBankTransaction) -> String {
         tx.currency ?? model.connections.flatMap(\.accounts).first { $0.id == tx.accountId }?.currency ?? "USD"
     }
-    private func splitIsValid(_ tx: ImportedBankTransaction) -> Bool {
+    private func splitIsValid(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> Bool {
         guard tx.amount > 0 || reviewIncomeKind(tx) == "refund" else { return true }     // income isn't split
-        return (reviewSplits[tx.id] ?? SplitDraft()).isValid(total: abs(tx.amount), main: reviewCategory(tx))
+        return (reviewSplits[tx.id] ?? SplitDraft()).isValid(total: abs(tx.amount), main: reviewCategory(tx, lookup))
     }
     private func importTransaction(_ imported: ImportedBankTransaction) {
-        guard !imported.pending, currency(of: imported) == "USD", splitIsValid(imported), !existing.contains(where: { $0.externalID == imported.id }) else { return }
+        let lookup = reviewLookup()
+        guard !imported.pending, currency(of: imported) == "USD", splitIsValid(imported, lookup), !existing.contains(where: { $0.externalID == imported.id }) else { return }
         let creditKind = imported.amount < 0 ? reviewIncomeKind(imported) : nil
         let date = bankDay(imported.date) ?? .now
         let tx: Transaction
         if let kind = creditKind, kind != "refund" {
             // The job id of an imported Gross (or a Net with no Gross) comes from the bank's transaction id, so a copy
             // imported on another device before iCloud syncs is the same job, and links made on either device agree.
-            let jobID = kind == "net" ? (netJob(for: imported) ?? Self.bankJobID(imported.id)) : Self.bankJobID(imported.id)
+            let jobID = kind == "net" ? (netJob(for: imported, lookup) ?? Self.bankJobID(imported.id)) : Self.bankJobID(imported.id)
             tx = Transaction(title: imported.name, amount: abs(imported.amount), date: date, category: kind == "gross" ? "Job income" : "Owner transfer", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: jobID)
         } else {
             // A refund is stored as a negative expense so it reduces spending in its category.
             let scope = reviewScope(imported)
-            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported),
+            tx = Transaction(title: imported.name, amount: creditKind == "refund" ? -abs(imported.amount) : imported.amount, date: date, category: reviewCategory(imported, lookup),
                              isEssential: !(scope == "personal" && imported.amount > 0 && reviewExtras.contains(imported.id)), ledgerScope: scope,
                              jobID: scope == "business" ? (reviewJobs[imported.id] ?? nil) : nil)
             tx.splitsJSON = reviewSplits[imported.id]?.stored(scope: scope, isRefund: creditKind == "refund")

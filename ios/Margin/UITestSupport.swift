@@ -24,6 +24,13 @@ import SwiftData
         if ProcessInfo.processInfo.arguments.contains("-readyPause") {
             let item = PauseItem(title: "Headphones", amount: 180, category: "Fun money"); item.addedAt = .now.addingTimeInterval(-90_000); context.insert(item)
         }
+        // A first sync's worth of bank transactions waiting for a decision.
+        if ProcessInfo.processInfo.arguments.contains("-bankReview") {
+            BankSyncViewModel.shared.reviewTransactions = (1...600).map { (n: Int) -> ImportedBankTransaction in
+                ImportedBankTransaction(id: "bank-\(n)", accountId: "account-\(n % 4)", name: "Bank shop \(n)", amount: 20 + Double(n % 50), currency: "USD",
+                                        date: ISO8601DateFormatter.marginDate.string(from: day(-n / 8)), pending: false, category: "FOOD_AND_DRINK", itemId: "item-\(n % 2)")
+            }
+        }
         try context.save()
         return container
     }
