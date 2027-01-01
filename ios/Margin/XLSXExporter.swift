@@ -42,7 +42,7 @@ enum XLSXExporter {
     }
     static func makeWorkbook(transactions: [Transaction], categories: [BudgetCategory], trips: [MileageTrip], bookings: [BookedJob], reportMonth: Date = .now,
                              close: Reconciliation? = nil) -> Data {
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         let periodEnd = calendar.dateInterval(of: .month, for: reportMonth)?.end ?? reportMonth
         let cutoff = close == nil ? calendar.endOfDay(for: reportMonth) : periodEnd
         let reportTransactions = transactions.filter { $0.date < cutoff }
@@ -77,11 +77,21 @@ enum XLSXExporter {
             }
         }
         let byCategory = expenses.ledgerEntries
+        // Against the budget, a refund of an earlier month's purchase isn't money this month didn't spend: the app's own rule.
+        let spentOfBudget = reportTransactions.ledgerEntries.personalSpendingThisMonth(through: cutoff.addingTimeInterval(-1), calendar: calendar)
 
         var budgetRows: [[WorkbookCell]] = [[.text("Group"), .text("Category"), .text("Planned"), .text("Personal spent"), .text("Remaining")]]
+        let monthKey = calendar.monthKey(for: reportMonth)
+        // What lines deleted since planned that month: with the line their purchases are under now, or by themselves.
+        var gone = Dictionary(NetAssignment.deletedLines(besides: categories).filter { $0.line.past.contains { $0.through >= monthKey } }
+            .map { ($0.entriesNow ?? $0.line.name, $0.line.planned(in: monthKey).monthlyLimit) }, uniquingKeysWith: +)
         for category in categories.inPlanOrder {
-            let spent = byCategory.filter { $0.isPersonalExpense && $0.category == category.name }.total
-            budgetRows.append([.text(category.groupName), .text(category.name), .number(category.monthlyLimit), .number(spent), .number(category.monthlyLimit - spent)])
+            let spent = spentOfBudget[category.name] ?? 0, planned = category.planLine.planned(in: monthKey).monthlyLimit + (gone.removeValue(forKey: category.name) ?? 0)
+            budgetRows.append([.text(category.groupName), .text(category.name), .number(planned), .number(spent), .number(planned - spent)])
+        }
+        for (name, planned) in gone.sorted(by: { $0.key < $1.key }) where planned > 0.004 || (spentOfBudget[name] ?? 0) != 0 {
+            let spent = spentOfBudget[name] ?? 0
+            budgetRows.append([.text("Deleted since"), .text(name), .number(planned), .number(spent), .number(planned - spent)])
         }
 
         let grouped = Dictionary(grouping: byCategory) { "\($0.ledgerScope.capitalized) — \($0.category)" }
@@ -90,7 +100,7 @@ enum XLSXExporter {
 
         let summaryRows: [[WorkbookCell]] = [
             [.text("STABILIS MONTHLY REPORT")],
-            [.text("Report month"), .text(reportMonth.formatted(.dateTime.month(.wide).year()))],
+            [.text("Report month"), .text(Calendar.books.text(reportMonth, .dateTime.month(.wide).year()))],
             [.text("Business gross received"), .number(gross)],
             [.text("Business expenses"), .number(businessSpend)],
             [.text("Net transferred to personal"), .number(net)],
@@ -101,7 +111,9 @@ enum XLSXExporter {
         ]
 
         let entries = reportTransactions.ledgerEntries, year = calendar.component(.year, from: reportMonth)
-        let driven = trips.entries(bookings: bookings).filter { $0.date < cutoff && calendar.component(.year, from: $0.date) == year }
+        // A job's miles count toward it whenever they were driven; the mileage log and Schedule C go by the year of the trip.
+        let allDriven = trips.entries(bookings: bookings).filter { $0.date < cutoff }
+        let driven = allDriven.filter { calendar.component(.year, from: $0.date) == year }
         let tripByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let jobTitles = Dictionary(transactions.filter { $0.isIncome && $0.incomeKind == "gross" }.compactMap { tx in tx.jobID.map { ($0, tx.title) } } + bookings.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         var mileageRows: [[WorkbookCell]] = [[.text("Date"), .text("Purpose"), .text("Where to"), .text("Job"), .text("Miles"), .text("IRS rate per mile"), .text("Deduction (not cash)")]]
@@ -114,7 +126,7 @@ enum XLSXExporter {
         mileageRows.append([.text("Total"), .text(""), .text(""), .text(""), .quantity(mileage.miles), .text(""), .number(mileage.deduction)])
 
         var jobRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross"), .text("Job expenses"), .text("Mileage deduction"), .text("Profit"), .text("Margin"), .text("Net transferred")]]
-        for job in JobProfit.summaries(entries: entries, trips: driven, year: year, calendar: calendar).reversed() {
+        for job in JobProfit.summaries(entries: entries, trips: allDriven, year: year, calendar: calendar).reversed() {
             jobRows.append([.text(date(job.date)), .text(job.title), .number(job.gross), .number(job.expenses), .number(job.mileage), .number(job.profit),
                             job.margin.map { .text($0.wholePercent) } ?? .text(""), .number(job.transferred)])
         }
@@ -189,11 +201,14 @@ enum XLSXExporter {
     private static func columnName(_ number: Int) -> String { var n = number, result = ""; while n > 0 { n -= 1; result = String(UnicodeScalar(65 + n % 26)!) + result; n /= 26 }; return result }
     /// Escapes markup and drops characters XML 1.0 forbids (e.g. control codes in bank merchant names),
     /// any of which would make Excel reject the whole workbook as corrupt.
-    private static func escape(_ string: String) -> String { xmlSafe(string).replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;") }
+    /// (Literally: an accent or emoji mark after "&" makes one character of both, which isn't found otherwise.)
+    static func escape(_ string: String) -> String {
+        [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;")].reduce(xmlSafe(string)) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
+    }
     private static func xmlSafe(_ string: String) -> String {
         String(String.UnicodeScalarView(string.unicodeScalars.filter { [0x9, 0xA, 0xD].contains($0.value) || (0x20...0xD7FF).contains($0.value) || (0xE000...0xFFFD).contains($0.value) || $0.value >= 0x10000 }))
     }
-    private static func date(_ value: Date) -> String { value.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)) }
+    private static func date(_ value: Date) -> String { Calendar.books.text(value, .dateTime.year().month(.twoDigits).day(.twoDigits)) }
     private static func xmlData(_ string: String) -> Data { Data(string.utf8) }
     private static let xmlHeader = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
 

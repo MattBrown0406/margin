@@ -45,6 +45,27 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         let parts = PurchaseSplit.parts(amount: -50, category: "Groceries", stored: stored([("Fuel", -1500)]), scope: "personal")
         #expect(parts.map(\.cents) == [-3500, -1500])
     }
+    /// Less than half of a bill is a part payment: the rest is still due.
+    @Test(arguments: [(200.0, [800.0]), (500, []), (0, [1000])]) func aPartPaymentLeavesTheRestDue(paid: Double, due: [Double]) {
+        let now = d(2026, 12, 10), entries = [spend(paid, "Rent", d(2026, 12, 5))]
+        let bills = [(name: "Rent", dueDay: 28, amount: 1000.0, paidThisMonth: BillPayments.isPaid(BillPayments.paid("Rent", dueDay: 28, planned: 1000, in: now, entries: entries, now: now, calendar: utc), planned: 1000))]
+        #expect(RecurringDetector.upcoming(recurring: [], bills: bills, entries: entries, now: now, until: d(2026, 12, 30), calendar: utc).map(\.amount) == due)
+    }
+    /// One line can cover several bills. What it plans for isn't listed again under each of them; only what goes past it is.
+    @Test(arguments: [(450.0, 5, [450.0]), (450, 10, [300]), (450, 16, [100]), (200, 5, [200, 80, 50]), (1000, 5, [1000])]) func aLineThatCoversSeveralBills(planned: Double, day: Int, due: [Double]) {
+        let now = d(2026, 12, day), all = [("Power", 150.0, 8), ("Water", 80, 15), ("Gas", 100, 20)]
+        let entries = (8...12).flatMap { month in all.map { spend($0.1, "Utilities", d(2026, month, $0.2), title: $0.0) } }.filter { $0.date <= now }
+        let recurring = RecurringDetector.detect(entries: entries, now: now, calendar: utc); #expect(recurring.count == 3)
+        let paid = BillPayments.isPaid(BillPayments.paid("Utilities", dueDay: 12, planned: planned, in: now, entries: entries, now: now, calendar: utc), planned: planned)
+        let listed = RecurringDetector.upcoming(recurring: recurring, bills: [(name: "Utilities", dueDay: 12, amount: planned, paidThisMonth: paid)], entries: entries, now: now, until: d(2026, 12, 31), calendar: utc)
+        #expect(listed.map(\.amount) == due, "\(listed)")
+    }
+    /// Rent that posts a few days before it's due, for a little less or more than planned, is that month's rent every time.
+    @Test(arguments: [900.0, 950, 1000, 1050]) func aBillPaidALittleEarlyEachMonth(paid: Double) {
+        let now = d(2026, 12, 27), entries = (8...11).map { spend(paid, "Rent", d(2026, $0, 28), title: "Acme Property") }
+        let listed = RecurringDetector.upcoming(recurring: RecurringDetector.detect(entries: entries, now: now, calendar: utc), bills: [(name: "Rent", dueDay: 5, amount: 1000, paidThisMonth: true)], entries: entries, now: now, until: d(2027, 2, 7), calendar: utc)
+        #expect(listed.map(\.amount) == [1000, 1000], "\(listed)")
+    }
     @Test func everyCategoryTotalHonorsTheSplit() {
         let day = d(2026, 12, 10), whole = spend(100, "Groceries", day, title: "Costco")
         let entries = whole.split(stored([("Mortgage", 4000)]))
@@ -126,6 +147,9 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         #expect(LineHistory([change("Fuel", "Gas", 11), change("Fuel", "Petrol", 10), change("Petrol", "Car", 12)]).correction(for: "Gas", live: ["Car"]) == "Car")
         #expect(LineHistory([change("Fuel", "Gas", 1), change("Gas", nil, removed: true, 2)]).correction(for: "Gas", live: ["Rent"]) == nil)     // deleted, name kept
         #expect(conflict.correction(for: "Gym", live: ["Petrol"]) == nil)
+        // A name used again: what was renamed before it was is somewhere else, and what was renamed to it since is here.
+        let reused = LineHistory([change("Groceries", "Food", 1), change("Food", "Food & home", 2), change("Dining", "Food", 3)]), lines: Set = ["Food", "Food & home"]
+        #expect(reused.correction(for: "Groceries", live: lines) == "Food & home"); #expect(reused.correction(for: "Dining", live: lines) == "Food")
         #expect(LineHistory([LineChangeInfo(kind: .goal, from: "Trip", to: "Rome", at: d(2026, 1, 1))]).isEmpty)
     }
     @Test func lateEntriesFindTheirLine() {
@@ -154,6 +178,18 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
             #expect(ended.endsDeleted("fuel") && BudgetDuplicates.toDelete([fuel], history: ended, starterNames: starters) == [fuel.id])
         }
         #expect(BudgetDuplicates.toDelete([copy("Debt payments", 3)], history: LineHistory([change("Debt payments", nil, removed: true)]), starterNames: starters).isEmpty)
+    }
+    @Test func aLineRenamedToAStarterNameIsNotACopy() {
+        // "Fun money" was deleted, then "Personal" renamed to it; another device's record of deleting Fun money arrives late.
+        let fun = copy("Fun money", 5, byHand: true), late = copy("Fun money", 1)
+        #expect(BudgetDuplicates.toDelete([fun], history: LineHistory([change("Personal", "Fun money", 9), change("Fun money", nil, removed: true, 8)]), starterNames: starters).isEmpty)
+        #expect(BudgetDuplicates.toDelete([fun, late], history: LineHistory([change("Fun money", nil, removed: true, 8)]), starterNames: starters) == [late.id])
+        // With no record left, an older untouched starter copy still doesn't win over the person's own line.
+        #expect(BudgetDuplicates.toDelete([late, fun], history: LineHistory([]), starterNames: starters) == [late.id])
+        // Fuel became Gas, then Personal became Fuel: with the old record still here, Personal's entries go to Fuel, not on to Gas.
+        let history = LineHistory([change("Fuel", "Gas", 8), change("Personal", "Fuel", 9)])
+        #expect(BudgetDuplicates.toDelete([copy("Gas", 1, byHand: true), copy("Fuel", 1, byHand: true)], history: history, starterNames: starters).isEmpty)
+        #expect(history.correction(for: "Personal", live: ["Gas", "Fuel"]) == "Fuel" && history.correction(for: "Personal", live: ["Gas"]) == "Gas")
     }
     @Test func sameNamedCopiesKeepTheOldest() {
         let old = copy("Fuel", 1), new = copy("fuel", 2), other = copy("Personal", 1)
@@ -219,6 +255,9 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
         #expect(plan.trims.map(\.newAmount) == [100, 150])
         #expect(plan.stillShort == 0)
         #expect(LeanPlan.suggest(short: 400, monthsAway: 0, lines: [line("Dining", 200, used: 150, 2), line("Fun", 300, used: 100, 1)]).stillShort == 150)
+        // Everyday lines share a pot: another one went over, so only $100 of Fun's $200 is still there.
+        let fun = LeanLine(id: UUID(), name: "Fun", planned: 200, used: 0, isEveryday: true), over = LeanPlan.suggest(short: 200, monthsAway: 0, lines: [fun], everydayLeft: 100)
+        #expect(over.trims.first?.trim == 100 && over.stillShort == 100)
         #expect(LeanPlan.suggest(short: 10, monthsAway: 0, lines: [line("Dining", 200, used: 260, 1)]).trims.isEmpty)
     }
     @Test func aLaterShortMonthSpreadsTheTrim() {
@@ -395,12 +434,10 @@ private func spend(_ amount: Double, _ category: String, _ date: Date, scope: St
 
 @Suite struct AppLockTests {
     @Test func locksOnOpeningAndAfterTheGracePeriod() {
-        let now = d(2026, 12, 1)
-        #expect(!AppLockPolicy.shouldLock(enabled: false, leftAt: nil, now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: nil, now: now))
-        #expect(!AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(-59), now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(-60), now: now))
-        #expect(AppLockPolicy.shouldLock(enabled: true, leftAt: now.addingTimeInterval(60), now: now))
+        #expect(!AppLockPolicy.shouldLock(enabled: false, away: nil))
+        #expect(AppLockPolicy.shouldLock(enabled: true, away: nil))
+        #expect(!AppLockPolicy.shouldLock(enabled: true, away: .seconds(59)))
+        #expect(AppLockPolicy.shouldLock(enabled: true, away: .seconds(60)))
     }
     @Test func nobodyIsLockedOutWithoutAPasscode() {
         #expect(AppLockPolicy.outcome(success: false, passcodeNotSet: true) == .noPasscode)

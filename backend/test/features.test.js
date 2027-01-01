@@ -237,13 +237,14 @@ test('readAnswer checks refusal before content and joins only text blocks', () =
 test('createAssistant is off without a key and sends the documented request through the SDK', async () => {
   assert.equal(createAssistant({ anthropicApiKey: '' }), null);
   class APIError extends Error {}
+  class APIConnectionTimeoutError extends APIError {}
   class RateLimitError extends APIError {}
   class AuthenticationError extends APIError {}
   const requests = [];
   let outcome = () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Fits in November.' }] });
   const constructed = [];
   class Anthropic { constructor(options) { this.options = options; constructed.push(options); this.beta = { messages: { create: async params => { requests.push(params); return outcome(); } } }; } }
-  Object.assign(Anthropic, { APIError, RateLimitError, AuthenticationError });
+  Object.assign(Anthropic, { APIError, APIConnectionTimeoutError, RateLimitError, AuthenticationError });
   let loads = 0;
   const assistant = createAssistant({ anthropicApiKey: 'sk-test', anthropicModel: 'claude-sonnet-5-5' }, { loadSdk: async () => { loads++; return { default: Anthropic }; } });
   assert.equal(await assistant.answer({ question: 'Can I?', context: snapshot }), 'Fits in November.');
@@ -256,6 +257,8 @@ test('createAssistant is off without a key and sends the documented request thro
     outcome = () => { throw new ErrorClass('upstream detail'); };
     await assert.rejects(assistant.answer({ question: 'Can I?', context: snapshot }), error => error.status === status && !error.message.includes('upstream'));
   }
+  outcome = () => { throw new APIConnectionTimeoutError('slow'); };
+  await assert.rejects(assistant.answer({ question: 'Can I?', context: snapshot }), { status: 502, billed: true });
   outcome = () => ({ stop_reason: 'refusal', content: [] });
   await assert.rejects(assistant.answer({ question: 'Can I?', context: snapshot }), { status: 422 });
   assert.equal(loads, 1, 'SDK is imported once, lazily');

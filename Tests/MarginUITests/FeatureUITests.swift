@@ -266,4 +266,21 @@ final class FeatureUITests: XCTestCase {
         tab("Reports"); shot("reports"); app.swipeUp(); shot("reports-2")
         tab("Today")
     }
+
+    /// A month with no entries, two months back so nothing seeded falls in it: zero balances reconcile it.
+    func testCloseAMonth() {
+        launch(); tab("Reports")
+        reach(button(containing: "Month-end close")).tap()
+        XCTAssertTrue(app.buttons["Previous month"].waitForExistence(timeout: 5)); app.buttons["Previous month"].tap()
+        for ledger in ["Personal", "Business"] {
+            reach(app.buttons[ledger].firstMatch, up: true).tap()
+            for field in ["Opening statement balance", "Ending statement balance"] { enter("0", in: app.textFields[field]) }
+            hideKeyboard()
+        }
+        reach(app.buttons["Close month and save copy"]).tap()
+        confirm("Save accountant copy")
+        let copies = text(containing: "Saved accountant copies")
+        for _ in 0..<6 where !copies.exists { app.swipeDown() }
+        XCTAssertTrue(copies.exists, "no saved copy"); shot("month closed")
+    }
 }

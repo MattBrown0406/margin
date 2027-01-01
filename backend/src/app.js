@@ -21,21 +21,25 @@ const forPerson = error => !error.plaid ? error
 // Plaid-style error codes only; numeric or system codes (23, ENOTDIR) never reach a client.
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const publicCode = (error, status) => typeof error.code === 'string' && ERROR_CODE.test(error.code) && (status < 500 || error.plaid === true) ? error.code : undefined;
+// The bank can't be reached again until the person logs in again or, for one Plaid no longer knows, connects it anew.
+const NEEDS_PERSON = new Set(['ITEM_LOGIN_REQUIRED', ...ALREADY_REMOVED]);
 const GLOBAL_ASK_KEY = '*';
 // Ask failures that cost the user nothing useful (and, for 503/429, aren't billed): their quota slots are handed back.
-// Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; a billed
-// response with no usable text (error.billed) keeps it, or empty replies could spend past the caps.
+// Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; one that was or may be
+// billed (error.billed: a reply with no usable text, or none in time) keeps it, or those could spend past the caps.
 export const MAX_BANK_CONNECTIONS = 10;
 const ASK_UNCOUNTED = new Set([429, 502, 503]);
 const APPLE_RETRY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Retries Apple refresh-token revocations that failed during account deletion: an entry is dropped once Apple
 // accepts it, kept when the retry fails, and dropped with a warning once it is 30 days old. Safe to overlap:
+// without credentials (appleTokens null) entries only wait or expire;
 // revoking twice is harmless and entries are dropped by identity.
 export async function retryPendingAppleRevocations({ store, appleTokens, now = () => Date.now() }) {
   const done = [], result = { revoked: 0, kept: 0, expired: 0 };
   for (const entry of await store.pendingAppleRevocations()) {
     if (!(now() - Date.parse(entry.queuedAt) < APPLE_RETRY_MAX_AGE_MS)) { console.warn(`Giving up on an Apple token revocation queued at ${entry.queuedAt} (older than 30 days)`); done.push(entry); result.expired++; continue; }
+    if (!appleTokens) { result.kept++; continue; }
     try { if (!entry.refreshToken) throw new Error('queued token could not be decrypted'); await appleTokens.revoke(entry.refreshToken); done.push(entry); result.revoked++; }
     catch (error) { console.warn(`Apple token revocation retry failed: ${error?.message || 'unknown error'}`); result.kept++; }
   }
@@ -45,21 +49,30 @@ export async function retryPendingAppleRevocations({ store, appleTokens, now = (
 
 // apple/appleTokens/assistant are optional: without them their routes answer 503 (or, for appleTokens,
 // Apple token exchange/revocation is skipped) and everything else works. `now` is injectable for tests.
-export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, askLimiter = createAskLimiter(), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now() }) {
+export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, askLimiter = createAskLimiter(), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now(), checkEveryMs = 15_000 }) {
+  // Anyone can ask these, and each reads the whole data file: once in a while is enough.
+  const everySoOften = work => { let last = null, at = -Infinity; return () => { const time = performance.now(); if (!last || time - at >= checkEveryMs) { at = time; last = work(); } return last; }; };
+  const problemNow = everySoOften(() => store.problem()), hasAppleTokens = everySoOften(() => store.hasAppleTokens().catch(() => false));
   const nowS = () => Math.floor(now() / 1000);
   const warn = (message, error) => console.warn(`${message}: ${error?.message || 'unknown error'}`);
   // Revokes the Item at Plaid (tolerating Items Plaid already forgot) before dropping it locally,
   // so a failed revoke never leaves a billed Item we can no longer reach.
   const disconnect = async (userId, itemId) => {
-    const accessToken = await store.getAccessToken(userId, itemId);
-    try { await plaid.remove(accessToken); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
+    try { await plaid.remove(await store.getAccessToken(userId, itemId)); } catch (error) { if (!ALREADY_REMOVED.has(error.code)) throw error; }
     await store.removeItem(userId, itemId);
   };
   const handle = async (req, res) => {
     try {
-      const { pathname, searchParams } = new URL(req.url || '/', 'http://localhost');
-      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const page = privacyPolicyHtml({ appleRevocation: Boolean(appleTokens?.configured) }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
-      if (req.method === 'GET' && pathname === '/health') return json(res, 200, { ok: true, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret) });
+      const url = URL.parse(req.url || '/', 'http://localhost');
+      if (!url) return json(res, 404, { error: 'Not found' });
+      const { pathname, searchParams } = url;
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/privacy') { const appleRevocation = Boolean(appleTokens?.configured) || Boolean(config.appleCredentialsProblem) || await hasAppleTokens(), page = privacyPolicyHtml({ appleRevocation }); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(page), 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(req.method === 'HEAD' ? undefined : page); }
+      if (req.method === 'GET' && pathname === '/health') {
+        // Without its saved connections the service can do nothing else, so it's down (503, and Render keeps the last deploy). The reason stays in the log.
+        const problem = await problemNow();
+        if (problem) console.warn(`Not healthy: ${problem.reason}`);
+        return json(res, problem?.fatal ? 503 : 200, { ok: !problem, plaidEnvironment: config.plaidEnv, credentialsConfigured: Boolean(config.plaidClientId && config.plaidSecret), appleRevocation: appleTokens?.configured ? (appleTokens.rejected ? 'rejected' : 'on') : config.appleCredentialsProblem ? 'misconfigured' : 'off' });
+      }
       if (req.method === 'POST' && pathname === '/v1/auth/apple') {
         if (!apple || !config.appleBundleId || !config.jwtSecret || config.jwtSecret.length < 32) throw httpError(503, 'Sign in with Apple is not configured');
         const input = await body(req), identityToken = typeof input.identityToken === 'string' ? input.identityToken : '', nonce = typeof input.nonce === 'string' ? input.nonce : '', authorizationCode = input.authorizationCode ?? '';
@@ -91,6 +104,8 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         // With an itemId this creates an update-mode token so the user can repair a broken login.
         const input = await body(req), itemId = cleanText(input.itemId, 128);
         const accessToken = itemId ? await store.getAccessToken(userId, itemId) : undefined;
+        // Refused before the person logs in to their bank for nothing.
+        if (!itemId && store.wrongKey(await store.read())) throw httpError(503, 'Bank connections are temporarily unavailable');
         // Each new link is a billed Plaid Item; a person never needs more than a handful.
         if (!itemId && Object.keys((await store.getUser(userId)).items).length >= MAX_BANK_CONNECTIONS) throw httpError(409, `You can connect up to ${MAX_BANK_CONNECTIONS} banks. Disconnect one to add another.`);
         const result = await plaid.createLinkToken(userId, accessToken);
@@ -116,7 +131,7 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         const refresh = searchParams.get('refresh') === '1', stale = new Set();
         if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
           try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount), requiresAttention: false }); }
-          catch (error) { stale.add(itemId); if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); }
+          catch (error) { stale.add(itemId); if (NEEDS_PERSON.has(error.code)) await store.updateItem(userId, itemId, { requiresAttention: true }); }
         }));
         const user = await store.getUser(userId);
         const connections = Object.entries(user.items).map(([itemId, item]) => ({ ...(refresh ? { balancesStale: stale.has(itemId) } : {}), itemId, institutionName: item.institutionName, accounts: item.accounts, linkedAt: item.linkedAt, lastSyncedAt: item.lastSyncedAt || null, requiresAttention: Boolean(item.requiresAttention) }));
@@ -127,12 +142,11 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         if (!itemId) throw httpError(400, 'itemId is required');
         const user = await store.getUser(userId), item = Object.hasOwn(user.items, itemId) ? user.items[itemId] : undefined;
         if (!item) throw httpError(404, 'Bank connection not found');
-        const accessToken = await store.getAccessToken(userId, itemId);
-        let synced;
+        let accessToken, synced;
         const startCursor = item.cursor ?? null;
         // An update cut off at the page cap resumes from its cursor but restarts from where that update began.
-        try { synced = await plaid.syncAll(accessToken, startCursor, 'paginationStart' in item ? item.paginationStart : startCursor); }
-        catch (error) { if (error.code === 'ITEM_LOGIN_REQUIRED') await store.updateItem(userId, itemId, { requiresAttention: true }); throw error; }
+        try { accessToken = await store.getAccessToken(userId, itemId); synced = await plaid.syncAll(accessToken, startCursor, 'paginationStart' in item ? item.paginationStart : startCursor); }
+        catch (error) { if (NEEDS_PERSON.has(error.code)) await store.updateItem(userId, itemId, { requiresAttention: true }); throw error; }
         // Transaction pages list only accounts with activity. Refresh the complete inventory at
         // the end of a sync so an idle savings or investment account stays in net worth.
         let accounts = synced.accounts?.map(mapAccount), completeAccounts = false;
@@ -163,10 +177,14 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
           }
         }
         catch (error) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw error; }
-        // c) Revoke the Apple refresh token; on failure it is queued for retryPendingAppleRevocations, never lost.
-        if (appleTokens?.configured) {
-          try { const refreshToken = await store.getAppleRefreshToken(userId); if (refreshToken) await appleTokens.revoke(refreshToken); }
-          catch (error) { warn('Apple token revocation failed; queued for retry', error); await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
+        // c) Revoke the Apple refresh token; on failure, or while the credentials for it are missing or wrong, it is
+        // queued for retryPendingAppleRevocations, never lost.
+        try {
+          const refreshToken = await store.getAppleRefreshToken(userId);
+          if (refreshToken) { if (!appleTokens?.configured) throw new Error('the Sign in with Apple credentials are not set'); await appleTokens.revoke(refreshToken); }
+        } catch (error) { warn('Apple token revocation failed; queued for retry', error); 
+          try { await store.queueAppleRevocation(userId, new Date(now()).toISOString()); }
+          catch (failure) { await store.cancelDeletion(userId, deletion).catch(() => {}); throw failure; }
         }
         // d) One atomic step: refuses (409) if an Item is still stored, else deletes the user and ends every session.
         try { await store.deleteUser(userId); }

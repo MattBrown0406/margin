@@ -17,14 +17,15 @@ import LocalAuthentication
     @Published private(set) var isLocked: Bool
     /// Hides the app's contents in the app switcher, without asking for anything.
     @Published private(set) var isCovered = false
-    private var leftAt: Date?
+    /// Keeps counting while the phone sleeps, and setting the phone's clock doesn't move it.
+    private var leftAt: ContinuousClock.Instant?
     private var isAsking = false
     /// Asked once since the app was opened; after that the person taps Unlock (cancelling must not ask again in a loop).
     private var hasAsked = false
     private var observers: Set<AnyCancellable> = []
 
     private init() {
-        isLocked = AppLockPolicy.shouldLock(enabled: Self.isEnabled, leftAt: nil, now: .now)
+        isLocked = AppLockPolicy.shouldLock(enabled: Self.isEnabled, away: nil)
         let center = NotificationCenter.default
         center.publisher(for: UIApplication.willResignActiveNotification).sink { [weak self] _ in MainActor.assumeIsolated { self?.willResignActive() } }.store(in: &observers)
         center.publisher(for: UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in MainActor.assumeIsolated { self?.didEnterBackground() } }.store(in: &observers)
@@ -41,7 +42,7 @@ import LocalAuthentication
     }
     /// Before the first frame is drawn, so nothing shows for a moment on the way back in.
     private func willEnterForeground() {
-        if let leftAt, AppLockPolicy.shouldLock(enabled: Self.isEnabled, leftAt: leftAt, now: .now) { isLocked = true }
+        if let leftAt, AppLockPolicy.shouldLock(enabled: Self.isEnabled, away: ContinuousClock.now - leftAt) { isLocked = true }
         leftAt = nil
     }
     private func didBecomeActive() {
@@ -140,7 +141,7 @@ struct LockWindow: UIViewRepresentable {
                 lockWindow.isHidden = !covered
                 if hadFocus { window?.makeKey() }
             }
-            window?.rootViewController?.view.accessibilityElementsHidden = locked
+            window?.accessibilityElementsHidden = locked     // the whole window: sheets aren't inside the root view
             lockWindow.layoutIfNeeded()
         }
     }
@@ -157,7 +158,12 @@ struct AppLockSection: View {
         let method = AppLock.methodName
         Section {
             Toggle("Require \(method)", isOn: Binding(get: { AppLock.isEnabled }, set: { on in
-                Task { message = await lock.setEnabled(on); await Reminders.reschedule(context: context) }
+                Task {
+                    message = await lock.setEnabled(on)
+                    // Ones already in Notification Center were written with names and amounts.
+                    if AppLock.isEnabled { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+                    await Reminders.reschedule(context: context)
+                }
             })).accessibilityIdentifier("appLock")
             if AppLock.isEnabled { Toggle("Show Safe to Spend in the widget and Siri", isOn: Binding(get: { lock.showsAmounts }, set: { lock.showsAmounts = $0 })) }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }

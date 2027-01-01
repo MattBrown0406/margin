@@ -7,6 +7,7 @@ struct RecurringChargesSection: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var trips: [MileageTrip]
     let transactions: [Transaction]; let categories: [BudgetCategory]; let bookedJobs: [BookedJob]
 
@@ -16,17 +17,18 @@ struct RecurringChargesSection: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         let recurring = recurring, facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: settings)
-        let until = facts.nextIncome ?? Calendar.current.date(byAdding: .day, value: 30, to: .now) ?? .now
+        let until = facts.nextIncome ?? Calendar.books.date(byAdding: .day, value: 30, to: .now) ?? .now
         let entries = facts.entries
         let taxLine = settings?.taxLineName ?? "Tax reserve"
         // Bills only: the tax line and sinking funds are set-asides (Assign Net covers them), not payments that leave.
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(taxLine) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now) > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.isPaid(BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: .now, entries: entries, now: .now), planned: c.monthlyLimit))
         }
         let paidEarly = BillPayments.paidEarly(bills, entries: entries, now: .now)
-        let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, now: .now, until: until)
+        let upcoming = RecurringDetector.upcoming(recurring: recurring, bills: bills, paidEarly: paidEarly, entries: entries, now: .now, until: until)
         let active = recurring.filter { !$0.mayHaveStopped }
 
         VStack(alignment: .leading, spacing: 12) {
@@ -65,7 +67,7 @@ struct RecurringChargesSection: View {
                         Label("Went up \(increase.moneyExact) (was \(previous.moneyExact))", systemImage: "arrow.up.right").font(.caption.bold()).foregroundStyle(Color.marginCoral)
                     }
                     Text(charge.mayHaveStopped ? "No charge since \(charge.lastDate.formatted(date: .abbreviated, time: .omitted)); it may have stopped."
-                         : charge.nextDate < Calendar.current.startOfDay(for: .now) ? "Expected around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted)); not charged yet"
+                         : charge.nextDate < Calendar.books.startOfDay(for: .now) ? "Expected around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted)); not charged yet"
                          : "Next around \(charge.nextDate.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Not recurring") { ignore(charge.id) }.font(.caption.bold()).tint(.marginInk).accessibilityLabel("\(charge.name) is not recurring")

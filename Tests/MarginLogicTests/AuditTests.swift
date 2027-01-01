@@ -365,3 +365,84 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12, in calendar: Calen
         #expect(ScheduleC.report(entries: [job], year: 2026, calendar: zone("America/New_York")).grossReceipts == 9000)
     }
 }
+
+@Suite struct AuditWordingTests {
+    /// Months and days are named in the calendar's own zone. One of these two zones is always on a different day from
+    /// wherever the test runs, so text made in the device's zone fails on any machine.
+    @Test(arguments: ["Pacific/Honolulu", "Pacific/Kiritimati"]) func datesAreNamedInTheCalendarsZone(id: String) {
+        let calendar = zone(id), first = d(2027, 1, 1, 0, in: calendar), last = d(2027, 1, 31, 23, in: calendar)
+        #expect(calendar.text(first, .dateTime.month(.wide)) == calendar.text(last, .dateTime.month(.wide)))
+        #expect(calendar.text(first, .dateTime.month(.wide)) != calendar.text(d(2026, 12, 31, 23, in: calendar), .dateTime.month(.wide)))
+        let january = calendar.text(d(2027, 1, 15, in: calendar), .dateTime.month(.wide))
+        let coverage = PlanCoverage(nextMonth: first, needed: 500, covered: 100, planned: 600)
+        #expect(coverage.headline(now: d(2027, 1, 20, in: calendar), calendar: calendar) == "You’ve received \(100.0.money) of the \(600.0.money) \(january) needs.")
+        let due = ReminderSchedule.plan(bills: [(name: "Rent", dueDay: 1, amount: 900, paidThisMonth: false)], leftToAssign: 0, nextTaxDue: nil, includeBills: true, includeNet: false, includeTaxes: false,
+                                        now: d(2026, 12, 20, in: calendar), calendar: calendar).first
+        #expect(due?.title == "Rent is due \(calendar.text(d(2027, 1, 1, in: calendar), .dateTime.weekday(.wide)))")
+    }
+}
+
+@Suite struct AuditBankAccountTests {
+    @Test func anAccountIsGoneOnlyWithItsBankOrWhenTheBankSaysSo() {
+        let owners = ["checking": "chase", "card": "chase", "loan": "credit-union"]
+        #expect(BankLinks.liveAccounts(listed: [("chase", ["checking"], false)], owners: owners) == ["checking", "card"])      // a short list
+        #expect(BankLinks.liveAccounts(listed: [("chase", ["checking"], true)], owners: owners) == ["checking"])               // the bank's own full list
+        #expect(BankLinks.liveAccounts(listed: [], owners: owners).isEmpty)
+        #expect(BankLinks.liveAccounts(listed: [("new", ["x"], false)], owners: owners) == ["x"])
+    }
+}
+
+@Suite struct AuditPriceAndTaxYearTests {
+    private func charges(_ amounts: [Double]) -> [LedgerEntry] {
+        amounts.enumerated().map { LedgerEntry(date: utc.date(byAdding: .month, value: $0.offset, to: d(2026, 1, 5))!, amount: $0.element, category: "Home", isIncome: false, ledgerScope: "personal", incomeKind: nil, jobID: nil, title: "City Storage") }
+    }
+    private func expected(_ amounts: [Double]) -> Double? {
+        let entries = charges(amounts), now = utc.date(byAdding: .day, value: 2, to: entries.last!.date)!
+        guard let found = RecurringDetector.detect(entries: entries, now: now, calendar: utc).first else { return nil }
+        let next = RecurringDetector.upcoming(recurring: [found], bills: [], now: now, until: utc.date(byAdding: .day, value: 40, to: now)!, calendar: utc)
+        return next.first?.amount == found.monthlyCost ? found.monthlyCost : -1
+    }
+    @Test func aNewPriceIsWhatComesNext() {
+        let nine = [Double](repeating: 150, count: 9)
+        #expect(expected(nine) == 150)
+        for months in 1...3 { #expect(expected(nine + [Double](repeating: 190, count: months)) == 190) }
+        #expect(expected(nine + [120, 120]) == 120)                      // it went down, and stayed there
+        #expect(expected([80, 140, 95, 130, 60, 110]) == 102.5)          // metered: what's typical
+        #expect(expected(nine + [20]) == 150)                            // one odd month
+    }
+    @Test func lastYearsTaxCountsForOneYear() {
+        #expect(EstimatedTax.priorTaxApplies(entered: 2025, plannerYear: 2026) && !EstimatedTax.priorTaxApplies(entered: 2025, plannerYear: 2027))
+        #expect(EstimatedTax.priorTaxApplies(entered: 0, plannerYear: 2026) && !EstimatedTax.priorTaxApplies(entered: 0, plannerYear: 2027))
+        #expect(EstimatedTax.priorTaxApplies(entered: 2026, plannerYear: 2027))
+    }
+}
+
+@Suite struct AuditReceivedMoneyTests {
+    private let plan = [PlanLine(name: "Rent", monthlyLimit: 3000, isFlexible: false, dueDay: 1), PlanLine(name: "Food", monthlyLimit: 1000, isFlexible: true)]
+    /// $14,000 thirteen months ago, then $4,000 a month, all spent to a $4,000 plan: $10,000 is there on December 31 and on January 1.
+    @Test func moneyFromLongAgoIsStillHere() {
+        var entries = [rN(14_000, rD(2025, 12, 5))]
+        for back in 0...12 {
+            let start = rc.date(byAdding: .month, value: back, to: rD(2025, 12, 1))!
+            if back > 0 { entries.append(rN(4000, start.addingTimeInterval(19 * 86_400))) }
+            entries += [rS(3000, "Rent", start), rS(1000, "Food", start.addingTimeInterval(10 * 86_400))]
+        }
+        #expect(PlanFacts(plan: plan, entries: entries, now: rD(2026, 12, 31)).carry.money == 10_000)
+        let january = PlanFacts(plan: plan, entries: entries, now: rD(2027, 1, 1))
+        #expect(january.carry.money == 10_000 && january.funding?.awaitingPay == 0 && january.safe.safeToday > 0)
+    }
+    @Test func theWidgetCountsPayFromItsDay() {
+        let now = rD(2026, 12, 5), later = FlexibleFunding(limit: 1000, awaitingPay: 0)
+        let snapshot = WidgetSnapshot(entries: [], lines: plan, funding: FlexibleFunding(limit: 0, awaitingPay: 4000), laterFunding: [.init(day: 7, funding: later)], now: now, calendar: rc)
+        #expect(snapshot.safeToSpend(at: rD(2026, 12, 6), calendar: rc)?.safeToday == 0)
+        for day in [7, 8] { #expect((snapshot.safeToSpend(at: rD(2026, 12, day), calendar: rc)?.safeToday ?? 0) > 0) }
+        // One saved by an earlier version has none.
+        let old = try? JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(WidgetSnapshot(entries: [], lines: plan, now: now, calendar: rc)))
+        #expect(old?.laterFunding == nil && old != nil)
+    }
+    @Test func anImpossibleAmountDoesNotCrash() {
+        for amount in [1e17, -1e17, .infinity, .nan] { #expect(PurchaseSplit.parts(amount: amount, category: "Food", stored: nil, scope: "personal").count == 1) }
+        #expect(PurchaseSplit.cents(Double.largestMoney) == 1 << 52 && PurchaseSplit.cents(12.34) == 1234)
+    }
+    @Test func savedMonthsAreGregorian() { #expect(Calendar.books.identifier == .gregorian && Calendar.books.timeZone == Calendar.current.timeZone) }
+}

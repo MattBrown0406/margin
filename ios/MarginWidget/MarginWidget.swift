@@ -25,7 +25,7 @@ struct SafeToSpendProvider: TimelineProvider {
 
     /// One entry now and one just after midnight, when the allowance rolls over without the app running.
     func getTimeline(in context: Context, completion: @escaping (Timeline<SafeToSpendEntry>) -> Void) {
-        let calendar = Calendar.current, now = Date.now
+        let calendar = Calendar.books, now = Date.now
         let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         let rollover = midnight.addingTimeInterval(60)
         completion(Timeline(entries: [entry(at: now), entry(at: rollover)], policy: .after(rollover)))

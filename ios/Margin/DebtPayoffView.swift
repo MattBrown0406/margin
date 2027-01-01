@@ -20,7 +20,7 @@ struct DebtPayoffView: View {
 
 /// The month a 1-based plan month falls in (month 1 is this month).
 func payoffDate(_ month: Int, from now: Date = .now) -> Date {
-    Calendar.current.date(byAdding: .month, value: month - 1, to: Calendar.current.startOfMonth(for: now)) ?? now
+    Calendar.books.date(byAdding: .month, value: month - 1, to: Calendar.books.startOfMonth(for: now)) ?? now
 }
 
 private struct DebtPayoffList: View {
@@ -38,7 +38,7 @@ private struct DebtPayoffList: View {
     /// All debts, paid-off ones included: their minimums keep rolling into the debts still owed.
     private var comparison: DebtPayoff.Comparison {
         // Planned in the fixed order on screen (ranks from `ordered`), so the plan and the list always agree.
-        let rank = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) })
+        let rank = Dictionary(ordered.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
         let infos = debts.map { debt -> DebtInfo in var info = debt.info; info.customRank = rank[debt.id] ?? Int.max; return info }
         return DebtPayoff.compare(infos, strategy: .custom, extra: settings.extraDebtPayment)
     }
@@ -47,7 +47,7 @@ private struct DebtPayoffList: View {
     /// Unpaid debts in payoff order: the person's own order, or the strategy's order as fixed when it was chosen
     /// (or when debts were added or removed) — never re-sorted by balances that payments have changed since.
     private var ordered: [Debt] {
-        let byID = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0) })
+        let byID = Dictionary(active.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if settings.strategy == .custom { return PayoffStrategy.custom.order(active.map(\.info)).compactMap { byID[$0.id] } }
         let saved = settings.debtOrderKey == orderKey ? settings.debtOrderIDs.compactMap(UUID.init(uuidString:)) : settings.strategy.order(active.map(\.info)).map(\.id)
         let known = saved.compactMap { byID[$0] }
@@ -205,14 +205,14 @@ private struct DebtPayoffList: View {
         for (offset, debt) in debts.filter({ $0.balance <= 0.005 }).enumerated() { debt.customRank = list.count + offset }
     }
     private func putInPlan(_ amount: Double) {
-        if let line = planLine { line.monthlyLimit = amount }
+        BudgetEditor.edit(in: context) { if let line = planLine { BudgetEditor.keepPast(of: line); line.monthlyLimit = amount }
         else {
             let line = BudgetCategory(name: BudgetEditor.debtLineName, icon: "creditcard.fill", monthlyLimit: amount, colorHex: "6D597A", isFlexible: false, groupName: "Debt")
             line.addedByHand = true
-            context.insert(line); BudgetEditor.forget(.line, line.name, in: context)
+            context.insert(line); BudgetEditor.takeName(line.name, in: context); BudgetEditor.startPlan(of: line, in: context)
             BudgetEditor.apply(PlanOrder.placingLast(line.id, in: (categories + [line]).map(\.place)), to: categories + [line])
-        }
-        try? context.save()
+        } }
+        try? BudgetEditor.save(context)
     }
 }
 
@@ -248,12 +248,22 @@ private struct DebtEditView: View {
     let onFiguresChanged: () -> Void
     @State private var name = ""; @State private var kind = "card"; @State private var balance = ""; @State private var apr = ""; @State private var minimum = ""
     @State private var confirmDelete = false
+    /// What the debt had when the sheet opened.
+    @State private var shown: Fields?
+    @State private var recorded = false; @State private var problem: String?
+
+    private struct Fields: Equatable {
+        var name: String, kind: String, balance: String, apr: String, minimum: String
+        init(_ debt: Debt) {
+            name = debt.name; kind = debt.kind; balance = String(format: "%.2f", debt.balance)
+            apr = debt.apr.formatted(.number.precision(.fractionLength(0...3)).grouping(.never)); minimum = String(format: "%.2f", debt.minimumPayment)
+        }
+    }
 
     /// A balance may be 0 (paid off); a rate is 0–100%; a minimum may be 0.
     private func amountOrZero(_ text: String) -> Double? {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || Double(trimmed) == 0 { return 0 }
-        return Double(moneyInput: trimmed)
+        return trimmed.isEmpty ? 0 : planningNumber(trimmed)
     }
     private var rate: Double? { let t = apr.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "%", with: "").replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."); return t.isEmpty ? 0 : Double(t).flatMap { (0...100).contains($0) ? $0 : nil } }
     private var canSave: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty && amountOrZero(balance) != nil && rate != nil && amountOrZero(minimum) != nil }
@@ -271,14 +281,15 @@ private struct DebtEditView: View {
             LabeledContent("Minimum payment") { TextField("0", text: $minimum).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
         } footer: { Text("Find these on your latest statement. Use the purchase APR for cards.") }
         if debt != nil { Section { Button("Delete debt", role: .destructive) { confirmDelete = true } } }
-    }.numberPadDone().navigationTitle(debt == nil ? "Add debt" : "Edit debt")
+    }.numberPadDone().navigationTitle(debt == nil ? "Add debt" : "Edit debt").saveProblem($problem)
      .onAppear {
         guard let debt else { return }
-        name = debt.name; kind = debt.kind; balance = String(format: "%.2f", debt.balance)
-        apr = debt.apr.formatted(.number.precision(.fractionLength(0...3)).grouping(.never)); minimum = String(format: "%.2f", debt.minimumPayment)
+        guard shown == nil else { return }
+        let now = Fields(debt); shown = now
+        name = now.name; kind = now.kind; balance = now.balance; apr = now.apr; minimum = now.minimum
      }
      .confirmationDialog("Delete \(debt?.name ?? "debt")?", isPresented: $confirmDelete, titleVisibility: .visible) {
-        Button("Delete", role: .destructive) { if let debt { context.delete(debt); try? context.save() }; dismiss() }
+        Button("Delete", role: .destructive) { if let debt { context.delete(debt) }; close() }
      }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -287,6 +298,15 @@ private struct DebtEditView: View {
 
     private func save() {
         if let debt, debt.modelContext == nil || debt.isDeleted { dismiss(); return }
+        // Fields the person left alone take what the debt has now: a payment, or the bank, may have changed it while this was open.
+        if let debt, let shown, case let now = Fields(debt), now != shown {
+            if name == shown.name { name = now.name }
+            if kind == shown.kind { kind = now.kind }
+            if balance == shown.balance { balance = now.balance }
+            if apr == shown.apr { apr = now.apr }
+            if minimum == shown.minimum { minimum = now.minimum }
+            self.shown = now
+        }
         guard let balanceValue = amountOrZero(balance), let rateValue = rate, let minimumValue = amountOrZero(minimum) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if let debt {
@@ -294,9 +314,14 @@ private struct DebtEditView: View {
             debt.name = trimmed; debt.kind = kind; debt.balance = balanceValue; debt.apr = rateValue; debt.minimumPayment = minimumValue
             if changed { onFiguresChanged() }
         }
-        else { context.insert(Debt(name: trimmed, kind: kind, balance: balanceValue, apr: rateValue, minimumPayment: minimumValue, customRank: nextRank)) }
-        try? context.save(); dismiss()
+        else {
+            guard !recorded else { return }     // a second tap while the sheet closes
+            recorded = true
+            context.insert(Debt(name: trimmed, kind: kind, balance: balanceValue, apr: rateValue, minimumPayment: minimumValue, customRank: nextRank))
+        }
+        close()
     }
+    private func close() { problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false } }
 }
 
 private struct DebtPaymentView: View {
@@ -304,7 +329,7 @@ private struct DebtPaymentView: View {
     let debt: Debt; let planLine: BudgetCategory?
     /// What the plan has this debt getting for the rest of this month (minimum, plus extra and rolled-over payments).
     let suggested: Double
-    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true
+    @State private var amount = ""; @State private var date = Date(); @State private var recordExpense = true; @State private var recorded = false; @State private var problem: String?
 
     /// iCloud can take this record away while the sheet is open; reading it then could crash.
     var body: some View {
@@ -324,16 +349,18 @@ private struct DebtPaymentView: View {
             Section { Label("The balance follows your bank, so recording this only tells the plan this month’s payment is made. The balance updates the next time you open Net worth after the bank posts it.", systemImage: "building.columns").font(.caption) }
         }
         Section { Button("Record payment") { save() }.bold().frame(maxWidth: .infinity).disabled(Double(moneyInput: amount) == nil) }
-    }.numberPadDone().navigationTitle(debt.name)
+    }.numberPadDone().navigationTitle(debt.name).saveProblem($problem)
      .onAppear { let value = suggested > 0.005 ? suggested : min(debt.balance, debt.minimumPayment); amount = value > 0 ? String(format: "%.2f", value) : "" }
      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } } } }
 
     private func save() {
         guard debt.modelContext != nil, !debt.isDeleted else { dismiss(); return }
         guard let value = Double(moneyInput: amount) else { return }
+        guard !recorded else { return }     // a second tap while the sheet closes
+        recorded = true
         // A bank-linked balance comes from the bank; the payment only counts toward this month here.
         if debt.linkedAccountID != nil { debt.countTowardMonth(value, on: date) } else { debt.recordPayment(value, on: date) }
         if recordExpense, let planLine, planLine.modelContext != nil, !planLine.isDeleted { context.insert(Transaction(title: "Payment: \(debt.name)", amount: value, date: date, category: planLine.name, ledgerScope: "personal")) }
-        try? context.save(); dismiss()
+        problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() } else { recorded = false }
     }
 }

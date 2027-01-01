@@ -115,3 +115,24 @@ test('asking for fresh balances asks the bank, and says when one could not be re
     assert.deepEqual(await load('?refresh=1'), [[2000, false, false], [2000, false, false]]);
   } finally { await f.close(); }
 });
+
+test('a sync flags a bank whose saved token was made with an older key', async () => {
+  const f = await fixture({ syncAll: async () => { throw new Error('not reached'); } });
+  try {
+    await f.store.saveItem('matt', item('i1'), 0);
+    f.store.getAccessToken = async () => { throw plaidError('INVALID_ACCESS_TOKEN'); };
+    assert.equal((await f.call('POST', '/v1/plaid/sync', { itemId: 'i1' })).status, 409);
+    assert.equal((await f.call('GET', '/v1/plaid/accounts')).body.connections[0].requiresAttention, true);
+  } finally { await f.close(); }
+});
+
+test('an account deletion that fails while queueing the Apple revocation can be abandoned', async () => {
+  const f = await fixture({});
+  try {
+    await f.store.saveItem('matt', item('i1'), 0); await f.store.removeItem('matt', 'i1');
+    f.store.getAppleRefreshToken = async () => 'refresh';
+    f.store.queueAppleRevocation = async () => { throw new Error('disk full'); };
+    assert.equal((await f.call('DELETE', '/v1/account')).status, 500);
+    await f.store.saveItem('matt', item('i2'), 0);
+  } finally { await f.close(); }
+});

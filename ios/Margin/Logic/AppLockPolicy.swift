@@ -3,14 +3,13 @@ import Foundation
 /// When the optional app lock asks for Face ID, Touch ID or the device passcode.
 enum AppLockPolicy {
     /// Coming back within this long doesn't ask again.
-    static let grace: TimeInterval = 60
+    static let grace: Duration = .seconds(60)
 
-    /// - Parameter leftAt: when the app went to the background; nil when it's just been opened, which always asks.
-    static func shouldLock(enabled: Bool, leftAt: Date?, now: Date) -> Bool {
+    /// - Parameter away: how long the app was in the background, on a clock that setting the time doesn't change; nil when
+    ///   it's just been opened, which always asks.
+    static func shouldLock(enabled: Bool, away: Duration?) -> Bool {
         guard enabled else { return false }
-        guard let leftAt else { return true }
-        let away = now.timeIntervalSince(leftAt)
-        return away < 0 || away >= grace   // a clock set back isn't a way in
+        return away.map { $0 < .zero || $0 >= grace } ?? true
     }
 
     enum Outcome: Equatable { case unlocked, stayLocked, noPasscode }

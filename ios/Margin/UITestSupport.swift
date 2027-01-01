@@ -10,7 +10,7 @@ import SwiftData
     static func container(_ schema: Schema) throws -> ModelContainer {
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("margin.") { UserDefaults.standard.removeObject(forKey: key) }
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)])
-        let context = container.mainContext, calendar = Calendar.current
+        let context = container.mainContext, calendar = Calendar.books
         StarterBudget.insert(into: context)
         func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: .now) ?? .now }
         let job = UUID()

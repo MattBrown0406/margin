@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct MonthCloseView: View {
-    @State private var month = Calendar.current.date(byAdding: .month, value: -1, to: Calendar.current.startOfMonth(for: .now)) ?? .now
+    @State private var month = Calendar.books.date(byAdding: .month, value: -1, to: Calendar.books.startOfMonth(for: .now)) ?? .now
     @Query(sort: \ClosedMonth.closedAt, order: .reverse) private var archive: [ClosedMonth]
     @State private var document: MarginXLSXDocument?
     @State private var exporting = false
@@ -16,10 +16,10 @@ struct MonthCloseView: View {
                     Button { shift(-1) } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Previous month")
                     Spacer(); Text(month.formatted(.dateTime.month(.wide).year())).bold(); Spacer()
                     Button { shift(1) } label: { Image(systemName: "chevron.right") }.accessibilityLabel("Next month")
-                        .disabled(Calendar.current.monthsBetween(month, .now) <= 1)
+                        .disabled(Calendar.books.monthsBetween(month, .now) <= 1)
                 }.buttonStyle(.borderless)
             } footer: { Text("Close a completed calendar month against its statements. Draft reviews are saved on this device.") }
-            let key = Calendar.current.monthKey(for: month)
+            let key = Calendar.books.monthKey(for: month)
             let editions = archive.filter { $0.monthKey == key }
             if !editions.isEmpty {
                 Section("Saved accountant copies") {
@@ -42,7 +42,7 @@ struct MonthCloseView: View {
     }
 
     private func shift(_ months: Int) {
-        if let date = Calendar.current.date(byAdding: .month, value: months, to: month) { month = date }
+        if let date = Calendar.books.date(byAdding: .month, value: months, to: month) { month = date }
     }
 }
 
@@ -67,11 +67,11 @@ private struct CloseReview: View {
 
     init(month: Date, revised: Bool) {
         self.month = month; self.revised = revised
-        _savedDraft = AppStorage(wrappedValue: Data(), "margin.closeDraft." + Calendar.current.monthKey(for: month))
+        _savedDraft = AppStorage(wrappedValue: Data(), "margin.closeDraft." + Calendar.books.monthKey(for: month))
     }
 
     private var draft: CloseDraft { (try? JSONDecoder().decode(CloseDraft.self, from: savedDraft)) ?? CloseDraft() }
-    private var rows: [Transaction] { transactions.filter { Calendar.current.isSameMonth($0.date, month) } }
+    private var rows: [Transaction] { transactions.filter { Calendar.books.isSameMonth($0.date, month) } }
     private func ledgerRows(_ ledger: CloseLedger) -> [Transaction] { rows.filter { ledger.movement($0.ledgerEntry) != nil } }
     private func balance(_ ledger: CloseLedger, draft: CloseDraft) -> CloseBalance? {
         guard let opening = planningNumber(draft.opening[ledger.rawValue] ?? "", signed: true),
@@ -162,7 +162,7 @@ private struct CloseReview: View {
                                              close: .init(date: now, personal: personal, business: business))
         let writer = ModelContext(context.container)
         writer.autosaveEnabled = false
-        writer.insert(ClosedMonth(monthKey: Calendar.current.monthKey(for: month), closedAt: now, workbook: bytes))
-        do { try writer.save(); error = nil } catch { self.error = error.localizedDescription }
+        writer.insert(ClosedMonth(monthKey: Calendar.books.monthKey(for: month), closedAt: now, workbook: bytes))
+        do { try writer.save(); error = nil } catch { self.error = "The month wasn’t closed. \(BudgetEditor.tryAgain)" }
     }
 }

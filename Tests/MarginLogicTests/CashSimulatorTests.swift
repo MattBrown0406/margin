@@ -64,9 +64,18 @@ struct Levers {
     var extraAssign = true
     var manyMonths = true
     var startingBalances = true
+    var years = false
+    /// The plan is edited in some months, and the app keeps what it was before (`PlanLine.past`).
+    var editsAlongTheWay = false
 }
 
 @Suite struct CashSimulatorTests {
+
+    /// Histories longer than a year: what came in long ago still counts, and never for more than is there.
+    @Test func yearsOfMoneyNeverCountMoreThanIsThere() {
+        let f = run(rounds: 500, seed: 0x7EA5, levers: Levers(refunds: false, years: true), label: "years")
+        #expect(f.isEmpty, "\(f.prefix(3))")
+    }
 
     private func run(rounds: Int, seed: UInt64, levers: Levers, label: String) -> [String] {
         var failures: [String] = []
@@ -77,11 +86,11 @@ struct Levers {
             var carPlan = p.roll(0...800), vacPlan = p.roll(0...600), taxPlan = p.roll(0...900)
             let dueDay = Int(p.roll(1...31))
             // What the plan said while the months below were lived.
-            let livedCar = carPlan, livedVac = vacPlan, livedTax = taxPlan
+            var livedCar = carPlan, livedVac = vacPlan; let livedTax = taxPlan
             if !levers.stablePlan {
                 carPlan = p.roll(0...2500); vacPlan = p.roll(0...1500); taxPlan = p.roll(0...2000)
             }
-            let lines = [PlanLine(name: "Mortgage", monthlyLimit: mortgage, isFlexible: false, dueDay: dueDay),
+            var lines = [PlanLine(name: "Mortgage", monthlyLimit: mortgage, isFlexible: false, dueDay: dueDay),
                          PlanLine(name: "Food", monthlyLimit: food, isFlexible: true),
                          PlanLine(name: "Fun", monthlyLimit: fun, isFlexible: true),
                          PlanLine(name: "Car fund", monthlyLimit: carPlan, isFlexible: false, isFund: true),
@@ -97,7 +106,7 @@ struct Levers {
             var habit: [String: Int] = [:], lowers: [String: Bool] = [:], stale: [String: Bool] = [:]
             for f in funds { habit[f] = Int(p.roll(0...2)); lowers[f] = p.chance(60); stale[f] = p.chance(20) && !levers.knowsWhenTyped }
 
-            let months = levers.manyMonths ? Int(p.roll(1...15)) : Int(p.roll(1...3))
+            let months = levers.years ? Int(p.roll(13...40)) : levers.manyMonths ? Int(p.roll(1...15)) : Int(p.roll(1...3))
             let endMonth = p.chance(30) ? d(2027, 1, 1, 0) : d(2026, 12, 1, 0)
             let now = utc.date(byAdding: .day, value: Int(p.roll(0...20)), to: endMonth)!.addingTimeInterval(12 * 3600)
 
@@ -129,6 +138,11 @@ struct Levers {
                 let current = back == 0
                 let lastDay = current ? min(days, utc.component(.day, from: now)) : days
                 let savingsDay = Int(p.roll(8...12))
+                if levers.editsAlongTheWay, back < months, p.chance(35) {
+                    let i = Int(p.roll(0...5)), last = utc.monthKey(for: start.addingTimeInterval(-86_400))
+                    lines[i].past.append(PastPlan(through: last, line: lines[i])); lines[i].monthlyLimit = p.roll(0...3000)
+                    livedCar = lines[3].monthlyLimit; livedVac = lines[4].monthlyLimit
+                }
                 for day in 1...lastDay {
                     let date = utc.date(byAdding: .day, value: day - 1, to: start)!.addingTimeInterval(12 * 3600)
                     if date >= utc.endOfDay(for: now) { continue }
@@ -232,6 +246,14 @@ struct Levers {
     @Test func planEditedToday() {
         let f = run(rounds: 1500, seed: 0xC0FFEE, levers: Levers(refunds: false, stablePlan: false, recordsHandMoves: true), label: "plan-edited")
         #expect(f.isEmpty, "\(f)")
+    }
+
+    /// The plan edited every few months, each month going by the one it had.
+    @Test func plansThatChangedAlongTheWay() {
+        for (years, refunds) in [(false, true), (true, false)] {
+            let f = run(rounds: years ? 400 : 1500, seed: 0xED17, levers: Levers(refunds: refunds, recordsHandMoves: true, years: years, editsAlongTheWay: true), label: "edited-along")
+            #expect(f.isEmpty, "\(f.prefix(3))")
+        }
     }
 
     /// Balances typed after most purchases and refunds.

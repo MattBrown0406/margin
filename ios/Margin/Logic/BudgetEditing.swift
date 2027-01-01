@@ -3,7 +3,7 @@ import Foundation
 /// A budget line or goal that was renamed or deleted. Kept so entries made under the old name on another device still find
 /// their line, and so a starter line that was renamed or deleted doesn't come back from a second device.
 struct LineChangeInfo: Equatable {
-    enum Kind: String { case line, goal }
+    enum Kind: String { case line, goal, month, entries }
     var kind: Kind = .line
     var from: String
     /// The new name, or where a deleted line's entries went (nil: they kept its name).
@@ -33,20 +33,30 @@ struct LineHistory: Equatable {
     /// The name itself if it never changed; nil if the line was deleted (and its entries kept their name).
     func current(_ name: String, renamesOnly: Bool = false) -> String? {
         var name = name, visited = Set<String>()
-        while let change = byName[name.lowercased()], visited.insert(name.lowercased()).inserted {
+        var since = Date.distantPast
+        while let change = byName[name.lowercased()], change.at >= since, visited.insert(name.lowercased()).inserted {
             if change.removed, renamesOnly { return nil }
             guard let next = change.to else { return nil }
-            name = next
+            name = next; since = change.at     // a name freed by an older rename is another line's now
         }
+        return name
+    }
+
+    /// The name entries are under now that a change took to another line: followed from there, whether or not that line is still one.
+    func entriesNow(after change: LineChangeInfo) -> String? {
+        guard var name = change.to else { return nil }
+        var since = change.at, visited: Set<String> = [change.from.lowercased()]
+        while let next = byName[name.lowercased()], next.at >= since, visited.insert(name.lowercased()).inserted, let to = next.to { name = to; since = next.at }
         return name
     }
 
     /// Whether a name's changes end in a deletion, whatever it was renamed to first.
     func endsDeleted(_ name: String) -> Bool {
         var name = name, visited = Set<String>()
-        while let change = byName[name.lowercased()], visited.insert(name.lowercased()).inserted {
+        var since = Date.distantPast
+        while let change = byName[name.lowercased()], change.at >= since, visited.insert(name.lowercased()).inserted {
             guard !change.removed, let next = change.to else { return true }
-            name = next
+            name = next; since = change.at
         }
         return false
     }
@@ -56,6 +66,22 @@ struct LineHistory: Equatable {
     func correction(for category: String, live: Set<String>, renamesOnly: Bool = false) -> String? {
         guard !live.contains(category), let now = lineNow(for: category, live: live, renamesOnly: renamesOnly), now != category else { return nil }
         return now
+    }
+
+    /// Where a fund's money went that was last known by this name. The other device may have renamed it differently, or put it in another
+    /// one, under the name it had before: then nothing leads on from this one.
+    func potNow(for name: String, live: Set<String>) -> String? {
+        if let now = lineNow(for: name, live: live) { return now }
+        guard change(of: name) == nil else { return current(name) }
+        // Back through every name it had before.
+        var known: Set<String> = [name.lowercased()], names = [name], ends: String?
+        while !names.isEmpty {
+            let before = all.filter { change in !change.removed && !known.contains(change.from.lowercased()) && names.contains { change.to?.caseInsensitiveCompare($0) == .orderedSame } }
+                .sorted { ($0.at, $0.from) > ($1.at, $1.from) }.map(\.from)
+            for name in before { if let now = lineNow(for: name, live: live) { return now }; ends = ends ?? current(name) }
+            known.formUnion(before.map { $0.lowercased() }); names = before
+        }
+        return ends
     }
 
     /// The live line a name leads to. Two devices can rename one line differently before they sync: iCloud keeps one of the
@@ -162,7 +188,8 @@ enum BudgetDuplicates {
         var addedByHand = false
     }
 
-    /// Copies to delete. One line is kept per name: the oldest, ties by id, so every device keeps the same one. A starter
+    /// Copies to delete. One line is kept per name: the person's own over an untouched starter one, then the oldest, ties by
+    /// id, so every device keeps the same one. A starter
     /// line under a name since renamed is a copy of the renamed line; under a name since deleted, it's gone.
     static func toDelete(_ copies: [Copy], history: LineHistory, starterNames: Set<String>) -> Set<UUID> {
         let live = Set(copies.map { $0.name.lowercased() }), starters = Set(starterNames.map { $0.lowercased() })
@@ -177,7 +204,7 @@ enum BudgetDuplicates {
         }
         for (name, group) in groups where group.count > 1 {
             let sorted = group.sorted { a, b in
-                (a.name.lowercased() == name ? 0 : 1, a.createdAt, a.id.uuidString) < (b.name.lowercased() == name ? 0 : 1, b.createdAt, b.id.uuidString)
+                (a.name.lowercased() == name ? 0 : 1, a.addedByHand ? 0 : 1, a.createdAt, a.id.uuidString) < (b.name.lowercased() == name ? 0 : 1, b.addedByHand ? 0 : 1, b.createdAt, b.id.uuidString)
             }
             gone.formUnion(sorted.dropFirst().map(\.id))
         }

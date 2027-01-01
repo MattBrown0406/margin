@@ -26,6 +26,10 @@ jobs:
         with:
           persist-credentials: false
       - run: swift test
+      # Again where most people are: the runner is in UTC, which hides code that uses the device's zone by mistake.
+      - run: swift test --skip-build
+        env:
+          TZ: America/Los_Angeles
 
   backend:
     name: Backend tests and audit

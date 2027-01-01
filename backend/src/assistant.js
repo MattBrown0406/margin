@@ -6,7 +6,7 @@ const billedFailure = () => httpError(502, 'Ask Stabilis could not answer right 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const MAX_TOKENS = 3000;
 // Give up before the app does (it waits 60 s) so the person sees an error rather than a reply arriving after the phone
-// stopped waiting. A timed-out request isn't counted against the daily limit, though Anthropic may still bill it.
+// stopped waiting. A timed-out request counts against the daily limit, since Anthropic may still bill it.
 export const ASK_TIMEOUT_MS = 50_000;
 const CONTEXT_MAX_DEPTH = 6, CONTEXT_MAX_ENTRIES = 400;
 
@@ -59,6 +59,7 @@ export function isAskContext(context) {
 export function mapSdkError(error, Anthropic) {
   if (error instanceof Anthropic.RateLimitError) return httpError(429, 'Assistant is busy, try again shortly');
   if (error instanceof Anthropic.AuthenticationError) return httpError(503, "Ask Stabilis isn't configured");
+  if (Anthropic.APIConnectionTimeoutError && error instanceof Anthropic.APIConnectionTimeoutError) return billedFailure();
   if (error instanceof Anthropic.APIError) return httpError(502, 'Ask Stabilis could not answer right now');
   return error;
 }

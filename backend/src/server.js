@@ -6,8 +6,11 @@ import { AppleIdentityVerifier, AppleTokenClient } from './apple.js';
 import { createAssistant } from './assistant.js';
 
 const config = loadConfig();
+if (config.appleCredentialsProblem) console.error(`Sign in with Apple tokens will NOT be revoked when an account is deleted: ${config.appleCredentialsProblem}`);
 const store = new FileStore(config.dataFile, config.encryptionKey);
 await store.recoverAfterRestart().catch(error => console.warn(`Data file could not be normalised: ${error?.message || 'unknown error'}`));
+const problem = await store.problem();
+if (problem) console.error(`NOT HEALTHY: ${problem.reason}`);
 const plaid = new PlaidClient(config);
 const apple = new AppleIdentityVerifier({ bundleId: config.appleBundleId });
 const appleTokens = new AppleTokenClient({ bundleId: config.appleBundleId, teamId: config.appleTeamId, keyId: config.appleKeyId, privateKey: config.applePrivateKey });
@@ -24,9 +27,9 @@ process.once('SIGTERM', () => {
   // A connection that just finished its request is kept open for the next one, which would hold up the stop.
   setInterval(() => server.closeIdleConnections(), 100);
 });
-// Apple revocations that failed during account deletion are retried at start and then hourly.
-if (appleTokens.configured) {
-  const retry = () => retryPendingAppleRevocations({ store, appleTokens }).catch(error => console.warn(`Pending Apple revocations could not be retried: ${error?.message || 'unknown error'}`));
+// Apple revocations that failed during account deletion are retried at start and then hourly, and given up after 30 days.
+{
+  const retry = () => retryPendingAppleRevocations({ store, appleTokens: appleTokens.configured ? appleTokens : null }).catch(error => console.warn(`Pending Apple revocations could not be retried: ${error?.message || 'unknown error'}`));
   retry();
   setInterval(retry, 60 * 60 * 1000).unref();
 }

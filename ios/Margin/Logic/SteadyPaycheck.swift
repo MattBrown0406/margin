@@ -39,12 +39,17 @@ struct SteadyPaycheckPlan: Equatable {
 enum SteadyPaycheck {
     static let historyMonths = 12
 
+    /// The paycheck in use: the person's own amount, or without one the trailing average of Net, rounded down to $50.
+    static func inUse(chosen: Double, entries: [LedgerEntry], now: Date, calendar: Calendar = .books) -> Double {
+        chosen > 0 ? chosen : max(0, plan(entries: entries, chosenPaycheck: 0, buffer: 0, plannedMonthly: 0, forecast: [], now: now, calendar: calendar).suggestedPaycheck)
+    }
+
     /// - Parameters:
     ///   - chosenPaycheck: the person's own monthly amount, or 0 to use the suggestion.
     ///   - buffer: what's in the income buffer today, including Net already received this month.
     ///   - forecast: `CashFlowForecast.months`, whose `expectedNet` is Net booked and not received.
     static func plan(entries: [LedgerEntry], chosenPaycheck: Double, buffer: Double, plannedMonthly: Double,
-                     forecast: [ForecastMonth], now: Date, calendar: Calendar = .current) -> SteadyPaycheckPlan {
+                     forecast: [ForecastMonth], now: Date, calendar: Calendar = .books) -> SteadyPaycheckPlan {
         let current = calendar.startOfMonth(for: now)
         let nets = entries.filter { $0.isNet && $0.ledgerScope == "personal" && $0.date < current }
         let windowStart = calendar.date(byAdding: .month, value: -historyMonths, to: current) ?? current

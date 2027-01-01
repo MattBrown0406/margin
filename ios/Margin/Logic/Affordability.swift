@@ -35,6 +35,8 @@ enum Affordability {
         /// What everything but everyday spending has had of this month's money: paid, or assigned if that's more. (A fund's own balance pays
         /// first.)
         var elsewhere = 0.0
+        /// Spending over the plan that nothing was assigned for: it came out of Net that would otherwise be left to assign.
+        var notAssigned = 0.0
         /// Money that has really gone past what the plan allowed for it, so this month's plan can't use it either.
         var overspent: Double { over.values.reduce(0, +) + paidAhead.values.reduce(0, +) }
     }
@@ -45,12 +47,14 @@ enum Affordability {
     ///   - held: what funds and the tax reserve held when the month began, by line (`NetCarry.Carry`).
     ///   - counted: how much of what the plan puts in each fund `held` may include already (`NetCarry.Carry`).
     ///   - paidAhead: this month's bills already paid last month (`NetCarry.Carry`): another payment is beyond the plan.
-    static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
-                          held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .current) -> SpokenFor {
+    ///   - next: next month's plan, if it's another one: what a bill paid early is for.
+    static func spokenFor(entries: [LedgerEntry], lines: [PlanLine], next: [PlanLine]? = nil, assigned: [(target: String, kind: String, amount: Double)], taxLineName: String, taxFromGross: Double,
+                          held: [String: Double] = [:], counted: [String: Double] = [:], paidAhead: [String: Double] = [:], now: Date, calendar: Calendar = .books) -> SpokenFor {
         let tomorrow = calendar.endOfDay(for: now)
         let month = calendar.startOfMonth(for: now), entries = entries.matchingRefunds(calendar: calendar)
         let spending = entries.filter { $0.isPersonalExpense && calendar.isSameMonth($0.date, now) && ($0.amount > 0 || $0.date < tomorrow) && !$0.undoesPurchase(before: month) }
         let spent = Dictionary(spending.map { ($0.category, $0.amount) }, uniquingKeysWith: +), byName = Dictionary(lines.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        let nextByName = next.map { Dictionary($0.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a }) } ?? byName
         let everyday = lines.filter(\.isFlexible).reduce(0) { $0 + $1.monthlyLimit }
         var flexible = 0.0, over: [String: Double] = [:], prepaid: [String: Double] = [:]
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
@@ -70,8 +74,10 @@ enum Affordability {
             else {
                 let beyond = max(0, amount - max(0, line.monthlyLimit - (paidAhead[category] ?? 0)))
                 over[category] = beyond
-                if let due = line.dueDay {
-                    let early = min(beyond, line.monthlyLimit, BillPayments.early(category, dueDay: due, planned: line.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar))
+                if let bill = nextByName[category], !bill.isFlexible, !bill.isFund {
+                    // By the bill as it is next month or as it was when it was paid: a new amount or due day doesn't make it unpaid.
+                    let paid = [bill, line].compactMap { bill in bill.dueDay.map { BillPayments.early(category, dueDay: $0, planned: bill.monthlyLimit, in: nextMonth, entries: entries, now: now, calendar: calendar) } }.max() ?? 0
+                    let early = min(beyond, bill.monthlyLimit, paid)
                     if early > halfCent { prepaid[category] = early; over[category] = beyond - early }
                 }
             }
@@ -85,12 +91,21 @@ enum Affordability {
             return sum + max(0, line.value - max(isEveryday ? everyday : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0)), isEveryday ? flexible : spent[line.key] ?? 0))
         }
         let flexibleNames = Set(lines.filter(\.isFlexible).map(\.name)), pots = Set(lines.filter { $0.isFund || isTax($0.name) }.map(\.name))
-        let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
+        /// Put in a fund that's a bill or an everyday line now: a goal of its name has it.
+        func inGoal(_ one: (target: String, kind: String, amount: Double)) -> Bool { saves.contains(one.kind) && byName[one.target] != nil && !pots.contains(one.target) }
+        let given = Dictionary(assigned.filter { $0.kind != AllocationTarget.Kind.flexible.rawValue && !inGoal($0) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         let elsewhere = Set(given.keys).union(spent.keys).union(short.keys).subtracting(flexibleNames).reduce(0.0) { sum, name in
             sum + max(0, (spent[name] ?? 0) - (pots.contains(name) ? held[name] ?? 0 : 0), given[name] ?? 0)
+        } + assigned.filter(inGoal).reduce(0) { $0 + $1.amount }
+        /// Assigned to a line past what the plan has for it, which pays for spending over the plan. (What a pot was given is taken off its already.)
+        let covered = Dictionary(assigned.filter { !saves.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +).reduce(into: [String: Double]()) { sums, line in
+            let planned = line.key == NetAllocator.flexibleName ? everyday : pots.contains(line.key) ? 0 : max(0, (byName[line.key]?.monthlyLimit ?? 0) - (paidAhead[line.key] ?? 0))
+            sums[line.key] = max(0, line.value - planned)
         }
+        let notAssigned = over.merging(prepaid, uniquingKeysWith: +).reduce(0) { $0 + max(0, $1.value - (covered[$1.key] ?? 0)) }
         let total = over.values.reduce(0, +) + prepaid.values.reduce(0, +) + promised + beyondPlan
-        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere)
+        return SpokenFor(now: (total * 100).rounded() / 100, saved: (beyondPlan * 100).rounded() / 100, later: ((total - prepaid.values.reduce(0, +)) * 100).rounded() / 100, paidAhead: prepaid, over: over.filter { $0.value > halfCent }, elsewhere: elsewhere,
+                         notAssigned: (notAssigned * 100).rounded() / 100)
     }
 
     /// Net assigned past what the plan needs: extra sent to a fund or goal, or a fund given more than its line.
@@ -100,7 +115,8 @@ enum Affordability {
         let extra = AllocationTarget.Kind.extra.rawValue, saved = [AllocationTarget.Kind.fund.rawValue, AllocationTarget.Kind.tax.rawValue]
         let savedByLine = Dictionary(assigned.filter { saved.contains($0.kind) }.map { ($0.target, $0.amount) }, uniquingKeysWith: +)
         return assigned.filter { $0.kind == extra }.reduce(0) { $0 + $1.amount } + savedByLine.reduce(0) { sum, line in
-            let planned = byName[line.key]?.monthlyLimit ?? 0
+            // (A fund made a bill or an everyday line, whose money a goal of its name keeps: the plan got nothing of it.)
+            let planned = byName[line.key].map { $0.isFund || isTax($0.name) ? $0.monthlyLimit : 0 } ?? 0
             return sum + max(0, line.value - (planned - (isTax(line.key) ? min(planned, max(0, taxFromGross)) : 0)))
         }
     }
@@ -109,11 +125,11 @@ enum Affordability {
     /// - Parameters:
     ///   - safe, forecast: built with this month's `FlexibleFunding` and `spokenFor`.
     ///   - tracksPay: false for someone who has never recorded Net, who has only the plan to go by.
-    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .current) -> AffordabilityVerdict {
-        let name: (Date) -> String = { $0.formatted(.dateTime.month(.wide)) }
+    static func evaluate(amount: Double, in month: Date, now: Date, safe: SafeToSpend, forecast: [ForecastMonth], tracksPay: Bool = true, calendar: Calendar = .books) -> AffordabilityVerdict {
+        let name: (Date) -> String = { calendar.text($0, .dateTime.month(.wide)) }
         let monthsAway = calendar.monthsBetween(now, month), currentStart = calendar.startOfMonth(for: now)
         let target = forecast.first { calendar.isSameMonth($0.monthStart, month) }
-        let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast)
+        let ifBooked = ifBookedPays(amount: amount, from: max(currentStart, calendar.startOfMonth(for: month)), now: currentStart, safe: safe, forecast: forecast, calendar: calendar)
 
         if monthsAway <= 0 {
             // Sums of cents carry tiny floating-point error, so under half a cent is nothing.
@@ -184,7 +200,7 @@ enum Affordability {
     }
 
     /// The first month from `start` the purchase would fit in if booked work paid on time, and a line saying so.
-    private static func ifBookedPays(amount: Double, from start: Date, now currentStart: Date, safe: SafeToSpend, forecast: [ForecastMonth]) -> (month: Date?, note: [String]) {
+    private static func ifBookedPays(amount: Double, from start: Date, now currentStart: Date, safe: SafeToSpend, forecast: [ForecastMonth], calendar: Calendar) -> (month: Date?, note: [String]) {
         guard CashFlowForecast.booked(forecast) > halfCent else { return (nil, []) }
         let fits = forecast.first { month in
             guard month.monthStart >= start else { return false }
@@ -194,6 +210,6 @@ enum Affordability {
         }
         let through = forecast.filter { $0.monthStart <= (fits?.monthStart ?? .distantFuture) }, booked = CashFlowForecast.booked(through)
         guard let fits, booked > halfCent else { return (nil, ["Booked, not received yet: \(CashFlowForecast.booked(forecast).money). It isn’t counted here."]) }
-        return (fits.monthStart, ["Booked, not received yet: \(booked.money). If it all pays on time, this would fit in \(fits.monthStart.formatted(.dateTime.month(.wide)))."])
+        return (fits.monthStart, ["Booked, not received yet: \(booked.money). If it all pays on time, this would fit in \(calendar.text(fits.monthStart, .dateTime.month(.wide)))."])
     }
 }

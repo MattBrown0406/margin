@@ -21,6 +21,19 @@ struct TransactionEditView: View {
     @State private var loadedJobID: UUID?
     @State private var loaded = false
     @State private var split = SplitDraft()
+    /// What the entry had when the sheet opened, and the split as it was shown.
+    @State private var shown: Fields?
+    @State private var shownSplit = SplitDraft()
+    @State private var problem: String?
+
+    /// The entry as the form shows it.
+    struct Fields: Equatable {
+        var title: String, amount: String, isRefund: Bool, date: Date, scope: String, category: String, essential: Bool, parts: [SplitPart]
+        init(_ tx: Transaction) {
+            title = tx.title; amount = String(format: "%.2f", abs(tx.amount)); isRefund = !tx.isIncome && tx.amount < 0; date = tx.date
+            scope = tx.ledgerScope; category = tx.category; essential = tx.isEssential; parts = tx.isIncome ? [] : tx.splitParts
+        }
+    }
 
     private var personalNames: [String] { categories.inPlanOrder.map(\.name) }
     /// The ledger's categories, plus the entry's own if it no longer exists (so the picker is never empty or invalid).
@@ -30,7 +43,7 @@ struct TransactionEditView: View {
     }
     /// Jobs a business expense can be charged to: recent ones, plus the one it's already charged to.
     private var jobs: [Transaction] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
+        let cutoff = Calendar.books.date(byAdding: .day, value: -120, to: .now) ?? .distantPast
         return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.jobID != nil && ($0.date >= cutoff || $0.jobID == tx.jobID) }
     }
     private var value: Double? { Double(moneyInput: amount) }
@@ -40,9 +53,10 @@ struct TransactionEditView: View {
     private var netOverAssigned: Double? {
         guard tx.incomeKind == "net", tx.ledgerScope == "personal", let value else { return nil }
         // The Net transfers as they'd be after saving, run through the same rules Assign Net uses.
-        let entries = transactions.filter { $0.id != tx.id }.ledgerEntries, nets = NetAssignment.personalNets(entries) + [(date: date, amount: value)]
-        let available = NetAssignment.monthNet(nets)
-            + NetAssignment.carry(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: FinanceSettings.pick(settingsList)).money
+        let entries = transactions.filter { $0.id != tx.id }.ledgerEntries, nets = NetAssignment.personalNets(entries) + [(date: date, amount: value)], settings = FinanceSettings.pick(settingsList)
+        let carry = NetAssignment.carry(entries: entries, nets: nets, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings)
+        let available = NetAssignment.monthNet(nets) + carry.money
+            - NetAssignment.spokenFor(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, carry: carry, now: .now).notAssigned
         let gap = NetAssignment.assignedThisMonth(allocations).reduce(0) { $0 + $1.amount } - available
         return gap > 0.5 ? gap : nil
     }
@@ -81,13 +95,14 @@ struct TransactionEditView: View {
                 }
             }
         }
-    }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry")
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle("Edit entry").saveProblem($problem)
      .onAppear(perform: load)
+     .onChange(of: Fields(tx)) { if loaded { takeNewer() } }     // its category may have a new name, which is the one to pick from now
      .onChange(of: scope) {
         guard loaded else { return }
         // The other ledger has its own categories, so the split starts over (and comes back if they switch back).
         split = !tx.isIncome && scope == tx.ledgerScope ? SplitDraft(parts: tx.splitParts) : SplitDraft()
-        if !categoryOptions.contains(category) { category = categoryOptions.first ?? "" }
+        if scope == tx.ledgerScope { category = tx.category } else if !categoryOptions.contains(category) { category = categoryOptions.first ?? "" }
      }
      .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -96,26 +111,40 @@ struct TransactionEditView: View {
 
     private func load() {
         guard !loaded else { return }
-        title = tx.title; amount = String(format: "%.2f", abs(tx.amount)); isRefund = !tx.isIncome && tx.amount < 0; date = tx.date
-        scope = tx.ledgerScope; category = tx.category; essential = tx.isEssential; jobID = tx.jobID; loadedJobID = tx.jobID
-        if !tx.isIncome { split = SplitDraft(parts: tx.splitParts) }
+        let now = Fields(tx)
+        title = now.title; amount = now.amount; isRefund = now.isRefund; date = now.date
+        scope = now.scope; category = now.category; essential = now.essential; jobID = tx.jobID; loadedJobID = tx.jobID
+        split = SplitDraft(parts: now.parts); shownSplit = split; shown = now
         loaded = true
+    }
+    /// Fields the person left alone take what the entry has now: another device, or a bank sync, may have changed it while this was open.
+    private func takeNewer() {
+        guard let shown, case let now = Fields(tx), now != shown else { return }
+        if title == shown.title { title = now.title }
+        if amount == shown.amount { amount = now.amount }
+        if isRefund == shown.isRefund { isRefund = now.isRefund }
+        if date == shown.date { date = now.date }
+        if essential == shown.essential { essential = now.essential }
+        // Where it's filed is one choice: the ledger, its category and the split.
+        if scope == shown.scope, category == shown.category, split.isSame(as: shownSplit) { scope = now.scope; category = now.category; split = SplitDraft(parts: now.parts); shownSplit = split }
+        self.shown = now
     }
 
     private func save() {
         // iCloud de-duplication can remove this copy while the sheet is open; writing to it then would crash.
         guard tx.modelContext != nil, !tx.isDeleted else { dismiss(); return }
-        guard let value else { return }
+        takeNewer()
+        guard canSave, let value else { return }
         let originalTitle = tx.title, oldDate = tx.date
         tx.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if date != oldDate { tx.date = Calendar.current.entryDate(for: date) }
+        if date != oldDate { tx.date = Calendar.books.entryDate(for: date) }
         if tx.isIncome {
             tx.amount = value
             // A job's tax set-aside keeps its amount (that money really moved; Undo on the job card changes it) and
             // follows the job to its corrected month.
             if tx.incomeKind == "gross", let id = tx.jobID?.uuidString, oldDate != date {
                 for decision in allocations where decision.target == id && JobTaxSetAside.isDecision(decision) {
-                    decision.monthStart = Calendar.current.startOfMonth(for: date); decision.monthKey = Calendar.current.monthKey(for: date)
+                    decision.monthStart = Calendar.books.startOfMonth(for: date); decision.monthKey = Calendar.books.monthKey(for: date)
                 }
             }
         } else {
@@ -135,7 +164,14 @@ struct TransactionEditView: View {
                 }
             }
         }
-        try? context.save(); dismiss()
+        problem = BudgetEditor.saveProblem(context); if problem == nil { dismiss() }
+    }
+}
+
+extension View {
+    /// Says that a form couldn't be saved. It stays open with what was typed.
+    func saveProblem(_ problem: Binding<String?>) -> some View {
+        alert("That wasn’t saved", isPresented: Binding(get: { problem.wrappedValue != nil }, set: { if !$0 { problem.wrappedValue = nil } })) { Button("OK", role: .cancel) {} } message: { Text(problem.wrappedValue ?? "") }
     }
 }
 
@@ -147,7 +183,7 @@ enum JobTaxSetAside {
 
     /// The tax year a job's Gross belongs to: its own year (a job paid in early January counts toward the new year, even
     /// while last year's last installment is still due).
-    static func year(of job: Transaction) -> Int { Calendar.current.component(.year, from: job.date) }
+    static func year(of job: Transaction) -> Int { Calendar.books.component(.year, from: job.date) }
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
     static func rate(transactions: [Transaction], trips: [MileageEntry], settings: FinanceSettings?, year: Int, now: Date = .now) -> Double {
@@ -166,15 +202,15 @@ enum JobTaxSetAside {
     }
     /// Recent Gross payments, since the feature started, with no decision yet; newest first.
     static func pending(transactions: [Transaction], allocations: [NetAllocation], since: Date?, now: Date = .now) -> [Transaction] {
-        let cutoff = max(Calendar.current.date(byAdding: .day, value: -offerDays, to: now) ?? .distantPast, since.map { Calendar.current.startOfDay(for: $0) } ?? .distantPast)
+        let cutoff = max(Calendar.books.date(byAdding: .day, value: -offerDays, to: now) ?? .distantPast, since.map { Calendar.books.startOfDay(for: $0) } ?? .distantPast)
         let decided = Set(allocations.filter(isDecision).map(\.target))
-        return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.amount > 0 && $0.date >= cutoff && $0.date < Calendar.current.endOfDay(for: now) && $0.jobID.map { !decided.contains($0.uuidString) } == true }
+        return transactions.filter { $0.isIncome && $0.incomeKind == "gross" && $0.amount > 0 && $0.date >= cutoff && $0.date < Calendar.books.endOfDay(for: now) && $0.jobID.map { !decided.contains($0.uuidString) } == true }
             .sorted { $0.date > $1.date }
     }
     /// Records the decision. The set-aside belongs to the month the job paid, so it covers that month's tax line.
     @MainActor static func record(_ job: Transaction, amount: Double, in context: ModelContext) {
         guard let id = job.jobID?.uuidString else { return }
-        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: Calendar.current.startOfMonth(for: job.date), target: id,
+        context.insert(NetAllocation(batchID: UUID(), date: .now, monthStart: Calendar.books.startOfMonth(for: job.date), target: id,
                                      kind: amount > 0 ? AllocationKinds.grossTax : AllocationKinds.grossTaxSkipped, amount: max(0, amount)))
         try? context.save()
     }
@@ -187,6 +223,7 @@ struct TaxSetAsideCard: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     @Query private var bookedJobs: [BookedJob]
+    @State private var answeredAt = Date.distantPast
     let transactions: [Transaction]
 
     var body: some View {
@@ -219,9 +256,14 @@ struct TaxSetAsideCard: View {
     }
 
     @ViewBuilder private func setAsideButtons(_ job: Transaction, amount: Double) -> some View {
-        Button("Set aside \(amount.money)") { JobTaxSetAside.record(job, amount: amount, in: context) }.buttonStyle(.borderedProminent).tint(.marginInk)
-        Button("Not now") { JobTaxSetAside.record(job, amount: 0, in: context) }.buttonStyle(.bordered)
+        Button("Set aside \(amount.money)") { answer(job, amount) }.buttonStyle(.borderedProminent).tint(.marginInk)
+        Button("Not now") { answer(job, 0) }.buttonStyle(.bordered)
             .accessibilityLabel("Not now: don’t set aside tax for \(job.title)")
+    }
+    /// The next job takes this one's place at once: a second tap meant for this one isn't an answer about that one.
+    private func answer(_ job: Transaction, _ amount: Double) {
+        guard abs(answeredAt.timeIntervalSinceNow) > 0.7 else { return }
+        answeredAt = .now; JobTaxSetAside.record(job, amount: amount, in: context)
     }
 }
 
@@ -258,13 +300,20 @@ struct JobTaxSetAsideRow: View {
 enum Reminders {
     static let prefix = "margin."
 
+    @MainActor private static var last: Task<Void, Never>?
+    /// One at a time: an earlier run that finishes later would remove what this one just added.
     @MainActor static func reschedule(context: ModelContext, now: Date = .now) async {
+        let before = last, run = Task { await before?.value; await rebuild(context: context, now: now) }
+        last = run; await run.value
+    }
+    @MainActor private static func rebuild(context: ModelContext, now: Date) async {
         let center = UNUserNotificationCenter.current()
         let ours = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
+        // Asked for before anything is read: while waiting, a sync can delete a record that's been read already.
+        let status = await center.notificationSettings().authorizationStatus
         let paused = ((try? context.fetch(FetchDescriptor<PauseItem>())) ?? []).filter { $0.status == PausePolicy.Status.waiting.rawValue }.map { (id: $0.id, title: $0.title, amount: $0.amount, addedAt: $0.addedAt) }
         guard let settings = FinanceSettings.pick((try? context.fetch(FetchDescriptor<FinanceSettings>())) ?? []),
               settings.remindBills || settings.remindNet || settings.remindTaxes || settings.remindWeekly || !paused.isEmpty else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
-        let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional else { center.removePendingNotificationRequests(withIdentifiers: ours); return }
 
         let transactions = (try? context.fetch(FetchDescriptor<Transaction>())) ?? []
@@ -272,15 +321,15 @@ enum Reminders {
         let allocations = (try? context.fetch(FetchDescriptor<NetAllocation>())) ?? []
         let payments = (try? context.fetch(FetchDescriptor<EstimatedTaxPayment>())) ?? []
         let trips = ((try? context.fetch(FetchDescriptor<MileageTrip>())) ?? []).entries(bookings: (try? context.fetch(FetchDescriptor<BookedJob>())) ?? [])
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         let entries = transactions.ledgerEntries
         let bills = categories.compactMap { c -> (name: String, dueDay: Int, amount: Double, paidThisMonth: Bool)? in
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }
-            return (c.name, day, c.monthlyLimit, BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now) > 0.005)
+            return (c.name, day, c.monthlyLimit, BillPayments.isPaid(BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now), planned: c.monthlyLimit))
         }
         let year = EstimatedTax.plannerYear(now: now)
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }
-        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile,
+        let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile(for: year),
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },
                                      paidState: yearPayments.filter(\.isState).reduce(0) { $0 + $1.amount }, reserve: 0, now: now)
         let taxDue = plan.next.map { (date: $0.dueDate, amount: plan.dueNextFederal + plan.dueNextState, quarter: $0.quarter) }
@@ -298,11 +347,19 @@ enum Reminders {
         for reminder in keep {
             let content = UNMutableNotificationContent(); content.title = reminder.title; content.body = reminder.body; content.sound = .default
             if let screen = reminder.screen { content.userInfo = [AppRouter.key: screen.rawValue] }
-            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.date)
-            try? await center.add(UNNotificationRequest(identifier: prefix + reminder.id, content: content, trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+            try? await center.add(UNNotificationRequest(identifier: prefix + reminder.id, content: content, trigger: trigger(at: reminder.date)))
         }
         let planned = Set(keep.map { prefix + $0.id })
         center.removePendingNotificationRequests(withIdentifiers: ours.filter { !planned.contains($0) })
+    }
+
+    /// The parts say which calendar they're in. Without it iOS reads them in the phone's own, and a 2026 there may be long past.
+    /// 9 AM stays 9 AM after a flight.
+    static func trigger(at date: Date) -> UNCalendarNotificationTrigger {
+        var parts = Calendar.books.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = .autoupdatingCurrent
+        parts.calendar = calendar
+        return UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
     }
 
     /// Asks for permission the first time a reminder is turned on. False if the person declined (now or before).

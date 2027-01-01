@@ -17,7 +17,7 @@ struct BillCoverage {
 enum PaymentDelay {
     /// Starting cash includes all activity through today. Same-day expected deposits precede bills.
     static func coverage(cash: Double, incomes: [(date: Date, amount: Double)], bills: [UpcomingCharge],
-                         now: Date, through end: Date, calendar: Calendar = .current) -> BillCoverage {
+                         now: Date, through end: Date, calendar: Calendar = .books) -> BillCoverage {
         let today = calendar.startOfDay(for: now)
         let lastDay = calendar.startOfDay(for: end)
         let deposits = incomes.map { (max(today, calendar.startOfDay(for: $0.date)), $0.amount) }.sorted { $0.0 < $1.0 }
@@ -51,13 +51,14 @@ struct SpendingChange {
     let today: Double
     let steps: [Step]
     let observed: Bool
+    /// - Parameter fundingThen: yesterday's, for when there's no record of that day.
     // Successive counterfactuals preserve the floor at zero and the cap at remaining flexible money.
-    static func explain(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, previous: WidgetSnapshot?, now: Date,
-                        calendar: Calendar = .current) -> SpendingChange {
+    static func explain(entries: [LedgerEntry], lines: [PlanLine], funding: FlexibleFunding? = nil, fundingThen: FlexibleFunding? = nil, previous: WidgetSnapshot?, now: Date,
+                        calendar: Calendar = .books) -> SpendingChange {
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
         let old = previous.flatMap { $0.isFor(yesterday, calendar: calendar) ? $0 : nil }
         let past = old ?? WidgetSnapshot(entries: entries.filter { $0.date < calendar.startOfDay(for: now) },
-                                         lines: lines, now: yesterday, calendar: calendar)
+                                         lines: lines, funding: fundingThen, now: yesterday, calendar: calendar)
         let current = WidgetSnapshot(entries: entries, lines: lines, funding: funding, now: now, calendar: calendar)
         let start = past.safeToSpend(at: yesterday, calendar: calendar)?.safeToday ?? 0
         var last = (start * 100).rounded()

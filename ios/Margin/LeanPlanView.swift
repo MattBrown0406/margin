@@ -10,6 +10,7 @@ struct LeanPlanView: View {
     @Query private var bookedJobs: [BookedJob]
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
+    @Query private var lineChanges: [LineChange]
     @Query private var settingsList: [FinanceSettings]
     @Query private var trips: [MileageTrip]
     @State private var confirming = false
@@ -31,13 +32,15 @@ struct LeanPlanView: View {
     }
 
     var body: some View {
+        let _ = lineChanges.count     // a deleted line's plan may arrive from iCloud after the deletion
         let facts = MoneyFacts(transactions: transactions, categories: categories, bookedJobs: bookedJobs, allocations: allocations, taxPayments: taxPayments, trips: trips, settings: FinanceSettings.pick(settingsList))
         // The first month money already received doesn't fully cover. Booked work is mentioned but never counted.
         let short = facts.tracksPay ? CashFlowForecast.firstUncovered(facts.forecast) : nil, waiting = waiting
         let spent = facts.entries.personalSpendingThisMonth(through: .now)
+        let everyday = categories.filter(\.isFlexible), everydayLeft = max(0, everyday.reduce(0) { $0 + $1.monthlyLimit - (spent[$1.name] ?? 0) })
         let suggestion = short.map { month in
-            LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.current.monthsBetween(.now, month.monthStart),
-                             lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset) })
+            LeanPlan.suggest(short: month.stillNeeded, monthsAway: Calendar.books.monthsBetween(.now, month.monthStart),
+                             lines: waiting.enumerated().map { LeanLine(id: $0.element.id, name: $0.element.name, planned: $0.element.monthlyLimit, used: used($0.element, entries: facts.entries, spent: spent), order: $0.offset, isEveryday: $0.element.isFlexible) }, everydayLeft: everydayLeft)
         }
         let trimmed = categories.filter { LeanPlan.canRestore(current: $0.monthlyLimit, trimmed: $0.leanTrimmedLimit, original: $0.leanOriginalLimit) }
         List {
@@ -106,25 +109,26 @@ struct LeanPlanView: View {
         } message: { Text((suggestion?.trims ?? []).map { "\($0.name) \($0.planned.money) → \($0.newAmount.money)" }.joined(separator: ", ") + ". You can put them back here any time.") }
         .confirmationDialog("Put the earlier amounts back?", isPresented: $restoring, titleVisibility: .visible) {
             Button("Put them back") {
-                for line in trimmed { line.monthlyLimit = line.leanOriginalLimit ?? line.monthlyLimit; clear(line) }
+                BudgetEditor.edit(in: context) { for line in trimmed { BudgetEditor.keepPast(of: line); line.monthlyLimit = line.leanOriginalLimit ?? line.monthlyLimit; clear(line) } }
                 save()
             }
         } message: { Text(trimmed.map { "\($0.name) \((($0.leanOriginalLimit ?? 0)).money)" }.joined(separator: ", ")) }
     }
 
     private func apply(_ suggestion: LeanSuggestion, until month: Date) {
-        for trim in suggestion.trims {
+        BudgetEditor.edit(in: context) { for trim in suggestion.trims {
             // Only the plan that was shown: skip a line that changed meanwhile on another device.
             guard let line = categories.first(where: { $0.id == trim.id }), abs(line.monthlyLimit - trim.planned) < 0.005 else { continue }
             // Trimmed twice: the amount to go back to is still the first one.
             if !LeanPlan.canRestore(current: line.monthlyLimit, trimmed: line.leanTrimmedLimit, original: line.leanOriginalLimit) { line.leanOriginalLimit = line.monthlyLimit }
+            BudgetEditor.keepPast(of: line)
             line.monthlyLimit = trim.newAmount; line.leanTrimmedLimit = trim.newAmount
-            line.leanUntilMonthKey = max(line.leanUntilMonthKey, Calendar.current.monthKey(for: month))
-        }
+            line.leanUntilMonthKey = max(line.leanUntilMonthKey, Calendar.books.monthKey(for: month))
+        } }
         save()
     }
     private func clear(_ line: BudgetCategory) { line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
-    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" } }
+    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" } }
 }
 
 /// Today, once a lean stretch is over: a reminder that some lines are still trimmed.

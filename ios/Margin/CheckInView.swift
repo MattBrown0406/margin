@@ -16,12 +16,12 @@ struct CheckInView: View {
 
     private var isThisWeek: Bool { week.contains(.now) && week.end > .now }
     private var title: String {
-        let last = Calendar.current.date(byAdding: .day, value: -1, to: week.end) ?? week.end
+        let last = Calendar.books.date(byAdding: .day, value: -1, to: week.end) ?? week.end
         return "\(week.start.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day()))"
     }
 
     var body: some View {
-        let end = min(week.end, Calendar.current.endOfDay(for: .now))
+        let end = min(week.end, Calendar.books.endOfDay(for: .now))
         let shown = transactions.filter { !$0.isIncome && $0.ledgerScope == "personal" && $0.date >= week.start && $0.date < end }
         let summary = WeeklyCheckIn.summary(purchases: transactions.filter { !$0.isIncome }.map { .init(entry: $0.ledgerEntry, necessary: $0.isEssential) }, byCategory: shown.ledgerEntries,
                                             pauses: pauses.map { ($0.status, $0.amount, $0.decidedAt) }, week: week, now: .now)

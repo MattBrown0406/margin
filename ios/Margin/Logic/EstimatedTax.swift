@@ -163,7 +163,7 @@ enum EstimatedTax {
 
     /// Estimated-tax due dates for a tax year (Apr 15, Jun 15, Sep 15, Jan 15), moved past weekends and the legal
     /// holidays that can land on them: DC Emancipation Day (Apr 16, observed on a weekday) and Martin Luther King Jr. Day.
-    static func dueDates(taxYear: Int, calendar: Calendar = .current) -> [Date] {
+    static func dueDates(taxYear: Int, calendar: Calendar = .books) -> [Date] {
         [(taxYear, 4), (taxYear, 6), (taxYear, 9), (taxYear + 1, 1)].compactMap { year, month in
             guard var date = calendar.date(from: DateComponents(year: year, month: month, day: 15)) else { return nil }
             while calendar.isDateInWeekend(date) || isDeadlineHoliday(date, calendar: calendar) { date = calendar.date(byAdding: .day, value: 1, to: date) ?? date }
@@ -171,8 +171,14 @@ enum EstimatedTax {
         }
     }
 
+    /// Whether last year's tax, as typed, is the one this planner year's safe harbor goes by. Typed for another year it says
+    /// nothing, and using it would call too small a payment safe.
+    static func priorTaxApplies(entered: Int, plannerYear: Int) -> Bool { priorTaxYear(entered: entered) == plannerYear - 1 }
+    /// The tax year a saved figure is for: 0 is one typed before that was kept, all of them in 2026 for 2025.
+    static func priorTaxYear(entered: Int) -> Int { entered == 0 ? 2025 : entered }
+
     /// The tax year being paid on `now`: last year's until its January installment is due, then this year's.
-    static func plannerYear(now: Date, calendar: Calendar = .current) -> Int {
+    static func plannerYear(now: Date, calendar: Calendar = .books) -> Int {
         let year = calendar.component(.year, from: now)
         let lastQ4 = dueDates(taxYear: year - 1, calendar: calendar).last ?? .distantPast
         return calendar.startOfDay(for: now) <= lastQ4 ? year - 1 : year
@@ -192,7 +198,7 @@ enum EstimatedTax {
     }
 
     /// The share of Gross to set aside for a tax year (0 when there's nothing to estimate yet).
-    static func setAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, year: Int, now: Date, calendar: Calendar = .current) -> Double {
+    static func setAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, year: Int, now: Date, calendar: Calendar = .books) -> Double {
         let report = ScheduleC.report(entries: entries.posted(through: now, calendar: calendar), trips: trips.driven(through: now, calendar: calendar), year: year, calendar: calendar)
         // For a past year, project as of its end.
         let asOf = calendar.component(.year, from: now) > year ? (calendar.date(from: DateComponents(year: year + 1, month: 1, day: 1)) ?? now) : now
@@ -201,14 +207,14 @@ enum EstimatedTax {
 
     /// What would be set aside from jobs still to pay (a what-if only): this year's rate or, until this year's first job
     /// pays, last year's.
-    static func forecastSetAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, now: Date, calendar: Calendar = .current) -> Double {
+    static func forecastSetAsideRate(entries: [LedgerEntry], trips: [MileageEntry] = [], profile: TaxProfile, now: Date, calendar: Calendar = .books) -> Double {
         let year = calendar.component(.year, from: now)
         let paidThisYear = entries.posted(through: now, calendar: calendar).contains { $0.isGross && calendar.component(.year, from: $0.date) == year }
         return setAsideRate(entries: entries, trips: trips, profile: profile, year: paidThisYear ? year : year - 1, now: now, calendar: calendar)
     }
 
     static func plan(report: ScheduleCReport, profile: TaxProfile, paidFederal: Double, paidState: Double, reserve: Double,
-                     now: Date, calendar: Calendar = .current) -> EstimatedTaxPlan {
+                     now: Date, calendar: Calendar = .books) -> EstimatedTaxPlan {
         let table = TaxYearTable.forYear(report.year)
         // Share of the tax year elapsed (at least one month, so early-January numbers aren't wildly scaled up).
         let yearStart = calendar.date(from: DateComponents(year: report.year, month: 1, day: 1)) ?? now

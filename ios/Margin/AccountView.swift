@@ -42,7 +42,7 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
             do {
                 let session = try await MarginAPI(baseURL: url, sessionToken: nil)
                     .request("/v1/auth/apple", method: "POST", body: body, as: SessionResponse.self)
-                tokens.save(session.sessionToken); tokens.saveAppleUserID(credential.user)
+                tokens.save(session.sessionToken); tokens.saveAppleUserID(credential.user); BankSyncViewModel.signedIn()
                 message = nil
             } catch { message = error.localizedDescription }
             refresh()
@@ -74,12 +74,17 @@ private struct SignedOutResponse: Decodable { let signedOut: Bool }
         guard let api = MarginAPI.signedIn() else { clearSession(); message = "Your session ended. Sign in again to delete your account."; return false }
         isWorking = true; defer { isWorking = false }
         do {
-            _ = try await api.request("/v1/account", method: "DELETE", as: DeletedResponse.self)
+            _ = try await api.request("/v1/account", method: "DELETE", timeout: 90, as: DeletedResponse.self)
             clearSession(); MarginService.lastKnownConnected = false
             message = "Your Stabilis account and bank connections were deleted. Your budget stays on your devices."
             return true
         } catch {
             refresh()   // a 401 clears the session; show the signed-out state rather than a dead Delete button
+            if !isSignedIn, (error as? MarginAPIError)?.code == "NO_CONNECTIONS" {
+                // Most likely an earlier try that went through after this device stopped waiting for it. No bank is left either way.
+                message = "No bank connections are left on the service, and you’re signed out. To be certain the account is gone too, sign in again and delete it."
+                return true
+            }
             message = isSignedIn ? error.localizedDescription : "Your session ended. Sign in again to delete your account."
             return false
         }

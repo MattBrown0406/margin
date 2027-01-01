@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -48,7 +49,7 @@ async function fixture({ plaid = new FakePlaid(), store: wrap = s => s, config: 
   const post = (url, payload, options = {}) => call(url, { method: 'POST', body: JSON.stringify(payload), ...options });
   const signIn = async (sub, extraBody = {}) => { const r = await post('/v1/auth/apple', { identityToken: sub, nonce: 'n', ...extraBody }, { auth: null }); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.sessionToken; };
   const readDisk = async () => JSON.parse(await fs.readFile(file, 'utf8'));
-  return { file, store, clock, session, call, post, signIn, readDisk, close: async () => { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); } };
+  return { base, file, store, clock, session, call, post, signIn, readDisk, close: async () => { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); } };
 }
 const quietly = async (fn, sink = []) => { const original = console.warn; console.warn = (...args) => sink.push(args.join(' ')); try { return await fn(); } finally { console.warn = original; } };
 
@@ -351,21 +352,60 @@ test('a failed Apple revocation is queued at deletion and retried until it succe
   } finally { await f.close(); }
 });
 
-test('config requires Apple credentials together and as a PEM key, accepting literal \\n', () => {
-  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey };
-  const config = loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123', APPLE_PRIVATE_KEY: escapedPem });
-  assert.equal(config.applePrivateKey, p8Pem.trim());
-  assert.throws(() => loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123' }), /set together/);
-  assert.throws(() => loadConfig({ ...base, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123', APPLE_PRIVATE_KEY: 'not a key' }), /APPLE_PRIVATE_KEY/);
+test('an Apple key pasted in any of the usual ways still works', () => {
+  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey, APPLE_TEAM_ID: 'TEAM123456', APPLE_KEY_ID: 'KEY1234567' };
+  const bare = p8Pem.replace(/-----[A-Z ]+-----/g, '');
+  const pasted = { asIs: p8Pem, escaped: escapedPem, spaces: p8Pem.replace(/\n/g, ' '), oneLine: p8Pem.replace(/\n/g, ''), windows: p8Pem.replace(/\n/g, '\r\n'), quoted: `"${p8Pem}"`, quotedEscaped: `"${escapedPem}"`, withoutHeaders: bare,
+    named: `APPLE_PRIVATE_KEY="${escapedPem}"`, doubleEscaped: p8Pem.replace(/\n/g, '\\\\n'), continued: p8Pem.replace(/\n/g, ' \\\n'), clipped: p8Pem.slice(1), curly: `“${p8Pem}”`, zeroWidth: p8Pem.replace(/\n/g, '\u200b\n') };
+  for (const [how, APPLE_PRIVATE_KEY] of Object.entries(pasted)) {
+    const config = loadConfig({ ...base, APPLE_TEAM_ID: ' TEAM123456\n', APPLE_PRIVATE_KEY });
+    assert.deepEqual([config.applePrivateKey, config.appleTeamId, config.appleCredentialsProblem], [p8Pem, 'TEAM123456', null], how);
+  }
+  // Converted with openssl, it's labelled another way: with the plain label it couldn't be read.
+  const converted = crypto.createPrivateKey(p8Pem).export({ type: 'sec1', format: 'pem' });
+  for (const APPLE_PRIVATE_KEY of [converted, converted.replace(/\n/g, '\\n'), `"${converted}"`]) {
+    const config = loadConfig({ ...base, APPLE_PRIVATE_KEY });
+    assert.deepEqual([config.applePrivateKey, config.appleCredentialsProblem], [converted, null]);
+  }
+  const ids = loadConfig({ ...base, APPLE_TEAM_ID: '"TEAM123456"', APPLE_KEY_ID: 'AuthKey_KEY1234567.p8', APPLE_PRIVATE_KEY: p8Pem });
+  assert.deepEqual([ids.appleTeamId, ids.appleKeyId, ids.appleCredentialsProblem], ['TEAM123456', 'KEY1234567', null]);
+  assert.equal(loadConfig({ TOKEN_ENCRYPTION_KEY: ` ${encryptionKey}\n` }).encryptionKey, encryptionKey, 'a copied space or line break is not part of a value');
 });
 
-test('config rejects an APPLE_PRIVATE_KEY that is not a P-256 EC key', () => {
-  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey, APPLE_TEAM_ID: 'TEAM123', APPLE_KEY_ID: 'KEY123' };
-  for (const [type, options] of [['rsa', { modulusLength: 2048 }], ['ec', { namedCurve: 'P-384' }], ['ed25519', undefined]]) {
-    const pem = crypto.generateKeyPairSync(type, options).privateKey.export({ type: 'pkcs8', format: 'pem' });
-    assert.throws(() => loadConfig({ ...base, APPLE_PRIVATE_KEY: pem }), /APPLE_PRIVATE_KEY must be a P-256/, type);
+test('unusable Apple credentials turn revocation off and are reported, but never stop the service', () => {
+  const base = { TOKEN_ENCRYPTION_KEY: encryptionKey }, both = { ...base, APPLE_TEAM_ID: 'TEAM123456', APPLE_KEY_ID: 'KEY1234567' };
+  const pem = (type, options) => crypto.generateKeyPairSync(type, options).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  for (const [env, problem] of [
+    [{ ...base, APPLE_TEAM_ID: 'TEAM123456' }, /set together/],
+    [{ ...both, APPLE_KEY_ID: 'My key', APPLE_PRIVATE_KEY: p8Pem }, /APPLE_KEY_ID must be/],
+    [{ ...both, APPLE_PRIVATE_KEY: 'not a key' }, /APPLE_PRIVATE_KEY must be the \.p8/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('rsa', { modulusLength: 2048 }) }, /P-256/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('ec', { namedCurve: 'P-384' }) }, /P-256/],
+    [{ ...both, APPLE_PRIVATE_KEY: pem('ed25519') }, /P-256/],
+  ]) {
+    const config = loadConfig(env);
+    assert.match(config.appleCredentialsProblem, problem);
+    assert.deepEqual([config.appleTeamId, config.appleKeyId, config.applePrivateKey], ['', '', '']);
   }
-  assert.equal(loadConfig({ ...base, APPLE_PRIVATE_KEY: p8Pem }).applePrivateKey, p8Pem);
+  assert.equal(loadConfig(base).appleCredentialsProblem, null);
+});
+
+test('health reports the Apple credentials and an unreadable data file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-health-')), file = path.join(dir, 'data.json');
+  const server = createApp({ config: { plaidEnv: 'sandbox', jwtSecret: secret, appleCredentialsProblem: 'APPLE_PRIVATE_KEY is wrong' }, plaid: {}, store: new FileStore(file, encryptionKey), checkEveryMs: 0 });
+  server.listen(0); await once(server, 'listening');
+  const health = async () => { const r = await fetch(`http://127.0.0.1:${server.address().port}/health`); return [r.status, await r.json()]; };
+  try {
+    const [status, fresh] = await health();
+    assert.deepEqual([status, fresh.ok, fresh.appleRevocation], [200, true, 'misconfigured']);
+    assert.equal(JSON.stringify(fresh).includes('is wrong'), false, 'the reason stays in the log');
+    for (const broken of ['{"users":', '{}', '[]', 'null', '{"users":[]}']) {
+      await fs.writeFile(file, broken);
+      const logs = [], original = console.warn; console.warn = line => logs.push(line);
+      try { const [bad, body] = await health(); assert.deepEqual([bad, body.ok], [503, false], broken); } finally { console.warn = original; }
+      assert.equal(await fs.readFile(file, 'utf8'), broken, 'an unreadable file is left for someone to look at');
+    }
+  } finally { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); }
 });
 
 // ---- 4. JWKS refetch amplification ----
@@ -521,4 +561,91 @@ test('production requires APPLE_BUNDLE_ID', () => {
   const env = { NODE_ENV: 'production', PLAID_ENV: 'production', MARGIN_JWT_SECRET: secret, MARGIN_JWT_ISSUER: 'iss', MARGIN_JWT_AUDIENCE: 'aud', PLAID_CLIENT_ID: 'c', PLAID_SECRET: 's', TOKEN_ENCRYPTION_KEY: encryptionKey };
   assert.throws(() => loadConfig(env), /APPLE_BUNDLE_ID is required in production/);
   assert.equal(loadConfig({ ...env, APPLE_BUNDLE_ID: bundleId }).appleBundleId, bundleId);
+});
+
+test('a changed encryption key is unhealthy, saves nothing new, and hurts nothing once the old one is back', async () => {
+  const f = await fixture(), wrong = new FileStore(f.store.file, 'cd'.repeat(32));
+  try {
+    assert.equal(await wrong.problem(), null, 'nothing saved yet: any key will do');
+    await f.store.saveItem('matt', { itemId: 'i1', accessToken: 'access-1', institutionName: 'Bank' });
+    assert.equal(await f.store.problem(), null);
+    const problem = await wrong.problem();
+    assert.equal(problem.fatal, true); assert.match(problem.reason, /TOKEN_ENCRYPTION_KEY/);
+    const before = await fs.readFile(f.store.file, 'utf8');
+    await assert.rejects(wrong.saveItem('matt', { itemId: 'i2', accessToken: 'access-2', institutionName: 'Bank' }), { status: 503 });
+    await assert.rejects(wrong.saveAppleRefreshToken('matt', 'refresh'), { status: 503 });
+    assert.equal(await fs.readFile(f.store.file, 'utf8'), before);
+    assert.equal(await f.store.getAccessToken('matt', 'i1'), 'access-1');
+  } finally { await f.close(); }
+});
+
+test('a bank saved under an older key can still be disconnected, and the account deleted', async () => {
+  const f = await fixture(), old = new FileStore(f.store.file, 'cd'.repeat(32));
+  try {
+    for (const id of ['i1', 'i2']) await old.saveItem('matt', { itemId: id, accessToken: `access-${id}`, institutionName: 'Bank' });
+    // As an older version of the service saved them after its key was changed.
+    const data = JSON.parse(await fs.readFile(f.store.file, 'utf8'));
+    data.users.other = { items: { i3: { ...data.users.matt.items.i1, token: f.store.seal('access-3', { users: {}, pendingAppleRevocations: [] }) } }, transactions: {} };
+    await fs.writeFile(f.store.file, JSON.stringify(data));
+    assert.equal(await f.store.problem(), null);
+    const logs = [];
+    await quietly(async () => {
+      const sync = await f.post('/v1/plaid/sync', { itemId: 'i1' });
+      assert.equal(sync.status, 409); assert.match(sync.data.error, /Disconnect it and connect again/);
+      assert.equal((await f.call('/v1/plaid/connections/i1', { method: 'DELETE' })).status, 200);
+      assert.equal((await f.call('/v1/account', { method: 'DELETE' })).status, 200);
+    }, logs);
+    assert.ok(logs.some(line => line.includes('i2')), 'the log names what to remove in the Plaid dashboard');
+    assert.deepEqual(Object.keys((await f.readDisk()).users), ['other']);
+    const missing = await f.call('/v1/plaid/connections/nope', { method: 'DELETE', auth: f.session('other') });
+    assert.deepEqual([missing.status, missing.data.code], [404, 'CONNECTION_NOT_FOUND']);
+  } finally { await f.close(); }
+});
+
+test('a failed write is unhealthy until one works, and leaves no copy of the data behind', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'margin-write-')), store = new FileStore(path.join(dir, 'data.json'), encryptionKey), rename = fs.rename;
+  try {
+    await store.revokeSessions('matt');
+    fs.rename = async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+    try {
+      await assert.rejects(store.revokeSessions('matt'));
+      assert.deepEqual(await store.problem(), { fatal: false, reason: 'the data file could not be written (ENOSPC)' });
+    } finally { fs.rename = rename; }
+    assert.equal(await store.problem(), null, 'checking again finds there is room');
+    assert.equal(await store.sessionGeneration('matt'), 1);
+    assert.deepEqual(await fs.readdir(dir), ['data.json']);
+    await fs.writeFile(path.join(dir, 'data.json.99999.tmp'), 'half');
+    await store.recoverAfterRestart();
+    assert.equal(await store.problem(), null);
+    assert.deepEqual(await fs.readdir(dir), ['data.json'], 'a copy left by a crash is cleared at start');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('deleting an account while Apple credentials are missing queues its token, which expires after 30 days', async () => {
+  const f = await fixture();
+  try {
+    await quietly(async () => {
+      const token = await f.signIn('off');
+      await f.store.saveAppleRefreshToken('apple:off', 'refresh-off');
+      assert.match(await (await fetch(`${f.base}/privacy`)).text(), /for up to 30 days/, 'the policy covers a token that is stored');
+      assert.equal((await f.call('/v1/account', { method: 'DELETE', auth: token })).status, 200);
+      assert.deepEqual((await f.store.pendingAppleRevocations()).map(entry => entry.refreshToken), ['refresh-off']);
+      const retry = ms => retryPendingAppleRevocations({ store: f.store, appleTokens: null, now: () => ms });
+      assert.deepEqual(await retry(T * 1000), { revoked: 0, kept: 1, expired: 0 });
+      assert.deepEqual(await retry(T * 1000 + 31 * DAY_MS), { revoked: 0, kept: 0, expired: 1 });
+    }, []);
+  } finally { await f.close(); }
+});
+
+test('credentials Apple turns down are reported; its other errors are not taken for that', async () => {
+  let code = 'invalid_client';
+  const tokens = tokenClient(async () => new Response(JSON.stringify({ error: code }), { status: 400 }));
+  await assert.rejects(tokens.exchange('c')); assert.equal(tokens.rejected, true);
+  code = 'invalid_grant';
+  await assert.rejects(tokens.exchange('c')); assert.equal(tokens.rejected, false);
+});
+
+test('an address that is not one is a plain 404', async () => {
+  const f = await fixture();
+  try { const [status] = await new Promise((resolve, reject) => http.get(`${f.base}//`, r => { r.resume(); resolve([r.statusCode]); }).on('error', reject)); assert.equal(status, 404); } finally { await f.close(); }
 });

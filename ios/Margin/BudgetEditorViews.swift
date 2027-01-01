@@ -82,7 +82,7 @@ struct BudgetEditorView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     private func reorder(_ numbers: [UUID: Int]) { BudgetEditor.apply(numbers, to: categories); save() }
-    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That change wasn’t saved: \(error.localizedDescription)" } }
+    private func save() { do { try BudgetEditor.save(context); error = nil } catch { self.error = "That change wasn’t saved. \(BudgetEditor.tryAgain)" } }
     private func renameGroup() {
         guard let old = renamingGroup else { return }
         let new = BudgetNames.clean(groupName)
@@ -113,6 +113,18 @@ struct LineEditView: View {
     @State private var balance = ""; @State private var target = ""; @State private var hasTargetDate = false; @State private var targetDate = Date.now
     @State private var canWait = false
     @State private var loaded = false
+    /// What the form showed when it opened.
+    @State private var shown: Fields?
+    private struct Fields {
+        let name: String, icon: String, group: String, amount: String, kind: LineKind, hasDueDay: Bool, dueDay: Int, canWait: Bool
+        let balance: String, target: String, hasTargetDate: Bool, targetDate: Date
+        init(_ line: BudgetCategory) {
+            name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
+            hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
+            balance = String(format: "%.2f", line.fundBalance); target = String(format: "%.2f", line.fundTarget)
+            hasTargetDate = line.fundTargetDate != nil; targetDate = line.fundTargetDate ?? .now
+        }
+    }
     @State private var error: String?
 
     private static let newGroupTag = "\u{1}new"
@@ -215,51 +227,68 @@ struct LineEditView: View {
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         if let line, line.isFund { unshown = NetAssignment.unshown(line.name, in: context) }
         guard let line else { group = groupNames.first ?? Self.newGroupTag; if groupNames.isEmpty { newGroup = "Everyday" }; return }
-        name = line.name; icon = line.icon; group = line.groupName; amount = String(format: "%.2f", line.monthlyLimit); kind = line.kind
-        hasDueDay = line.dueDay != nil; dueDay = min(31, max(1, line.dueDay ?? 1)); canWait = line.canWait
-        balance = String(format: "%.2f", line.fundBalance); target = String(format: "%.2f", line.fundTarget)
-        hasTargetDate = line.fundTargetDate != nil; targetDate = line.fundTargetDate ?? .now
+        let now = Fields(line); shown = now
+        name = now.name; icon = now.icon; group = now.group; amount = now.amount; kind = now.kind; hasDueDay = now.hasDueDay; dueDay = now.dueDay; canWait = now.canWait
+        balance = now.balance; target = now.target; hasTargetDate = now.hasTargetDate; targetDate = now.targetDate
+    }
+    /// Fields the person left alone take what the line has now: another device may have changed them while this was open.
+    private func takeNewer(from line: BudgetCategory) {
+        guard let shown else { return }
+        let now = Fields(line)
+        func take<T: Equatable>(_ field: Binding<T>, _ key: KeyPath<Fields, T>) { if field.wrappedValue == shown[keyPath: key] { field.wrappedValue = now[keyPath: key] } }
+        take($name, \.name); take($icon, \.icon); take($group, \.group); take($amount, \.amount); take($kind, \.kind); take($hasDueDay, \.hasDueDay); take($dueDay, \.dueDay)
+        take($canWait, \.canWait); take($balance, \.balance); take($target, \.target); take($hasTargetDate, \.hasTargetDate); take($targetDate, \.targetDate)
+        self.shown = now
     }
 
     private func save() {
-        guard canSave, let planned = planningNumber(amount) else { return }
         // Someone else's edit (another device) may have taken the line away while this was open.
         if let line, line.modelContext == nil || line.isDeleted { dismiss(); return }
-        let new = BudgetNames.clean(name), saved: BudgetCategory, before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
-        if let line {
-            BudgetEditor.rename(line, to: new, in: context)
-            if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
-            saved = line
-        } else {
-            saved = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
-            saved.addedByHand = true
-            context.insert(saved); BudgetEditor.takeName(new, in: context)
-        }
-        saved.icon = icon
-        saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday
-        saved.dueDay = kind == .fixed && hasDueDay ? dueDay : nil
-        let wasWaiting = saved.canWait
-        saved.canWait = canWait && !isTaxLine
-        if saved.canWait, !wasWaiting { saved.waitOrder = (categories.filter { $0.canWait && $0.id != saved.id }.map(\.waitOrder).max() ?? 0) + 1 }
-        if kind == .fund {
-            saved.fundBalance = planningNumber(balance.isEmpty ? "0" : balance) ?? 0; saved.fundTarget = planningNumber(target.isEmpty ? "0" : target) ?? 0
-            saved.fundTargetDate = hasTargetDate ? targetDate : nil
-            // A fund and a goal with the same name are one pot of money. A goal that already holds something wins over a
-            // fund only now taking its name; otherwise the figures just typed do.
-            if let goal = goals.first(where: { same($0.name, new) }) {
-                if before != .fund, saved.fundBalance == 0 { saved.fundBalance = goal.saved } else { goal.saved = saved.fundBalance }
-                if saved.fundTarget == 0 { saved.fundTarget = goal.target } else { goal.target = saved.fundTarget }
+        if let line { takeNewer(from: line) }
+        guard canSave, let planned = planningNumber(amount) else { return }
+        let new = BudgetNames.clean(name), before = line?.kind, moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0, held = line?.isFund == true ? line?.fundBalance : nil
+        var made: BudgetCategory! = line
+        BudgetEditor.edit(in: context) {
+            if let line {
+                BudgetEditor.rename(line, to: new, in: context)
+                if abs(line.monthlyLimit - planned) > 0.004 || line.kind != kind || line.dueDay != (kind == .fixed && hasDueDay ? dueDay : nil) { BudgetEditor.keepPast(of: line) }
+                if abs(line.monthlyLimit - planned) > 0.004 { line.monthlyLimit = planned; line.leanOriginalLimit = nil; line.leanTrimmedLimit = nil; line.leanUntilMonthKey = "" }
+            } else {
+                made = BudgetCategory(name: new, icon: icon, monthlyLimit: planned, colorHex: "2A9D8F", groupName: chosenGroup)
+                made.addedByHand = true
+                context.insert(made); BudgetEditor.takeName(new, in: context)
+            }
+            let saved: BudgetCategory = made
+            saved.icon = icon
+            saved.isFund = kind == .fund; saved.isFlexible = kind == .everyday
+            saved.dueDay = kind == .fixed && hasDueDay ? dueDay : nil
+            if line == nil { BudgetEditor.startPlan(of: saved, in: context) }
+            let wasWaiting = saved.canWait
+            saved.canWait = canWait && !isTaxLine
+            if saved.canWait, !wasWaiting { saved.waitOrder = (categories.filter { $0.canWait && $0.id != saved.id }.map(\.waitOrder).max() ?? 0) + 1 }
+            if kind == .fund {
+                saved.fundBalance = planningNumber(balance.isEmpty ? "0" : balance) ?? 0; saved.fundTarget = planningNumber(target.isEmpty ? "0" : target) ?? 0
+                saved.fundTargetDate = hasTargetDate ? targetDate : nil
+                // A fund and a goal with the same name are one pot of money. A goal that already holds something wins over a
+                // fund only now taking its name; otherwise the figures just typed do.
+                if let goal = goals.first(where: { same($0.name, new) }) {
+                    if before != .fund, saved.fundBalance == 0 { saved.fundBalance = goal.saved } else { goal.saved = saved.fundBalance }
+                    if saved.fundTarget == 0 { saved.fundTarget = goal.target } else { goal.target = saved.fundTarget }
+                }
+            }
+            if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
+            if kind == .fund {
+                let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
+                BudgetEditor.balanceTyped(saved, was: held, moved: recorded, in: context)
             }
         }
-        if let before { BudgetEditor.kindChanged(saved, from: before, in: context) }
-        if kind == .fund, moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
-        if kind == .fund { BudgetEditor.balanceTyped(saved, was: held, in: context) }
+        let saved: BudgetCategory = made
         let lines = categories.contains { $0.id == saved.id } ? categories : categories + [saved]
         if line == nil || saved.groupName != chosenGroup {
             saved.groupName = chosenGroup
             BudgetEditor.apply(PlanOrder.placingLast(saved.id, in: lines.map(\.place)), to: lines)
         }
-        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }
 
@@ -302,7 +331,7 @@ private struct DeleteLineView: View {
             if line.isFund, line.fundBalance > 0.005 {
                 Section { Text(goalKeepsIt ? "Your \(name) goal keeps the \(line.fundBalance.moneyExact) saved in this fund."
                                : target?.isFund == true ? "Its balance of \(line.fundBalance.moneyExact) moves to \(target?.name ?? "")."
-                               : "Its balance of \(line.fundBalance.moneyExact) won’t be tracked any more. Move it to another fund to keep counting it. No real money moves.").font(.subheadline) }
+                               : "What you saved in it from your Net goes back to “to assign”. The rest of its \(line.fundBalance.moneyExact) won’t be tracked any more, unless you move it to another fund. No real money moves.").font(.subheadline) }
             }
             Section {
                 Button("Delete \(name)", role: .destructive) { confirming = true }.accessibilityIdentifier("confirmDelete")
@@ -313,7 +342,7 @@ private struct DeleteLineView: View {
         .confirmationDialog("Delete \(name)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete \(name)", role: .destructive) {
                 BudgetEditor.delete(line, movingTo: target, in: context)
-                do { try BudgetEditor.save(context); done() } catch { self.error = "Nothing was deleted: \(error.localizedDescription)" }
+                do { try BudgetEditor.save(context); done() } catch { self.error = BudgetEditor.tryAgain }
             }
         } message: { Text(target.map { "Its entries move to \($0.name)." } ?? "Its entries keep the name \(name).") }
     }
@@ -344,9 +373,15 @@ struct GoalEditView: View {
     @Query private var categories: [BudgetCategory]
     @Query private var goals: [SavingsGoal]
     let goal: SavingsGoal?
-    @State private var name = ""; @State private var icon = "star.fill"; @State private var date = Calendar.current.date(byAdding: .year, value: 1, to: .now) ?? .now
+    @State private var name = ""; @State private var icon = "star.fill"; @State private var date = Calendar.books.date(byAdding: .year, value: 1, to: .now) ?? .now
     @State private var added = ""; @State private var saved = ""; @State private var target = ""
     @State private var loaded = false; @State private var confirmDelete = false; @State private var error: String?
+    /// What the form showed when it opened.
+    @State private var shown: Fields?
+    private struct Fields {
+        let name: String, icon: String, date: Date, saved: String, target: String
+        init(_ goal: SavingsGoal) { name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target) }
+    }
 
     private func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
     /// Blank or "0" means zero; anything else must be a valid amount.
@@ -394,7 +429,7 @@ struct GoalEditView: View {
         Button("Delete goal", role: .destructive) {
             guard let goal else { return }
             BudgetEditor.delete(goal, in: context)
-            do { try BudgetEditor.save(context); dismiss() } catch { self.error = "Nothing was deleted: \(error.localizedDescription)" }
+            do { try BudgetEditor.save(context); dismiss() } catch { self.error = BudgetEditor.tryAgain }
         }
      } message: { Text(fund != nil ? "The fund in your budget stays, with its balance." : "Your savings aren’t affected; Stabilis just stops tracking this goal.") }
      .toolbar {
@@ -407,9 +442,20 @@ struct GoalEditView: View {
         loaded = true; leftToAssign = NetAssignment.leftToAssign(in: context)
         guard let goal else { return }
         unshown = NetAssignment.unshown(goal.name, in: context)
-        name = goal.name; icon = goal.icon; date = goal.targetDate; saved = String(format: "%.2f", goal.saved); target = String(format: "%.2f", goal.target)
+        let now = Fields(goal); shown = now
+        name = now.name; icon = now.icon; date = now.date; saved = now.saved; target = now.target
+    }
+    /// Fields the person left alone take what the goal has now: another device may have added to it while this was open.
+    private func takeNewer(from goal: SavingsGoal) {
+        guard let shown else { return }
+        let now = Fields(goal)
+        func take<T: Equatable>(_ field: Binding<T>, _ key: KeyPath<Fields, T>) { if field.wrappedValue == shown[keyPath: key] { field.wrappedValue = now[keyPath: key] } }
+        take($name, \.name); take($icon, \.icon); take($date, \.date); take($saved, \.saved); take($target, \.target)
+        self.shown = now
     }
     private func save() {
+        if let goal, goal.modelContext == nil || goal.isDeleted { dismiss(); return }
+        if let goal { takeNewer(from: goal) }
         guard canSave, let add = amountOrZero(added), let current = amountOrZero(saved), let goalTarget = Double(moneyInput: target) else { return }
         let moved = cameFromNet && raise > 0.005 ? raise : 0, left = moved > 0 ? NetAssignment.leftToAssign(in: context) : 0
         let new = BudgetNames.clean(name), total = ((current + add) * 100).rounded() / 100, item: SavingsGoal
@@ -422,12 +468,12 @@ struct GoalEditView: View {
         }
         item.saved = total; item.target = goalTarget; item.targetDate = date; item.icon = icon
         // Keep the same-named sinking fund (the Peace Number) in step: they are one pot of money.
+        let recorded = moved > 0 ? BudgetEditor.recordMoved(moved, to: new, left: left, in: context) : 0
         for fund in categories where fund.isFund && same(fund.name, new) {
             let held = fund.fundBalance
-            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held, in: context) }
+            if goal == nil, total == 0 { item.saved = held } else { fund.fundBalance = item.saved; BudgetEditor.balanceTyped(fund, was: held, moved: recorded, in: context) }
             fund.fundTarget = item.target
         }
-        if moved > 0 { BudgetEditor.recordMoved(moved, to: new, left: left, in: context) }
-        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved: \(error.localizedDescription)" }
+        do { try BudgetEditor.save(context); dismiss() } catch { self.error = "That wasn’t saved. \(BudgetEditor.tryAgain)" }
     }
 }

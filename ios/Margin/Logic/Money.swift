@@ -1,6 +1,8 @@
 import Foundation
 
 extension Double {
+    /// The largest amount the app takes, in dollars: past it a Double can't hold every cent.
+    static let largestMoney = Double(1 << 52) / 100
     var money: String { formatted(.currency(code: "USD").precision(.fractionLength(0))) }
     var wholePercent: String { formatted(.percent.precision(.fractionLength(0))) }
     /// Exact amount for individual transactions, where rounding to whole dollars would misstate them.

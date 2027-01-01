@@ -33,7 +33,7 @@ import SwiftData
     init(title: String, amount: Double, date: Date = .now, category: String, isIncome: Bool = false,
          isEssential: Bool = true, ledgerScope: String = "personal", incomeKind: String? = nil,
          jobID: UUID? = nil) {
-        self.id = UUID(); self.title = title; self.amount = amount; self.date = Calendar.current.entryDate(for: date)
+        self.id = UUID(); self.title = title; self.amount = amount; self.date = Calendar.books.entryDate(for: date)
         self.category = category; self.isIncome = isIncome; self.isEssential = isEssential
         self.splitCategory = nil; self.splitAmount = nil
         self.externalID = nil; self.externalAccountID = nil; self.isPending = false
@@ -71,6 +71,8 @@ import SwiftData
     var leanOriginalLimit: Double?
     var leanTrimmedLimit: Double?
     var leanUntilMonthKey: String = ""
+    /// What the line planned in months before it was edited (`PlanLine.past`).
+    var pastPlansJSON: String?
 
     init(name: String, icon: String, monthlyLimit: Double, colorHex: String, isFlexible: Bool = true,
          groupName: String = "Everyday", dueDay: Int? = nil, isFund: Bool = false,
@@ -142,7 +144,7 @@ import SwiftData
     var createdAt: Date = Date.distantPast
 
     init(date: Date, miles: Double, isRoundTrip: Bool, purpose: String, destination: String, jobID: UUID?) {
-        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.miles = miles; self.isRoundTrip = isRoundTrip
+        self.id = UUID(); self.date = Calendar.books.entryDate(for: date); self.miles = miles; self.isRoundTrip = isRoundTrip
         self.purpose = purpose; self.destination = destination; self.jobID = jobID; self.createdAt = .now
     }
 }
@@ -159,12 +161,18 @@ extension Array where Element == MileageTrip {
 /// devices never overwrite each other.
 @Model final class LineChange {
     var id: UUID = UUID()
-    /// `line` or `goal`.
+    /// `line`, `goal`, or, not changes to a name, `month` (a checkpoint) and `entries` (deleted from the month in `fromName`).
     var kind: String = "line"
     var fromName: String = ""
     var toName: String?
     var removed: Bool = false
     var changedAt: Date = Date.distantPast
+    /// What a deleted line planned while it was there (`PlanLine.past`).
+    var pastPlansJSON: String?
+    /// Which of its purchases in those months are under another line now (`DeletedLine.moved`). For kind `entries`: a 1 for each, by line.
+    var movedEntriesJSON: String?
+    /// For kind `month`: how the month in `fromName` ("2026-12") had begun when the plan was edited in it (`NetCarry.Checkpoint`).
+    var checkpointJSON: String?
 
     init(kind: LineChangeInfo.Kind, from: String, to: String?, removed: Bool) {
         self.id = UUID(); self.kind = kind.rawValue; self.fromName = from; self.toName = to; self.removed = removed; self.changedAt = .now
@@ -172,7 +180,53 @@ extension Array where Element == MileageTrip {
     var info: LineChangeInfo { LineChangeInfo(kind: LineChangeInfo.Kind(rawValue: kind) ?? .line, from: fromName, to: toName, removed: removed, at: changedAt) }
 }
 
+extension LineChange {
+    var checkpoint: NetCarry.Checkpoint? {
+        get { checkpointJSON.flatMap { try? JSONDecoder().decode(NetCarry.Checkpoint.self, from: Data($0.utf8)) } }
+        set { checkpointJSON = newValue.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) } }
+    }
+    var movedEntries: [String: [Double]] {
+        get { movedEntriesJSON.flatMap { try? JSONDecoder().decode([String: [Double]].self, from: Data($0.utf8)) } ?? [:] }
+        set { movedEntriesJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).map { String(decoding: $0, as: UTF8.self) } }
+    }
+}
+
 extension Array where Element == LineChange {
+    /// Of the records of one name's deletion (two devices may each have made one), the one its plan is read from: where its entries
+    /// moved, if either moved them.
+    var planned: LineChange? {
+        let known = filter { $0.kind == LineChangeInfo.Kind.line.rawValue && $0.removed && $0.pastPlansJSON != nil }.sorted { $0.changedAt < $1.changedAt }
+        return known.last { $0.toName != nil } ?? known.last
+    }
+    /// Lines deleted since, for the months they were in.
+    func deletedLines() -> [DeletedLine] {
+        let history = history()
+        return Dictionary(grouping: self) { $0.fromName.lowercased() }.values.compactMap(\.planned).map {
+            DeletedLine(line: PlanLine(name: $0.fromName, monthlyLimit: 0, isFlexible: false, past: [PastPlan](stored: $0.pastPlansJSON)), entriesNow: history.entriesNow(after: $0.info), moved: $0.movedEntries)
+        }.sorted { $0.line.name < $1.line.name }
+    }
+    /// The checkpoint of each month. An edit replaces those it knows of, so if there are two, neither device had heard of the other's, and both
+    /// count, in the order they were made. Not one made on a device that didn't have most of the entries yet.
+    var checkpoints: [NetCarry.Checkpoint] {
+        let known = filter { $0.kind == LineChangeInfo.Kind.month.rawValue }.sorted { ($0.changedAt, $0.id.uuidString) < ($1.changedAt, $1.id.uuidString) }.compactMap(\.checkpoint)
+        let whole = known.filter { point in !known.contains { other in other.month <= point.month && other.isFarShort(point.totals ?? .init(), deleted: point.deleted) } }
+        return Dictionary(whole.map { ($0.month, $0) }, uniquingKeysWith: { $0.adding($1) }).values.sorted { $0.month < $1.month }
+    }
+    /// How many entries were deleted from each month, by line (`NetCarry.Records.deleted`).
+    var deletedEntries: [String: [String: Int]] {
+        filter { $0.kind == LineChangeInfo.Kind.entries.rawValue }.reduce(into: [:]) { $0[$1.fromName, default: [:]].merge($1.movedEntries.mapValues(\.count), uniquingKeysWith: +) }
+    }
+    /// What became of a fund that isn't one any more.
+    func potEnds(lines: [PlanLine], goals: [String]) -> (String) -> PotEnd {
+        let history = history(), live = Set(lines.map(\.name))
+        func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+        return { name in
+            if !lines.contains(where: { $0.isFund && same($0.name, name) }), goals.contains(where: { same($0, name) }) { return .kept }
+            guard let now = history.potNow(for: name, live: live) else { return .free }
+            if let fund = lines.first(where: { $0.isFund && same($0.name, now) }) { return .pot(fund.name) }
+            return history.current(name, renamesOnly: true) != nil && goals.contains { same($0, now) } ? .kept : .free
+        }
+    }
     func history(_ kind: LineChangeInfo.Kind = .line) -> LineHistory { LineHistory(map(\.info), kind: kind) }
 }
 
@@ -194,7 +248,7 @@ extension Array where Element == LineChange {
 
     init(title: String, expectedGross: Double, expectedNet: Double, expectedDate: Date) {
         self.id = UUID(); self.title = title; self.expectedGross = expectedGross; self.expectedNet = expectedNet
-        self.expectedDate = Calendar.current.entryDate(for: expectedDate); self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
+        self.expectedDate = Calendar.books.entryDate(for: expectedDate); self.status = "booked"; self.paidJobID = nil; self.createdAt = .now
     }
 
     var isOpen: Bool { status == "booked" }
@@ -210,7 +264,7 @@ extension Array where Element == LineChange {
 }
 
 extension Array where Element == Transaction {
-    func posted(inMonthThrough day: Date, calendar: Calendar = .current) -> [Transaction] {
+    func posted(inMonthThrough day: Date, calendar: Calendar = .books) -> [Transaction] {
         let period = calendar.startOfMonth(for: day)..<calendar.endOfDay(for: day)
         return filter { period.contains($0.date) }
     }
@@ -257,7 +311,12 @@ extension Transaction {
 }
 
 extension BudgetCategory {
-    var planLine: PlanLine { PlanLine(name: name, monthlyLimit: monthlyLimit, isFlexible: isFlexible, dueDay: dueDay, isFund: isFund) }
+    var planLine: PlanLine { PlanLine(name: name, monthlyLimit: monthlyLimit, isFlexible: isFlexible, dueDay: dueDay, isFund: isFund, past: [PastPlan](stored: pastPlansJSON)) }
+}
+
+extension [PastPlan] {
+    init(stored: String?) { self = stored.flatMap { try? JSONDecoder().decode([PastPlan].self, from: Data($0.utf8)) } ?? [] }
+    var stored: String? { isEmpty ? nil : (try? JSONEncoder().encode(self)).map { String(decoding: $0, as: UTF8.self) } }
 }
 
 /// Categories offered for the business ledger. Personal categories come from the user's budget.
@@ -282,11 +341,11 @@ enum StarterBudget {
         // Changes without any lines mean the person's own budget is still syncing: leave out what they renamed or deleted.
         let changes = (try? context.fetch(FetchDescriptor<LineChange>())) ?? []
         let lines = changes.history(), goals = changes.history(.goal)
-        let targetDate = Calendar.current.date(byAdding: .month, value: 8, to: .now)
+        let targetDate = Calendar.books.date(byAdding: .month, value: 8, to: .now)
         let seedCategories = [
             BudgetCategory(name: "Giving", icon: "heart", monthlyLimit: 300, colorHex: "72BFA0", isFlexible: false, groupName: "Giving"),
             BudgetCategory(name: "Peace Number", icon: "shield.fill", monthlyLimit: 1050, colorHex: "72BFA0", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 25000, fundTargetDate: targetDate),
-            BudgetCategory(name: "Car repairs", icon: "wrench.fill", monthlyLimit: 150, colorHex: "5F8FA3", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 1800, fundTargetDate: Calendar.current.date(byAdding: .month, value: 10, to: .now)),
+            BudgetCategory(name: "Car repairs", icon: "wrench.fill", monthlyLimit: 150, colorHex: "5F8FA3", isFlexible: false, groupName: "Saving & Funds", isFund: true, fundTarget: 1800, fundTargetDate: Calendar.books.date(byAdding: .month, value: 10, to: .now)),
             BudgetCategory(name: "Mortgage", icon: "house.fill", monthlyLimit: 2650, colorHex: "264653", isFlexible: false, groupName: "Housing", dueDay: 3),
             BudgetCategory(name: "Utilities", icon: "bolt.fill", monthlyLimit: 450, colorHex: "264653", isFlexible: false, groupName: "Housing", dueDay: 12),
             BudgetCategory(name: "Groceries", icon: "cart.fill", monthlyLimit: 700, colorHex: "E9C46A", groupName: "Food"),
@@ -327,6 +386,8 @@ enum StarterBudget {
     var withholding: Double = 0
     var priorYearTax: Double = 0
     var priorYearHighIncome: Bool = false
+    /// The tax year those two are for (0: typed before this was kept, for 2025).
+    var priorTaxYear: Int = 0
     var includeQBI: Bool = false
     var taxLineName: String = "Tax reserve"
     /// Correction to the tax reserve, which is otherwise worked out from records (Net assigned to taxes minus what
@@ -362,6 +423,17 @@ enum StarterBudget {
         TaxProfile(filingStatus: FilingStatus(rawValue: filingStatus) ?? .single, stateRate: stateTaxRate, otherIncome: otherIncome, ownWages: ownWages, withholding: withholding,
                    priorYearTax: priorYearTax, priorYearHighIncome: priorYearHighIncome, includeQBI: includeQBI)
     }
+    /// For planning one tax year: last year's figures only if they're for the year before it.
+    func taxProfile(for year: Int) -> TaxProfile {
+        var profile = taxProfile
+        if !EstimatedTax.priorTaxApplies(entered: priorTaxYear, plannerYear: year) { profile.priorYearTax = 0; profile.priorYearHighIncome = false }
+        return profile
+    }
+    /// Typing either figure is about the year before `year`; whatever was there for another year goes.
+    func setPrior(tax: Double? = nil, highIncome: Bool? = nil, for year: Int) {
+        let known = taxProfile(for: year)
+        priorYearTax = tax ?? known.priorYearTax; priorYearHighIncome = highIncome ?? known.priorYearHighIncome; priorTaxYear = year - 1
+    }
     var strategy: PayoffStrategy { PayoffStrategy(rawValue: debtStrategy) ?? .snowball }
 
     /// The record in use: the oldest (ties by id), so every device agrees.
@@ -378,8 +450,16 @@ enum StarterBudget {
         if otherIncome == 0 { otherIncome = other.otherIncome }
         if ownWages == 0 { ownWages = other.ownWages }
         if withholding == 0 { withholding = other.withholding }
-        if priorYearTax == 0 { priorYearTax = other.priorYearTax }
-        priorYearHighIncome = priorYearHighIncome || other.priorYearHighIncome
+        // The later year's figures, as one: an amount and whether it was a high-income year belong together.
+        // For the same year, whichever has the amount; if only one of them says high income, it was one.
+        let (mine, theirs) = (EstimatedTax.priorTaxYear(entered: priorTaxYear), EstimatedTax.priorTaxYear(entered: other.priorTaxYear))
+        if mine == theirs {
+            if priorYearTax == 0 { priorYearTax = other.priorYearTax }
+            priorYearHighIncome = priorYearHighIncome || other.priorYearHighIncome
+            priorTaxYear = max(priorTaxYear, other.priorTaxYear)
+        } else if theirs > mine {
+            priorYearTax = other.priorYearTax; priorYearHighIncome = other.priorYearHighIncome; priorTaxYear = other.priorTaxYear
+        }
         includeQBI = includeQBI || other.includeQBI
         if taxLineName == "Tax reserve" { taxLineName = other.taxLineName }
         if taxReserveAdjustment == 0 { taxReserveAdjustment = other.taxReserveAdjustment }
@@ -425,7 +505,7 @@ enum StarterBudget {
     }
     var info: DebtInfo {
         DebtInfo(id: id, name: name, balance: balance, apr: apr, minimumPayment: minimumPayment, customRank: customRank,
-                 paidThisMonth: paidMonthKey == Calendar.current.monthKey(for: .now) ? paidThisMonth : 0)
+                 paidThisMonth: paidMonthKey == Calendar.books.monthKey(for: .now) ? paidThisMonth : 0)
     }
     /// Records a payment made on `date`: it lowers the balance and, if it's this month's, counts toward this month.
     func recordPayment(_ amount: Double, on date: Date, now: Date = .now) {
@@ -434,7 +514,7 @@ enum StarterBudget {
     }
     /// A payment on a bank-linked debt, whose balance comes from the bank: counts toward this month only.
     func countTowardMonth(_ amount: Double, on date: Date, now: Date = .now) {
-        let calendar = Calendar.current
+        let calendar = Calendar.books
         (paidMonthKey, paidThisMonth) = DebtPayoff.tally(month: paidMonthKey, paid: paidThisMonth, adding: amount,
                                                          paymentMonth: calendar.monthKey(for: date), currentMonth: calendar.monthKey(for: now))
     }
@@ -462,11 +542,11 @@ enum StarterBudget {
     var updatedAt: Date = Date.distantPast
 
     init(monthStart: Date, assets: Double, debts: Double) {
-        self.id = UUID(); self.monthStart = monthStart; self.monthKey = Calendar.current.monthKey(for: monthStart)
+        self.id = UUID(); self.monthStart = monthStart; self.monthKey = Calendar.books.monthKey(for: monthStart)
         self.assets = assets; self.debts = debts; self.updatedAt = .now
     }
     var netWorth: Double { assets - debts }
-    var month: Date { Calendar.current.startOfMonth(key: monthKey) ?? monthStart }
+    var month: Date { Calendar.books.startOfMonth(key: monthKey) ?? monthStart }
 }
 
 /// Part of the month's Net assigned to a plan line. One assignment (`batchID`) can be undone as a whole.
@@ -483,10 +563,20 @@ enum StarterBudget {
     var amount: Double = 0
     /// Recorded because the person raised the balance themselves: the money was in it already, so undoing leaves the balance alone.
     var byHand: Bool = false
+    /// In a fund only because the line's purchases were paid with it before it was a fund: it never was in the balance.
+    var paidOut: Bool = false
+    /// Which assignment this was part of until a plan edit moved it, and what to: two devices that made the same edit each have one.
+    var movedFrom: String = ""
+    var isWhereItMoved: Bool { !movedFrom.isEmpty && movedFrom.hasSuffix("|\(kind)|\(target)") }
 
     init(batchID: UUID, date: Date, monthStart: Date, target: String, kind: String, amount: Double) {
-        self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.current.monthKey(for: monthStart)
+        self.id = UUID(); self.batchID = batchID; self.date = date; self.monthStart = monthStart; self.monthKey = Calendar.books.monthKey(for: monthStart)
         self.target = target; self.kind = kind; self.amount = amount
+    }
+    /// Part of this, moved to another line.
+    func moved(to target: String, kind: AllocationTarget.Kind, amount: Double) -> NetAllocation {
+        let part = NetAllocation(batchID: batchID, date: date, monthStart: monthStart, target: target, kind: kind.rawValue, amount: (amount * 100).rounded() / 100)
+        part.movedFrom = "\(id.uuidString)|\(kind.rawValue)|\(target)"; return part
     }
 }
 
@@ -494,10 +584,16 @@ enum StarterBudget {
 /// out of it, plus any correction.
 enum TaxReserve {
     static func balance(adjustment: Double, allocations: [NetAllocation], payments: [EstimatedTaxPayment], now: Date = .now) -> Double {
-        let end = Calendar.current.endOfDay(for: now)
+        let end = Calendar.books.endOfDay(for: now)
         let funded = allocations.filter { $0.date < end && AllocationKinds.fundsTaxReserve($0.kind) }.reduce(0) { $0 + $1.amount }
         let used = EstimatedTaxPayment.posted(payments, through: now).reduce(0) { $0 + $1.reserveUsed }
         return adjustment + funded - used
+    }
+    /// Set aside from jobs paid after `year`: in January, while last year's final payment is still being planned, it's this
+    /// year's tax and can't also pay for last year's.
+    static func setAside(after year: Int, allocations: [NetAllocation], now: Date = .now) -> Double {
+        let end = Calendar.books.endOfDay(for: now)
+        return allocations.filter { $0.kind == AllocationKinds.grossTax && $0.date < end && (Int($0.monthKey.prefix(4)) ?? year) > year }.reduce(0) { $0 + $1.amount }
     }
 }
 
@@ -511,7 +607,7 @@ enum TaxReserve {
     var reserveUsed: Double = 0
 
     init(date: Date, amount: Double, taxYear: Int, isState: Bool, reserveUsed: Double) {
-        self.id = UUID(); self.date = Calendar.current.entryDate(for: date); self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
+        self.id = UUID(); self.date = Calendar.books.entryDate(for: date); self.amount = amount; self.taxYear = taxYear; self.isState = isState; self.reserveUsed = reserveUsed
     }
 }
 
@@ -570,7 +666,7 @@ func addToFundOrGoal(_ name: String, amount: Double, categories: [BudgetCategory
 
 extension EstimatedTaxPayment {
     static func posted(_ payments: [EstimatedTaxPayment], through day: Date) -> [EstimatedTaxPayment] {
-        let end = Calendar.current.endOfDay(for: day)
+        let end = Calendar.books.endOfDay(for: day)
         return payments.filter { $0.date < end }
     }
 }
