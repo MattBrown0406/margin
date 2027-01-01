@@ -81,10 +81,11 @@ private struct Field<T> { let get: (T) -> AnyHashable; let copy: (T, T) -> Void 
         let specs: [(String, Double, LineKind)] = [("Rent", 1500, .fixed), ("Food", 800, .everyday), ("Car", 200, .fund), ("Trip", 100, .fund), ("Gym", 100, .fixed), ("Fun", 300, .everyday), ("Home", 150, .fund), ("Pet", 60, .fund)]
         for (i, s) in specs.enumerated() { let l = BudgetCategory(name: s.0, icon: "circle", monthlyLimit: s.1, colorHex: "0", isFlexible: s.2 == .everyday, isFund: s.2 == .fund); l.createdAt = month(-9).addingTimeInterval(Double(i)); c.insert(l) }
         func roll(_ q: ClosedRange<Int>) -> Double { Double(Int.random(in: q, using: &r)) }
+        // (Net is put in on the day it's recorded, so never later than today: that matters in the first days of a month.)
         for back in 0...6 {
             c.insert(Transaction(title: "Pay", amount: roll(3300...4300), date: month(-back).addingTimeInterval(86_400), category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net"))
             for s in specs { let l = x.line(s.0)!
-                if s.2 == .fund { if roll(0...9) < 8 { let v = roll(10...Int(s.1)); c.insert(NetAllocation(batchID: UUID(), date: month(-back).addingTimeInterval(9 * 86_400), monthStart: month(-back), target: s.0, kind: "fund", amount: v)); l.fundBalance += v }; if back > 0, roll(0...9) < 2 { c.insert(Transaction(title: "Use", amount: roll(5...60), date: month(-back).addingTimeInterval(15 * 86_400), category: s.0, ledgerScope: "personal")) } }
+                if s.2 == .fund { if roll(0...9) < 8 { let v = roll(10...Int(s.1)); c.insert(NetAllocation(batchID: UUID(), date: min(.now, month(-back).addingTimeInterval(9 * 86_400)), monthStart: month(-back), target: s.0, kind: "fund", amount: v)); l.fundBalance += v }; if back > 0, roll(0...9) < 2 { c.insert(Transaction(title: "Use", amount: roll(5...60), date: month(-back).addingTimeInterval(15 * 86_400), category: s.0, ledgerScope: "personal")) } }
                 else if roll(0...9) < 9 { c.insert(Transaction(title: "Shop", amount: roll(Int(s.1) / 2...Int(s.1) * 11 / 10), date: month(-back).addingTimeInterval(5 * 86_400), category: s.0, ledgerScope: "personal")) }
             }
         }
