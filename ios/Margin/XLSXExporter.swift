@@ -55,7 +55,7 @@ enum XLSXExporter {
         let businessSpend = expenses.filter { $0.ledgerScope == "business" }.reduce(0) { $0 + $1.amount }
         let personalSpend = expenses.filter { $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
 
-        var incomeRows: [[WorkbookCell]] = [[.text("Date received"), .text("Intervention / job"), .text("Gross received by business"), .text("Net transferred personal"), .text("Transfer date")]]
+        var incomeRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross received by business"), .text("Net transferred personal"), .text("Transfer date")]]
         var transfersByJob = Dictionary(grouping: netRows, by: \.jobID)
         for entry in grossRows {
             let transfers = entry.jobID.flatMap { transfersByJob.removeValue(forKey: $0) } ?? []
@@ -107,7 +107,7 @@ enum XLSXExporter {
             [.text("Retained in business"), .number(gross - businessSpend - net)],
             [.text("Personal expenses"), .number(personalSpend)],
             [.text("Personal margin"), .number(net - personalSpend)],
-            [.text("Note"), .text("Gross is money received from interventions. Net is money actually transferred from the business account to the personal account.")]
+            [.text("Note"), .text("Gross is money received for jobs. Net is money actually transferred from the business account to the personal account.")]
         ]
 
         let entries = reportTransactions.ledgerEntries, year = calendar.component(.year, from: reportMonth)

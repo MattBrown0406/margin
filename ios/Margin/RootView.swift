@@ -432,13 +432,13 @@ struct InterventionIncomeView: View {
         let decisions = Dictionary(grouping: allocations.filter(JobTaxSetAside.isDecision), by: \.target)
         let card = { (job: Transaction) in jobCard(job, recorded: job.jobID.flatMap { transfers[$0] } ?? [], costs: job.jobID.flatMap { costs[$0] } ?? [], rates: rates, decisions: decisions, trips: trips) }
         VStack(alignment: .leading, spacing: 14) {
-            Text("Income is recorded when an intervention pays—not on a payroll schedule.").font(.subheadline).foregroundStyle(.secondary)
+            Text("Income is recorded when a job pays—not on a payroll schedule.").font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 IncomeTotalCard(title: "GROSS", amount: gross, note: "Received by business", dark: true)
                 IncomeTotalCard(title: "NET", amount: net, note: "Transferred personal", dark: false)
             }
             ForEach(grossEntries) { card($0) }
-            if grossEntries.isEmpty { ContentUnavailableView("No intervention income", systemImage: "briefcase", description: Text("Use Add to record money when a job pays.")) }
+            if grossEntries.isEmpty { ContentUnavailableView("No job income", systemImage: "briefcase", description: Text("Use Add to record money when a job pays.")) }
             if !earlierEntries.isEmpty {
                 DisclosureGroup("Earlier jobs (\(earlierEntries.count))") { VStack(spacing: 12) { ForEach(earlierEntries) { card($0) } }.padding(.top, 8) }.tint(.marginInk)
             }
@@ -503,7 +503,7 @@ struct RecordNetTransferView: View {
         if grossEntry.modelContext == nil || grossEntry.isDeleted { Color.clear.onAppear { dismiss() } } else { form }
     }
     private var form: some View { NavigationStack { Form {
-        Section("Intervention") { LabeledContent("Job", value: grossEntry.title); LabeledContent("Gross received", value: grossEntry.amount.money) }
+        Section("Job") { LabeledContent("Name", value: grossEntry.title); LabeledContent("Gross received", value: grossEntry.amount.money) }
         if !unlinkedTransfers.isEmpty {
             Section {
                 Picker("Transfer", selection: $existingID) {
@@ -758,7 +758,7 @@ struct AddEntryView: View {
     private var netIsValid: Bool { net.trimmingCharacters(in: .whitespaces).isEmpty || Double(moneyInput: net) != nil }
     private var canSave: Bool { hasTitle && (type == 0 ? Double(moneyInput: amount) != nil && categoryOptions.contains(category) && split.isValid(total: Double(moneyInput: amount), main: category) : Double(moneyInput: gross) != nil && netIsValid) }
     var body: some View { NavigationStack { Form {
-        if prefill == nil { Picker("Type", selection: $type) { Text("Expense").tag(0); Text("Intervention income").tag(1) }.pickerStyle(.segmented) }
+        if prefill == nil { Picker("Type", selection: $type) { Text("Expense").tag(0); Text("Job income").tag(1) }.pickerStyle(.segmented) }
         if type == 0 {
             Section("Expense") { TextField("Merchant or description", text: $title); TextField("Amount", text: $amount).keyboardType(.decimalPad); DatePicker("Date", selection: $date, displayedComponents: .date) }
             Section("Ledger") {
@@ -779,11 +779,11 @@ struct AddEntryView: View {
                 }
             }
         } else {
-            Section("Job") { TextField("Intervention or job name", text: $title); TextField("Gross received by business", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $grossDate, displayedComponents: .date) }
+            Section("Job") { TextField("Job name", text: $title); TextField("Gross received by business", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $grossDate, displayedComponents: .date) }
             Section("Net transfer — optional") { Text("Leave this blank if the money has not moved into your personal account yet.").font(.caption).foregroundStyle(.secondary); TextField("Amount transferred personal", text: $net).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $netDate, displayedComponents: .date) }
         }
         Section { Button("Save entry") { saveEntry() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
-    }.keepsSplitFieldInView().numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log intervention income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }.keepsSplitFieldInView().numberPadDone().navigationTitle(type == 0 ? "Add expense" : "Log job income").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         .onAppear {
             if let prefill, title.isEmpty, amount.isEmpty {
                 title = prefill.title; amount = String(format: "%.2f", prefill.amount)
@@ -825,7 +825,7 @@ struct AddEntryView: View {
                 if !split.isSplit { MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer) }
             } else if let grossValue = Double(moneyInput: gross) {
                 let jobID = UUID()
-                writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
+                writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: "Job income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
                 if let netValue = Double(moneyInput: net) { writer.insert(Transaction(title: name, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
             }
             try writer.save()

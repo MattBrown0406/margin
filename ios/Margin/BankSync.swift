@@ -503,7 +503,7 @@ struct BankAccountsView: View {
             // The job id of an imported Gross (or a Net with no Gross) comes from the bank's transaction id, so a copy
             // imported on another device before iCloud syncs is the same job, and links made on either device agree.
             let jobID = kind == "net" ? (netJob(for: imported) ?? Self.bankJobID(imported.id)) : Self.bankJobID(imported.id)
-            tx = Transaction(title: imported.name, amount: abs(imported.amount), date: date, category: kind == "gross" ? "Intervention income" : "Owner transfer", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: jobID)
+            tx = Transaction(title: imported.name, amount: abs(imported.amount), date: date, category: kind == "gross" ? "Job income" : "Owner transfer", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: jobID)
         } else {
             // A refund is stored as a negative expense so it reduces spending in its category.
             let scope = reviewScope(imported)

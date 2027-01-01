@@ -70,7 +70,7 @@ struct ForecastView: View {
             }
             HStack { Text("Booked jobs").font(.title3.bold()); Spacer(); Button { booking = true } label: { Label("Book a job", systemImage: "plus") }.font(.subheadline.bold()).tint(.marginInk) }
             if openJobs.isEmpty {
-                ContentUnavailableView("Nothing booked", systemImage: "calendar.badge.plus", description: Text("Add interventions you’ve booked to keep them beside your plan until they pay."))
+                ContentUnavailableView("Nothing booked", systemImage: "calendar.badge.plus", description: Text("Add jobs you’ve booked to keep them beside your plan until they pay."))
             }
             ForEach(openJobs) { job in
                 let overdue = job.expectedDate < Calendar.books.startOfDay(for: .now)
@@ -220,7 +220,7 @@ struct BookJobView: View {
 
     private var editForm: some View { NavigationStack { Form {
         Section("Job") {
-            TextField("Intervention or client", text: $title).accessibilityIdentifier("bookingTitle")
+            TextField("Job or client", text: $title).accessibilityIdentifier("bookingTitle")
             DatePicker("Expected to pay", selection: $date, displayedComponents: .date)
         }
         Section {
@@ -260,7 +260,7 @@ struct BookJobView: View {
 
     private var addForm: some View { NavigationStack { Form {
         Section("Job") {
-            TextField("Intervention or client", text: $title)
+            TextField("Job or client", text: $title)
             TextField("Expected Gross", text: $gross).keyboardType(.decimalPad)
                 .onChange(of: gross) { if !netEdited, let value = Double(moneyInput: gross) { autoNet = String(format: "%.0f", value * rate); net = autoNet } }
             DatePicker("Expected to pay", selection: $date, displayedComponents: .date)
@@ -328,7 +328,7 @@ struct MarkJobPaidView: View {
         guard !recorded else { return }     // a second tap while the sheet closes
         recorded = true
         let jobID = UUID()
-        context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: "Intervention income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
+        context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: "Job income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
         if let netValue = Double(moneyInput: net) { context.insert(Transaction(title: job.title, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
         job.status = "paid"; job.paidJobID = jobID
         close()
