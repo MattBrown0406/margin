@@ -31,6 +31,22 @@ import SwiftData
                                         date: ISO8601DateFormatter.marginDate.string(from: day(-n / 8)), pending: false, category: "FOOD_AND_DRINK", itemId: "item-\(n % 2)")
             }
         }
+        // A few already sorted by Claude, one of each kind the card shows differently.
+        if ProcessInfo.processInfo.arguments.contains("-bankSorted") {
+            let bank = BankSyncViewModel.shared, date = ISO8601DateFormatter.marginDate.string(from: day(0))
+            UserDefaults.standard.set(true, forKey: BankSyncViewModel.sortingKey)
+            UserDefaults.standard.set(#"{"biz":"business","home":"personal"}"#, forKey: "margin.bankAccountScopes")
+            func add(_ id: String, _ name: String, _ amount: Double, _ plaid: String, _ kind: String, _ category: String?, sure: Bool = true) {
+                let ledger = id.hasPrefix("home") ? "personal" : "business"
+                bank.reviewTransactions.append(ImportedBankTransaction(id: id, accountId: ledger == "business" ? "biz" : "home", name: name, amount: amount, currency: "USD", date: date, pending: false, category: plaid, itemId: "item"))
+                bank.sorted[id] = SortedTransaction(id: id, ledger: ledger, kind: kind, category: category, sure: sure)
+            }
+            bank.reviewTransactions = []; bank.sorted = [:]
+            add("biz-1", "ZELLE FROM PAT JONES", -250, "TRANSFER_IN", "income", "Coaching")
+            add("biz-2", "LAKESIDE RECOVERY LLC", -1200, "INCOME", "income", "Consulting", sure: false)
+            add("home-1", "CORNER PHARMACY", 18.25, "GENERAL_MERCHANDISE", "expense", "Health")
+            add("home-2", "CARD PAYMENT", 300, "GENERAL_MERCHANDISE", "transfer", nil)
+        }
         try context.save()
         return container
     }

@@ -284,6 +284,55 @@ final class FeatureUITests: XCTestCase {
         XCTAssertTrue(copies.exists, "no saved copy"); shot("month closed")
     }
 
+    /// Claude's answers fill in the cards, can be changed, and the income type follows the payment into the reports.
+    func testImportTransactionsSortedByAI() {
+        launch(["-bankSorted"])
+        reach(app.staticTexts["Bank accounts"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["reviewCount"].waitForExistence(timeout: 20))
+        let types = app.buttons.matching(identifier: "incomeType")
+        XCTAssertTrue(types.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(types.firstMatch.label.contains("Coaching") || (types.firstMatch.value as? String ?? "").contains("Coaching"), types.firstMatch.debugDescription)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "aiNote").firstMatch.label, "Sorted by AI")
+        shot("sorted by AI")
+        reach(app.buttons["Import"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["ZELLE FROM PAT JONES"].waitForNonExistence(timeout: 10))
+        // The one it wasn't sure about: the person knows better.
+        XCTAssertTrue(app.staticTexts["AI’s best guess. Please check it."].waitForExistence(timeout: 10))
+        reach(types.firstMatch).tap()
+        app.buttons["Interventions"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["AI’s best guess. Please check it."].waitForNonExistence(timeout: 10))
+        reach(app.buttons["Import"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["LAKESIDE RECOVERY LLC"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["CORNER PHARMACY"].waitForExistence(timeout: 10))
+        reach(app.buttons["Import"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["CORNER PHARMACY"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(text(containing: "Looks like a transfer or card payment").waitForExistence(timeout: 10))
+        shot("transfer to skip")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["Reports"].tap()
+        reach(text(containing: "Income by type"))
+        XCTAssertTrue(text(containing: "Coaching").exists); XCTAssertTrue(text(containing: "Interventions").exists)
+        shot("income by type")
+    }
+
+    /// Nothing goes to Claude until the person allows it, and turning it off takes one tap.
+    func testSortingAsksFirst() {
+        launch(["-bankReview"])
+        reach(app.staticTexts["Bank accounts"].firstMatch).tap()
+        let toggle = app.switches["aiSorting"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 20)); XCTAssertEqual(toggle.value as? String, "0")
+        func flip() { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        flip()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 10)); shot("permission to sort")
+        app.alerts.buttons["Not now"].tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        flip(); app.alerts.buttons["Allow"].tap()
+        expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle); waitForExpectations(timeout: 10)
+        flip()
+        expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: toggle); waitForExpectations(timeout: 10)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     /// A first sync brings in hundreds of transactions: the list opens, and splitting, importing, skipping and showing more all work.
     func testReviewABigFirstBankSync() {
         launch(["-bankReview"])

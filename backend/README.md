@@ -60,6 +60,14 @@ Data files written by the earlier timestamp scheme still load: every user listed
 
 Deleting an account with no data also returns `200`. A link that completes after its session ended is refused with `401` and its Item is likewise removed at Plaid.
 
+### Sorting transactions
+
+`POST /v1/sort` (bearer) asks Claude what up to 50 saved bank transactions are. Body: `transactions` (`[{ id, ledger }]`, ledger `personal` or `business`), `personalCategories`, `businessCategories`, `incomeTypes` (names, ≤ 100 each of ≤ 80 characters) and optional `examples` (≤ 30 of `{ description, amount, type }`). Answers `200 { sorted: [{ id, ledger, kind, category, sure }] }`, where `kind` is `expense`, `income`, `pay`, `refund` or `transfer`.
+
+- Only ids come from the phone; descriptions and amounts are looked up in what the service has for that person. Runs of four or more digits are removed, and account names, last four digits and balances are never sent.
+- An answer is dropped unless its kind fits the transaction and its category is one of the names sent, so the list can be shorter than the request.
+- `429` after 100 requests per user in a rolling 24 hours, or when the shared `ASK_DAILY_GLOBAL_LIMIT` is used up; requests that cost nothing hand their slots back. `502` upstream failure or an unfinished reply; `503` without `ANTHROPIC_API_KEY`.
+
 ### Ask Stabilis
 
 `POST /v1/ask` sends the budget snapshot the phone computed (`context`, a plain JSON object at most 6 levels deep with at most 400 keys and array items in total, ≤ 8000 characters serialized) and a `question` (1–500 characters) to Claude, which explains the app's verdict in ≤ 120 words. The snapshot leaves the device and is sent to Anthropic, so disclose this in the privacy policy.
@@ -92,12 +100,12 @@ npm test
    - `APPLE_BUNDLE_ID`: the iOS bundle identifier (required in production)
    - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`: a Sign in with Apple key (.p8 PEM, which must be a P-256 EC key; however its line breaks survived being pasted), so account deletion revokes the user's Apple tokens (App Store guideline 5.1.1(v)); set all three or none. A mistake here turns revocation off and is reported in the log and by `/health`; it doesn't stop the service
    - `MARGIN_SESSION_TTL_DAYS`: session lifetime in days (default 30, 1–90)
-   - `ASK_DAILY_GLOBAL_LIMIT`: Ask Stabilis questions per rolling day across all users (default 2000)
-   - `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_MODEL`, default `claude-sonnet-5-5`) to enable Ask Stabilis, after `npm install`
+   - `ASK_DAILY_GLOBAL_LIMIT`: Ask Stabilis questions and sorting requests per rolling day across all users (default 2000)
+   - `ANTHROPIC_API_KEY` (and optionally `ANTHROPIC_MODEL`, default `claude-sonnet-5-5`) to enable Ask Stabilis and sorting, after `npm install`
 4. Replace the file store with a transactional managed database or mount encrypted persistent storage with backups.
 5. User sessions come from `POST /v1/auth/apple`; never bundle `MARGIN_JWT_SECRET` in the app.
 6. Configure an HTTPS domain and Plaid OAuth Universal Link.
-7. Add a privacy policy (including that Ask Stabilis sends the budget snapshot to Anthropic) and provider-required disclosures. In-app account deletion is `DELETE /v1/account`.
+7. Add a privacy policy (including that Ask Stabilis sends the budget snapshot, and sorting sends transactions, to Anthropic) and provider-required disclosures. In-app account deletion is `DELETE /v1/account`.
 8. Verify Bank of America in Plaid Production Link with the account owner on a physical iPhone.
 
 This repository intentionally contains no live credentials.

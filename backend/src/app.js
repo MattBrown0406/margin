@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { verifyBearerToken, signToken, isCurrentSession, sessionEnded } from './auth.js';
 import { createAskLimiter, isAskContext } from './assistant.js';
+import { readSortRequest, MAX_SORT } from './sorter.js';
 import { idTokenSubject } from './apple.js';
 import { MAX_SESSION_TTL_DAYS } from './config.js';
 import { privacyPolicyHtml } from './privacy.js';
@@ -28,6 +29,8 @@ const GLOBAL_ASK_KEY = '*';
 // Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; one that was or may be
 // billed (error.billed: a reply with no usable text, or none in time) keeps it, or those could spend past the caps.
 export const MAX_BANK_CONNECTIONS = 10;
+// Requests to sort transactions per person per day, each with up to MAX_SORT of them.
+export const SORT_DAILY_LIMIT = 100;
 const ASK_UNCOUNTED = new Set([429, 502, 503]);
 const APPLE_RETRY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -47,9 +50,9 @@ export async function retryPendingAppleRevocations({ store, appleTokens, now = (
   return result;
 }
 
-// apple/appleTokens/assistant are optional: without them their routes answer 503 (or, for appleTokens,
+// apple/appleTokens/assistant/sorter are optional: without them their routes answer 503 (or, for appleTokens,
 // Apple token exchange/revocation is skipped) and everything else works. `now` is injectable for tests.
-export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, askLimiter = createAskLimiter(), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now(), checkEveryMs = 15_000 }) {
+export function createApp({ config, plaid, store, apple = null, appleTokens = null, assistant = null, sorter = null, askLimiter = createAskLimiter(), sortLimiter = createAskLimiter({ limit: SORT_DAILY_LIMIT }), askGlobalLimiter = createAskLimiter({ limit: config.askDailyGlobalLimit || 2000 }), now = () => Date.now(), checkEveryMs = 15_000 }) {
   // Anyone can ask these, and each reads the whole data file: once in a while is enough.
   const everySoOften = work => { let last = null, at = -Infinity; return () => { const time = performance.now(); if (!last || time - at >= checkEveryMs) { at = time; last = work(); } return last; }; };
   const problemNow = everySoOften(() => store.problem()), hasAppleTokens = everySoOften(() => store.hasAppleTokens().catch(() => false));
@@ -209,6 +212,18 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         try { answer = await assistant.answer({ question, context }); }
         catch (error) { if (ASK_UNCOUNTED.has(Number(error.status)) && !error.billed) { askLimiter.release(userId); askGlobalLimiter.release(GLOBAL_ASK_KEY); } throw error; }
         return json(res, 200, { answer });
+      }
+      if (req.method === 'POST' && pathname === '/v1/sort') {
+        if (!sorter) throw httpError(503, "Sorting with AI isn't configured");
+        const request = readSortRequest(await body(req));
+        if (!request) throw httpError(400, `Send 1-${MAX_SORT} transactions with their ledgers, and the category lists`);
+        if (!sortLimiter.take(userId)) throw httpError(429, 'Daily sorting limit reached. The rest can be sorted tomorrow.');
+        // One daily cap for everything that costs money at Anthropic.
+        if (!askGlobalLimiter.take(GLOBAL_ASK_KEY)) { sortLimiter.release(userId); throw httpError(429, 'Sorting is at capacity today'); }
+        let sorted;
+        try { sorted = await sorter.sort(request, await store.getUser(userId)); }
+        catch (error) { if (ASK_UNCOUNTED.has(Number(error.status)) && !error.billed) { sortLimiter.release(userId); askGlobalLimiter.release(GLOBAL_ASK_KEY); } throw error; }
+        return json(res, 200, { sorted });
       }
       return json(res, 404, { error: 'Not found' });
     } catch (caught) {

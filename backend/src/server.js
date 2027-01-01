@@ -4,6 +4,7 @@ import { PlaidClient } from './plaid.js';
 import { createApp, retryPendingAppleRevocations } from './app.js';
 import { AppleIdentityVerifier, AppleTokenClient } from './apple.js';
 import { createAssistant } from './assistant.js';
+import { createSorter } from './sorter.js';
 
 const config = loadConfig();
 if (config.appleCredentialsProblem) console.error(`Sign in with Apple tokens will NOT be revoked when an account is deleted: ${config.appleCredentialsProblem}`);
@@ -14,8 +15,8 @@ if (problem) console.error(`NOT HEALTHY: ${problem.reason}`);
 const plaid = new PlaidClient(config);
 const apple = new AppleIdentityVerifier({ bundleId: config.appleBundleId });
 const appleTokens = new AppleTokenClient({ bundleId: config.appleBundleId, teamId: config.appleTeamId, keyId: config.appleKeyId, privateKey: config.applePrivateKey });
-const assistant = createAssistant(config);
-const server = createApp({ config, store, plaid, apple, appleTokens: appleTokens.configured ? appleTokens : null, assistant });
+const assistant = createAssistant(config), sorter = createSorter(config);
+const server = createApp({ config, store, plaid, apple, appleTokens: appleTokens.configured ? appleTokens : null, assistant, sorter });
 // Render's proxy keeps connections open longer than Node's 5 s default; a shorter server timeout causes stray 502s.
 server.keepAliveTimeout = 120_000;
 server.headersTimeout = 121_000;

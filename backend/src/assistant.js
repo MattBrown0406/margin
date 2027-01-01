@@ -1,6 +1,6 @@
 // "Ask Stabilis": explains an affordability verdict the phone already computed, using Claude.
 // The SDK is loaded lazily so tests and the bank routes run without it installed.
-const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, expose: true, ...extra });
+export const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, expose: true, ...extra });
 // A completed response is billed even when it carries no usable text, so its quota is never handed back.
 const billedFailure = () => httpError(502, 'Ask Stabilis could not answer right now', { billed: true });
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -66,16 +66,21 @@ export function mapSdkError(error, Anthropic) {
 
 export const userContent = (question, context) => `Budget snapshot (JSON, computed on the user's phone):\n${JSON.stringify(context)}\n\nQuestion: ${question}`;
 
-export function createAssistant(config, { loadSdk = () => import('@anthropic-ai/sdk') } = {}) {
-  if (!config.anthropicApiKey) return null;
+// Loads the SDK on the first use and keeps the client.
+export function sdkClient(config, { timeout, loadSdk = () => import('@anthropic-ai/sdk') }) {
   let sdk;
-  async function client() {
+  return async function client() {
     if (sdk) return sdk;
     let Anthropic;
     try { ({ default: Anthropic } = await loadSdk()); } catch (error) { console.error('Ask Stabilis: @anthropic-ai/sdk could not be loaded; run npm install in backend/', error.message); throw httpError(503, "Ask Stabilis isn't configured"); }
-    sdk = { Anthropic, client: new Anthropic({ apiKey: config.anthropicApiKey, maxRetries: 0, timeout: ASK_TIMEOUT_MS }) };
+    sdk = { Anthropic, client: new Anthropic({ apiKey: config.anthropicApiKey, maxRetries: 0, timeout }) };
     return sdk;
-  }
+  };
+}
+
+export function createAssistant(config, { loadSdk } = {}) {
+  if (!config.anthropicApiKey) return null;
+  const client = sdkClient(config, { timeout: ASK_TIMEOUT_MS, loadSdk });
   return {
     async answer({ question, context }) {
       const { Anthropic, client: anthropic } = await client();

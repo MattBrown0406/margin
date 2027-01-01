@@ -55,16 +55,16 @@ enum XLSXExporter {
         let businessSpend = expenses.filter { $0.ledgerScope == "business" }.reduce(0) { $0 + $1.amount }
         let personalSpend = expenses.filter { $0.ledgerScope == "personal" }.reduce(0) { $0 + $1.amount }
 
-        var incomeRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross received by business"), .text("Net transferred personal"), .text("Transfer date")]]
+        var incomeRows: [[WorkbookCell]] = [[.text("Date received"), .text("Job"), .text("Gross received by business"), .text("Net transferred personal"), .text("Transfer date"), .text("Income type")]]
         var transfersByJob = Dictionary(grouping: netRows, by: \.jobID)
         for entry in grossRows {
             let transfers = entry.jobID.flatMap { transfersByJob.removeValue(forKey: $0) } ?? []
-            incomeRows.append([.text(date(entry.date)), .text(entry.title), .number(entry.amount), transfers.isEmpty ? .text("Not transferred") : .number(transfers.reduce(0) { $0 + $1.amount }), .text(transfers.map { date($0.date) }.joined(separator: ", "))])
+            incomeRows.append([.text(date(entry.date)), .text(entry.title), .number(entry.amount), transfers.isEmpty ? .text("Not transferred") : .number(transfers.reduce(0) { $0 + $1.amount }), .text(transfers.map { date($0.date) }.joined(separator: ", ")), .text(IncomeTypes.type(of: entry.category))])
         }
 
         // Transfers from earlier jobs and standalone bank deposits also fund this month.
         for transfer in transfersByJob.values.flatMap({ $0 }).sorted(by: { ($0.date, $0.id.uuidString) < ($1.date, $1.id.uuidString) }) {
-            incomeRows.append([.text(""), .text(transfer.title), .number(0), .number(transfer.amount), .text(date(transfer.date))])
+            incomeRows.append([.text(""), .text(transfer.title), .number(0), .number(transfer.amount), .text(date(transfer.date)), .text("")])
         }
 
         var expenseRows: [[WorkbookCell]] = [[.text("Date"), .text("Ledger"), .text("Description"), .text("Category"), .text("Amount"), .text("Source")]]

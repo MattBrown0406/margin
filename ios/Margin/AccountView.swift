@@ -133,7 +133,7 @@ struct AccountView: View {
                 if account.isWorking { ProgressView() }
                 if let message = account.message { Text(message).font(.subheadline).foregroundStyle(.secondary) }
             } header: { Text("Account") } footer: {
-                Text("Signing in unlocks bank connections and Ask Stabilis. Your budget itself stays on your devices and in your iCloud.")
+                Text("Signing in unlocks bank connections, sorting with AI and Ask Stabilis. Your budget itself stays on your devices and in your iCloud.")
             }
             if let privacy = MarginService.baseURL?.appending(path: "privacy") {
                 Section { Link(destination: privacy) { Label("Privacy Policy", systemImage: "hand.raised") } }

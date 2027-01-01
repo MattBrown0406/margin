@@ -291,6 +291,7 @@ struct MarkJobPaidView: View {
     let recordedPayments: [Transaction]
     @State private var gross = ""; @State private var date = Date(); @State private var net = ""; @State private var netDate = Date()
     @State private var existingJobID: UUID?
+    @State private var incomeType = IncomeTypes.unsorted
     @State private var recorded = false
     @State private var problem: String?
 
@@ -310,7 +311,7 @@ struct MarkJobPaidView: View {
             } header: { Text("Already recorded?") } footer: { Text("If this payment came in through Add or a bank import, link it so it isn’t counted twice.") }
         }
         if existingJobID == nil {
-        Section("Received by business") { TextField("Gross received", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $date, displayedComponents: .date) }
+        Section("Received by business") { IncomeTypePicker(type: $incomeType); TextField("Gross received", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $date, displayedComponents: .date) }
         Section { TextField("Net transferred personal", text: $net).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $netDate, displayedComponents: .date) }
             header: { Text("Net transfer — optional") } footer: { Text("Leave blank until money actually moves to your personal account.") }
         }
@@ -328,7 +329,7 @@ struct MarkJobPaidView: View {
         guard !recorded else { return }     // a second tap while the sheet closes
         recorded = true
         let jobID = UUID()
-        context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: "Job income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
+        context.insert(Transaction(title: job.title, amount: grossValue, date: date, category: incomeType, isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
         if let netValue = Double(moneyInput: net) { context.insert(Transaction(title: job.title, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
         job.status = "paid"; job.paidJobID = jobID
         close()

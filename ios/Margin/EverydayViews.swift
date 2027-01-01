@@ -75,12 +75,13 @@ struct TransactionEditView: View {
         } footer: { if tx.externalID != nil { Text("Imported from your bank.") } }
         if tx.isIncome {
             Section {
-                LabeledContent("Type", value: tx.incomeKind == "gross" ? "Gross received by the business" : tx.incomeKind == "net" ? "Net transferred to personal" : "Income")
+                LabeledContent("Recorded as", value: tx.incomeKind == "gross" ? "Gross received by the business" : tx.incomeKind == "net" ? "Net transferred to personal" : "Income")
+                if tx.incomeKind == "gross" { IncomeTypePicker(type: Binding(get: { IncomeTypes.type(of: category) }, set: { category = $0 })) }
                 if let over = netOverAssigned {
                     Label("This month would have \(over.money) more assigned than Net to assign. Undo an assignment in Assign Net to match.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(Color.marginCoral)
                 }
-            } footer: { Text("To change the type, delete this entry and add it again.") }
+            } footer: { Text("To switch between Gross and Net, delete this entry and add it again.") }
         } else {
             Section("Ledger") {
                 Picker("Account", selection: $scope) { Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented)
@@ -140,6 +141,7 @@ struct TransactionEditView: View {
         if date != oldDate { tx.date = Calendar.books.entryDate(for: date) }
         if tx.isIncome {
             tx.amount = value
+            if tx.incomeKind == "gross", category != tx.category { tx.category = category }
             // A job's tax set-aside keeps its amount (that money really moved; Undo on the job card changes it) and
             // follows the job to its corrected month.
             if tx.incomeKind == "gross", let id = tx.jobID?.uuidString, oldDate != date {

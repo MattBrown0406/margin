@@ -44,10 +44,10 @@ services:
         value: margin-bank-service
       - key: MARGIN_JWT_AUDIENCE
         value: margin-bank-api
-      # Ask Stabilis (Claude). Without it, Ask Stabilis answers "isn't configured".
+      # Ask Stabilis and sorting transactions (Claude). Without it, both answer "isn't configured".
       - key: ANTHROPIC_API_KEY
         sync: false
-      # The Claude model Ask Stabilis uses.
+      # The Claude model both use.
       - key: ANTHROPIC_MODEL
         value: claude-sonnet-5-5
       # Sign in with Apple: identity tokens must be issued to this app.

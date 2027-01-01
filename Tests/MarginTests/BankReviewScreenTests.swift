@@ -19,7 +19,8 @@ import UIKit
         StarterBudget.insert(into: container.mainContext)
         try container.mainContext.save()
         let model = BankSyncViewModel.shared, before = model.reviewTransactions
-        defer { model.reviewTransactions = before }
+        let wasSorted = model.sorted, wasOn = UserDefaults.standard.object(forKey: BankSyncViewModel.sortingKey)
+        defer { model.reviewTransactions = before; model.sorted = wasSorted; UserDefaults.standard.set(wasOn, forKey: BankSyncViewModel.sortingKey) }
         let kinds = ["FOOD_AND_DRINK", "TRANSPORTATION", "INCOME", "TRANSFER_OUT", "GENERAL_MERCHANDISE"]
         model.reviewTransactions = (0..<1500).map { (n: Int) -> ImportedBankTransaction in
             let amount: Double = n % 5 == 2 ? -250 : 12.5 + Double(n % 70)
@@ -27,6 +28,9 @@ import UIKit
             return ImportedBankTransaction(id: "t\(n)", accountId: "a\(n % 6)", name: "Shop \(n % 90)", amount: amount, currency: "USD",
                                            date: date, pending: n < 4, category: kinds[n % 5], itemId: "i\(n % 3)")
         }
+        // Sorting with AI on, and an answer for each.
+        UserDefaults.standard.set(true, forKey: BankSyncViewModel.sortingKey)
+        for tx in model.reviewTransactions { model.sorted[tx.id] = SortedTransaction(id: tx.id, ledger: "personal", kind: tx.amount < 0 ? "pay" : "expense", category: tx.amount < 0 ? nil : "Fuel", sure: true) }
         let memory = memoryInUse(), start = Date.now
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         window.rootViewController = UIHostingController(rootView: NavigationStack { BankAccountsView() }.modelContainer(container))

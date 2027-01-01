@@ -28,6 +28,10 @@ struct MarginAPIError: LocalizedError {
 /// The signed Margin session (from Sign in with Apple) and the Apple user it belongs to, in the Keychain.
 final class SessionTokenStore {
     private let service = "com.mattbrown.margin.api"
+    #if DEBUG && targetEnvironment(simulator)
+    /// Stands in for the Keychain in tests: an unsigned simulator build has none.
+    nonisolated(unsafe) static var testing: [String: String]?
+    #endif
 
     func read() -> String? { string(for: "session") }
     func save(_ token: String) { set(token, for: "session") }
@@ -54,17 +58,28 @@ final class SessionTokenStore {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
     private func string(for account: String) -> String? {
+        #if DEBUG && targetEnvironment(simulator)
+        if let testing = Self.testing { return testing[account] }
+        #endif
         var q = query(account); q[kSecReturnData as String] = true
         var result: AnyObject?
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
     private func set(_ value: String, for account: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.testing != nil { Self.testing?[account] = value; return }
+        #endif
         remove(account)
         var q = query(account); q[kSecValueData as String] = Data(value.utf8); q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(q as CFDictionary, nil)
     }
-    private func remove(_ account: String) { SecItemDelete(query(account) as CFDictionary) }
+    private func remove(_ account: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        if Self.testing != nil { Self.testing?[account] = nil; return }
+        #endif
+        SecItemDelete(query(account) as CFDictionary)
+    }
 }
 
 struct MarginAPI {

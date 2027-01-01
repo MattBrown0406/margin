@@ -43,6 +43,7 @@ struct ImportedBankTransaction: Codable, Identifiable {
 private struct ConnectionsResponse: Codable { let connections: [BankConnectionDTO] }
 private struct LinkTokenResponse: Codable { let linkToken: String; let expiration: String }
 private struct ExchangeResponse: Codable { let itemId: String; let institutionName: String; let accounts: [BankAccountDTO] }
+private struct SortResponse: Codable { let sorted: [SortedTransaction] }
 private struct SyncResponse: Codable { let added: Int; let modified: Int; let removed: Int; let transactions: [ImportedBankTransaction]; let hasMore: Bool? }
 
 /// Synced transactions waiting for review, kept on this device so the badge and the list survive a restart without asking
@@ -52,6 +53,8 @@ private struct BankReviewCache: Codable {
     var transactions: [ImportedBankTransaction] = []
     /// Banks that need the person to log in again.
     var needLogin: [String] = []
+    /// What Claude suggested for them, so it isn't asked twice. Missing from files saved before it could be.
+    var sorted: [String: SortedTransaction]?
 
     private static var file: URL? { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "bank-review.json") }
     static func load(owner: String) -> BankReviewCache? {
@@ -88,6 +91,8 @@ private struct BankReviewCache: Codable {
     /// The one behind Bank accounts, the review list and its badge. (Net worth uses its own, for balances only.)
     static let shared = BankSyncViewModel(keepsReview: true)
     nonisolated static let autoSyncKey = "margin.autoBankSync"
+    /// The person allowed Claude to sort what's waiting. Theirs, so it goes when they sign out.
+    nonisolated static let sortingKey = "margin.aiSorting"
     nonisolated static let refreshTaskID = "com.mattbrown.margin.bankrefresh"
     private static let lastSuccessKey = "margin.bankAutoSyncedAt", lastAttemptKey = "margin.bankAutoSyncTriedAt", signedOutKey = "margin.bankSignedOut"
 
@@ -95,6 +100,12 @@ private struct BankReviewCache: Codable {
     init(keepsReview: Bool = false) { self.keepsReview = keepsReview; if keepsReview { startSession() } }
 
     @Published private(set) var needLogin: [String] = []
+    /// Claude's suggestions for what's waiting, by transaction.
+    @Published var sorted: [String: SortedTransaction] = [:]
+    @Published private(set) var isSorting = false
+    @Published private(set) var sortProblem: String?
+    /// Asked about already, so one that gets no usable answer isn't asked about over and over.
+    private var asked: Set<String> = []
     private var isAutoSyncing = false
     /// Connections disconnected here. An answer that was already on its way must not bring them back.
     private var disconnected: Set<String> = []
@@ -126,21 +137,21 @@ private struct BankReviewCache: Codable {
     }
     @discardableResult private func saveReview() -> Bool {
         guard keepsReview, let owner = SessionTokenStore().userID() else { return false }
-        return BankReviewCache(owner: owner, transactions: reviewTransactions, needLogin: needLogin).save()
+        return BankReviewCache(owner: owner, transactions: reviewTransactions, needLogin: needLogin, sorted: sorted).save()
     }
     /// Starts over for whoever is signed in now, with what was waiting for them on this device.
     private func startSession() {
         let token = api?.sessionToken
-        connections = []; reviewTransactions = []; needLogin = []; errorMessage = nil; hasLoaded = false; loadedSession = token
+        connections = []; reviewTransactions = []; needLogin = []; sorted = [:]; asked = []; sortProblem = nil; errorMessage = nil; hasLoaded = false; loadedSession = token
         guard keepsReview, token != nil, let owner = SessionTokenStore().userID() else { return }
         UserDefaults.standard.removeObject(forKey: Self.signedOutKey)
-        if let saved = BankReviewCache.load(owner: owner) { reviewTransactions = saved.transactions; needLogin = saved.needLogin }
+        if let saved = BankReviewCache.load(owner: owner) { reviewTransactions = saved.transactions; needLogin = saved.needLogin; sorted = saved.sorted ?? [:] }
         else { UserDefaults.standard.removeObject(forKey: Self.lastSuccessKey); UserDefaults.standard.removeObject(forKey: Self.lastAttemptKey) }
     }
     /// The person signed out (or deleted the account): nothing of theirs stays here.
     func signedOut() {
         BankReviewCache.delete()
-        [Self.lastSuccessKey, Self.lastAttemptKey].forEach(UserDefaults.standard.removeObject)
+        [Self.lastSuccessKey, Self.lastAttemptKey, Self.sortingKey].forEach(UserDefaults.standard.removeObject)
         BankAccountOwners.forget()
         UserDefaults.standard.set(true, forKey: Self.signedOutKey)
         linkToken = nil; repairingItemID = nil
@@ -215,8 +226,41 @@ private struct BankReviewCache: Codable {
     private func keep(_ synced: [ImportedBankTransaction], for connection: BankConnectionDTO) {
         guard !disconnected.contains(connection.itemId) else { return }
         let accountIDs = Set(connection.accounts.map(\.id)).union(synced.map(\.accountId))
+        // One the bank has since corrected is sorted again, and suggestions for those it took back go.
+        let before = Dictionary(reviewTransactions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for tx in synced where before[tx.id].map({ $0.name != tx.name || $0.amount != tx.amount }) == true { forgetSorting(tx.id) }
         reviewTransactions = reviewTransactions.filter { $0.itemId != connection.itemId && !accountIDs.contains($0.accountId) }
             + synced.map { var tx = $0; tx.itemId = connection.itemId; return tx }
+        let waiting = Set(reviewTransactions.map(\.id))
+        sorted = sorted.filter { waiting.contains($0.key) }
+        saveReview()
+    }
+    private func forgetSorting(_ id: String) { sorted[id] = nil; asked.subtract(["personal", "business"].map { Self.askedKey(id, $0) }) }
+    private static func askedKey(_ id: String, _ ledger: String) -> String { "\(ledger)|\(id)" }
+    func wasAsked(_ id: String, ledger: String) -> Bool { asked.contains(Self.askedKey(id, ledger)) }
+    /// Another try, after a failure or when the screen opens again.
+    func retrySorting() { if sortProblem != nil { sortProblem = nil } }
+
+    /// Asks Claude, through the service, what these waiting transactions are. Only their ids and ledgers are sent from here:
+    /// the service already has the rest. They stay waiting, now with a suggestion.
+    func sort(_ waiting: [(id: String, ledger: String)], personalCategories: [String], examples: [(description: String, amount: Double, type: String)]) async {
+        guard keepsReview, !isSorting, !waiting.isEmpty, let api else { return }
+        isSorting = true; sortProblem = nil
+        var answers: [SortedTransaction] = [], problem: String?
+        do {
+            let body: [String: Any] = ["transactions": waiting.map { ["id": $0.id, "ledger": $0.ledger] }, "personalCategories": BankSorting.names(personalCategories),
+                                       "businessCategories": businessCategoryNames, "incomeTypes": IncomeTypes.all,
+                                       "examples": examples.map { ["description": String($0.description.prefix(100)), "amount": $0.amount, "type": $0.type] as [String: Any] }]
+            answers = try await api.request("/v1/sort", method: "POST", body: body, timeout: 60, as: SortResponse.self).sorted
+        } catch { problem = error.localizedDescription }
+        isSorting = false
+        // Signing out, or in as someone else, meanwhile makes the answer nobody's.
+        guard api.sessionToken == self.api?.sessionToken, loadedSession == api.sessionToken else { return }
+        sortProblem = problem
+        guard problem == nil else { return }
+        asked.formUnion(waiting.map { Self.askedKey($0.id, $0.ledger) })
+        let still = Set(reviewTransactions.map(\.id))
+        sorted.merge(answers.filter { still.contains($0.id) }.map { ($0.id, $0) }) { _, new in new }
         saveReview()
     }
     func beginLink(repairing connection: BankConnectionDTO? = nil) async {
@@ -285,6 +329,9 @@ struct BankAccountsView: View {
     @State private var reviewScopes: [String: String] = [:]
     @State private var reviewIncomeKinds: [String: String] = [:]
     @State private var reviewCategories: [String: String] = [:]
+    @State private var reviewIncomeTypes: [String: String] = [:]
+    @AppStorage(BankSyncViewModel.sortingKey) private var aiSorting = false
+    @State private var confirmingSorting = false
     /// The job each review item is tied to. An explicit "Not linked" is stored as `.some(nil)`.
     @State private var reviewJobs: [String: UUID?] = [:]
     @State private var reviewSplits: [String: SplitDraft] = [:]
@@ -356,6 +403,7 @@ struct BankAccountsView: View {
                 Button { Task { await model.beginLink() } } label: { Label(model.connections.isEmpty ? "Connect a bank" : "Connect another account", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(model.isWorking || !model.isConfigured)
 
                 let awaiting = awaitingReview
+                if model.isConfigured || !awaiting.isEmpty { sortingCard }
                 if !awaiting.isEmpty {
                     let lookup = reviewLookup()
                     Text("Review before importing").font(.title2.bold())
@@ -366,7 +414,7 @@ struct BankAccountsView: View {
                             Button { reviewLimit += Self.reviewPage } label: { Label("Show \(min(Self.reviewPage, awaiting.count - reviewLimit)) more", systemImage: "chevron.down").frame(maxWidth: .infinity) }
                                 .buttonStyle(.bordered).accessibilityIdentifier("showMoreReview")
                         }
-                    }
+                    }.onChange(of: unsorted(awaiting, lookup), initial: true) { _, unsorted in if !unsorted.isEmpty { sortMore(awaiting, lookup) } }
                 }
                 if model.isConfigured {
                     VStack(alignment: .leading, spacing: 6) {
@@ -377,7 +425,13 @@ struct BankAccountsView: View {
                 if let error = model.errorMessage { Text(error).font(.subheadline).foregroundStyle(.red).marginCard() }
                 if model.isWorking { ProgressView().frame(maxWidth: .infinity) }
             }.padding()
-        }.keepsSplitFieldInView().background(Color.marginCream.ignoresSafeArea()).task { await model.load() }
+        }.keepsSplitFieldInView().background(Color.marginCream.ignoresSafeArea()).task { model.retrySorting(); await model.load() }
+        .alert("Let Claude sort your transactions?", isPresented: $confirmingSorting) {
+            Button("Allow") { aiSorting = true }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("Stabilis sends transactions waiting for review (description, amount, date, bank and account type), your category names and how you sorted earlier income to Claude, an AI model made by Anthropic. Descriptions can include the names of people who paid you. Long numbers, such as account numbers, are taken out first. Balances are never sent. You can turn this off at any time.")
+        }
         #if canImport(LinkKit)
         .sheet(isPresented: Binding(get: { model.linkToken != nil }, set: { if !$0 { model.cancelLink() } })) {
             if let token = model.linkToken { PlaidLinkPresenter(linkToken: token) { publicToken, institution in Task { await model.completeLink(publicToken: publicToken, institutionName: institution) } } onExit: { message in model.cancelLink(); if let message { model.errorMessage = message } } }
@@ -390,8 +444,9 @@ struct BankAccountsView: View {
     }
 
     private func reviewCard(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> some View {
-        let kind = reviewIncomeKind(tx), scope = reviewScope(tx), options = lookup.options(for: scope), category = reviewCategory(tx, lookup)
+        let kind = reviewIncomeKind(tx, lookup), scope = reviewScope(tx), options = lookup.options(for: scope), category = reviewCategory(tx, lookup)
         let job = kind == "net" && tx.amount < 0 ? netJob(for: tx, lookup) : nil
+        let suggestion = suggestion(for: tx, lookup), isTransfer = suggestion.map { $0.kind == "transfer" }
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
                 VStack(alignment: .leading) { Text(tx.name).bold(); Text("\(tx.date)\(tx.pending ? " · Pending" : "")").font(.caption).foregroundStyle(.secondary) }
@@ -403,18 +458,23 @@ struct BankAccountsView: View {
             if let match = possibleDuplicate(of: tx, lookup) {
                 Label("Possible duplicate of “\(match.title)” on \(match.date.formatted(date: .abbreviated, time: .omitted))", systemImage: "doc.on.doc").font(.caption.bold()).foregroundStyle(.orange)
             }
-            if tx.amount > 0, tx.category == "TRANSFER_OUT", accountScope(tx.accountId) == "business" {
+            if let suggestion, suggestion.kind != "transfer", !isChosen(tx, suggestion, category) {
+                Label(suggestion.sure ? "Sorted by AI" : "AI’s best guess. Please check it.", systemImage: suggestion.sure ? "sparkles" : "questionmark.circle").font(.caption.bold())
+                    .foregroundStyle(suggestion.sure ? Color.secondary : .orange).accessibilityIdentifier("aiNote")
+            }
+            if tx.amount > 0, isTransfer ?? (tx.category == "TRANSFER_OUT"), accountScope(tx.accountId) == "business" {
                 Label("Looks like money moved out of the business, probably your Net transfer. Skip it: paying yourself isn’t a business expense.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
-            } else if tx.amount > 0, ["TRANSFER_OUT", "LOAN_PAYMENTS"].contains(tx.category) {
+            } else if tx.amount > 0, isTransfer ?? ["TRANSFER_OUT", "LOAN_PAYMENTS"].contains(tx.category) {
                 Label("Looks like a transfer or card payment. Skip it if the purchases are already counted.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
             }
-            if tx.amount < 0, ["TRANSFER_IN", "LOAN_PAYMENTS"].contains(tx.category) {
+            if tx.amount < 0, isTransfer ?? ["TRANSFER_IN", "LOAN_PAYMENTS"].contains(tx.category) {
                 Label("Looks like a transfer between your own accounts or a card payment. Skip it unless a job paid you.", systemImage: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary)
             }
             if tx.amount < 0 {
                 Picker("Credit type", selection: Binding(get: { kind }, set: { reviewIncomeKinds[tx.id] = $0 })) {
                     Text("Gross → Business").tag("gross"); Text("Net → Personal").tag("net"); Text("Refund").tag("refund")
                 }.pickerStyle(.segmented)
+                if kind == "gross" { IncomeTypePicker(type: Binding(get: { reviewIncomeType(tx, lookup) }, set: { reviewIncomeTypes[tx.id] = $0 })) }
                 if kind == "net", !lookup.jobs.isEmpty {
                     Picker("For job", selection: Binding(get: { job }, set: { reviewJobs[tx.id] = .some($0) })) {
                         Text("Not linked").tag(UUID?.none)
@@ -472,8 +532,63 @@ struct BankAccountsView: View {
     private func reviewCategory(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> String {
         let scope = reviewScope(tx), options = lookup.options(for: scope)
         if let chosen = reviewCategories[tx.id], options.contains(chosen) { return chosen }
-        // The category last used for this merchant beats Plaid's guess.
-        return MerchantRules.category(for: tx.name, scope: scope, rules: lookup.rules, options: options) ?? suggestedCategory(tx.category, scope: scope, lookup)
+        // The category last used for this merchant beats a suggestion, and Claude's beats Plaid's guess.
+        if let remembered = MerchantRules.category(for: tx.name, scope: scope, rules: lookup.rules, options: options) { return remembered }
+        if let sorted = suggestion(for: tx, lookup), sorted.ledger == scope, let category = sorted.category, options.contains(category) { return category }
+        return suggestedCategory(tx.category, scope: scope, lookup)
+    }
+    private func reviewIncomeType(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> String {
+        if let chosen = reviewIncomeTypes[tx.id] { return chosen }
+        return suggestion(for: tx, lookup).flatMap { $0.kind == "income" ? $0.category : nil } ?? IncomeTypes.unsorted
+    }
+
+    // MARK: Sorting with AI
+
+    private var sortingCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { aiSorting }, set: { if $0 { confirmingSorting = true } else { aiSorting = false } })) { Label("Sort with AI", systemImage: "sparkles").font(.subheadline.bold()) }
+                .accessibilityIdentifier("aiSorting")
+            Text("Claude suggests a type for each payment and a category for each purchase waiting below. You check them, then import.").font(.caption).foregroundStyle(.secondary)
+            if aiSorting, model.isSorting { HStack(spacing: 8) { ProgressView(); Text("Sorting your transactions…").font(.caption) } }
+            if aiSorting, let problem = model.sortProblem {
+                Text(problem).font(.caption).foregroundStyle(.red)
+                Button("Try again") { model.retrySorting() }.font(.caption.bold()).buttonStyle(.bordered)
+            }
+        }.marginCard()
+    }
+    /// Claude's answer for this transaction, while it still fits the account's ledger and the budget's lines.
+    private func suggestion(for tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> SortedTransaction? {
+        guard aiSorting, let sorted = model.sorted[tx.id], sorted.fits(ledger: accountScope(tx.accountId), incoming: tx.amount < 0, options: lookup.options(for: sorted.ledger)) else { return nil }
+        return sorted
+    }
+    /// The person decided this one themselves, here or when they last filed this merchant, so the card doesn't show Claude's answer.
+    private func isChosen(_ tx: ImportedBankTransaction, _ suggestion: SortedTransaction, _ category: String) -> Bool {
+        if reviewScopes[tx.id] != nil || reviewIncomeKinds[tx.id] != nil { return true }
+        switch suggestion.kind {
+        case "income": return reviewIncomeTypes[tx.id] != nil
+        case "pay": return false
+        default: return reviewCategories[tx.id] != nil || category != suggestion.category
+        }
+    }
+    /// Worth asking about: it can be imported, and neither an answer nor a remembered merchant covers it.
+    private func needsSorting(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> Bool {
+        guard !tx.pending, suggestion(for: tx, lookup) == nil, currency(of: tx) == "USD" else { return false }
+        let ledger = accountScope(tx.accountId)
+        return !model.wasAsked(tx.id, ledger: ledger) && (tx.amount < 0 || MerchantRules.category(for: tx.name, scope: ledger, rules: lookup.rules, options: lookup.options(for: ledger)) == nil)
+    }
+    /// Those on screen that still need it. Nothing while an answer is on its way or the last try failed.
+    private func unsorted(_ awaiting: [ImportedBankTransaction], _ lookup: ReviewLookup) -> [String] {
+        guard aiSorting, model.isConfigured, !model.isSorting, model.sortProblem == nil else { return [] }
+        return awaiting.prefix(reviewLimit).filter { needsSorting($0, lookup) }.map { "\(accountScope($0.accountId))|\($0.id)" }
+    }
+    /// A full batch, newest first, so scrolling on or importing a few doesn't ask again each time.
+    private func sortMore(_ awaiting: [ImportedBankTransaction], _ lookup: ReviewLookup) {
+        let next = awaiting.lazy.filter { needsSorting($0, lookup) }.prefix(BankSorting.batch).map { (id: $0.id, ledger: accountScope($0.accountId)) }
+        let examples = existing.filter { $0.isIncome && $0.incomeKind == "gross" && $0.externalName != nil && IncomeTypes.all.contains($0.category) }.sorted { $0.date > $1.date }
+            .prefix(30).map { (description: $0.externalName ?? "", amount: $0.amount, type: $0.category) }
+        let waiting = Array(next), personal = lookup.personal
+        // Not tied to the screen: leaving it mid-answer would throw away an answer that's been paid for.
+        Task { await model.sort(waiting, personalCategories: personal, examples: examples) }
     }
     /// Recent job payments an imported Net transfer can be attached to.
     private var linkableJobs: [Transaction] {
@@ -516,20 +631,20 @@ struct BankAccountsView: View {
         tx.currency ?? model.connections.flatMap(\.accounts).first { $0.id == tx.accountId }?.currency ?? "USD"
     }
     private func splitIsValid(_ tx: ImportedBankTransaction, _ lookup: ReviewLookup) -> Bool {
-        guard tx.amount > 0 || reviewIncomeKind(tx) == "refund" else { return true }     // income isn't split
+        guard tx.amount > 0 || reviewIncomeKind(tx, lookup) == "refund" else { return true }     // income isn't split
         return (reviewSplits[tx.id] ?? SplitDraft()).isValid(total: abs(tx.amount), main: reviewCategory(tx, lookup))
     }
     private func importTransaction(_ imported: ImportedBankTransaction) {
         let lookup = reviewLookup()
         guard !imported.pending, currency(of: imported) == "USD", splitIsValid(imported, lookup), !existing.contains(where: { $0.externalID == imported.id }) else { return }
-        let creditKind = imported.amount < 0 ? reviewIncomeKind(imported) : nil
+        let creditKind = imported.amount < 0 ? reviewIncomeKind(imported, lookup) : nil
         let date = bankDay(imported.date) ?? .now
         let tx: Transaction
         if let kind = creditKind, kind != "refund" {
             // The job id of an imported Gross (or a Net with no Gross) comes from the bank's transaction id, so a copy
             // imported on another device before iCloud syncs is the same job, and links made on either device agree.
             let jobID = kind == "net" ? (netJob(for: imported, lookup) ?? Self.bankJobID(imported.id)) : Self.bankJobID(imported.id)
-            tx = Transaction(title: imported.name, amount: abs(imported.amount), date: date, category: kind == "gross" ? "Job income" : "Owner transfer", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: jobID)
+            tx = Transaction(title: imported.name, amount: abs(imported.amount), date: date, category: kind == "gross" ? reviewIncomeType(imported, lookup) : "Owner transfer", isIncome: true, ledgerScope: kind == "gross" ? "business" : "personal", incomeKind: kind, jobID: jobID)
         } else {
             // A refund is stored as a negative expense so it reduces spending in its category.
             let scope = reviewScope(imported)
@@ -558,11 +673,21 @@ struct BankAccountsView: View {
         if let data = try? JSONEncoder().encode(values), let value = String(data: data, encoding: .utf8) { accountScopesJSON = value }
     }
     private func reviewScope(_ transaction: ImportedBankTransaction) -> String { reviewScopes[transaction.id] ?? accountScope(transaction.accountId) }
-    /// Deposits Plaid marks as income or transfers default to Gross/Net by account; any other credit is a refund.
-    private func reviewIncomeKind(_ transaction: ImportedBankTransaction) -> String {
+    /// Claude's answer if there is one. Otherwise deposits Plaid marks as income or transfers default to Gross/Net by account;
+    /// any other credit is a refund.
+    private func reviewIncomeKind(_ transaction: ImportedBankTransaction, _ lookup: ReviewLookup) -> String {
         if let chosen = reviewIncomeKinds[transaction.id] { return chosen }
+        if let kind = suggestion(for: transaction, lookup)?.creditKind { return kind }
         guard ["INCOME", "TRANSFER_IN"].contains(transaction.category) else { return "refund" }
         return accountScope(transaction.accountId) == "business" ? "gross" : "net"
+    }
+}
+
+/// What a job payment was for.
+struct IncomeTypePicker: View {
+    @Binding var type: String
+    var body: some View {
+        Picker("Income type", selection: $type) { ForEach(IncomeTypes.options, id: \.self) { Text($0).tag($0) } }.accessibilityIdentifier("incomeType")
     }
 }
 

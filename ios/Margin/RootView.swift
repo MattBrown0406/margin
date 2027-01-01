@@ -450,7 +450,7 @@ struct InterventionIncomeView: View {
         let transfers = recorded.filter { $0.date < end }
         let scheduled = recorded.filter { $0.date >= end }
         return VStack(alignment: .leading, spacing: 10) {
-            HStack { VStack(alignment: .leading) { Text(job.title).font(.headline); Text(job.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(job.amount.money).bold() }
+            HStack { VStack(alignment: .leading) { Text(job.title).font(.headline); Text(job.date.formatted(date: .abbreviated, time: .omitted) + (IncomeTypes.all.contains(job.category) ? " · \(job.category)" : "")).font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(job.amount.money).bold() }
             let spentOnJob = costs.filter { $0.date < end }.reduce(0) { $0 + $1.amount }
             let driven = MileageLog.summary(trips.filter { $0.jobID != nil && $0.jobID == job.jobID && $0.date < end })
             if spentOnJob != 0 || driven.miles > 0 {
@@ -673,12 +673,26 @@ struct ReportsView: View {
             NavigationLink { JobQuoteView() } label: { Label("Quote a job", systemImage: "function") }.buttonStyle(.bordered)
             NavigationLink { MileageView() } label: { Label("Mileage", systemImage: "car.fill") }.buttonStyle(.bordered).accessibilityIdentifier("mileage")
             JobProfitCard(year: year, jobs: yearJobs, scheduleC: scheduleC)
+            IncomeByTypeCard(year: year, totals: IncomeTypes.totals(postedEntries.filter { Calendar.books.component(.year, from: $0.date) == year }))
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented)
             ForEach(shown) { TransactionRow(tx: $0) }
             Button { exportDocument = MarginXLSXDocument(transactions: transactions, categories: categories, trips: allTrips, bookings: bookedJobs); exporting = true } label: { Label("Export Excel (.xlsx)", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity).padding(5) }.buttonStyle(.borderedProminent).tint(.marginInk)
             Text("Exports Summary, Income & Jobs, Expenses, Budget, and Category Totals for this month, plus Job Profit, Mileage and a Schedule C summary for the year.").font(.caption).foregroundStyle(.secondary)
         }.padding() }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: MarginXLSXDocument.contentType, defaultFilename: "Stabilis-Monthly-Report") { _ in }
+    }
+}
+
+/// This year's Gross by what it was for, once any of it has a type.
+struct IncomeByTypeCard: View {
+    let year: Int; let totals: [(type: String, amount: Double)]
+    var body: some View {
+        if !totals.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Income by type · \(String(year))").font(.headline)
+                ForEach(totals, id: \.type) { LabeledContent($0.type == IncomeTypes.unsorted ? "No type yet" : $0.type, value: $0.amount.money).font(.subheadline) }
+            }.marginCard()
+        }
     }
 }
 
@@ -718,7 +732,7 @@ struct TransactionRow: View {
     private var isScheduled: Bool { tx.date >= Calendar.books.endOfDay(for: .now) }
     private var detail: String {
         let day = tx.date.formatted(Calendar.books.isDate(tx.date, equalTo: .now, toGranularity: .year) ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
-        return "\(isScheduled ? "Scheduled for " : "")\(day) · \(tx.ledgerScope.capitalized) · \(tx.incomeKind?.capitalized ?? (tx.amount < 0 ? "Refund · \(category)" : category))"
+        return "\(isScheduled ? "Scheduled for " : "")\(day) · \(tx.ledgerScope.capitalized) · \(tx.incomeKind.map { $0.capitalized + (IncomeTypes.all.contains(tx.category) ? " · \(tx.category)" : "") } ?? (tx.amount < 0 ? "Refund · \(category)" : category))"
     }
     var body: some View { HStack(spacing: 13) {
         Image(systemName: tx.isIncome ? "arrow.down.left" : "arrow.up.right").frame(width: 38, height: 38).background(tx.isIncome && !isScheduled ? Color.marginLime.opacity(0.55) : Color.black.opacity(0.05), in: Circle()).accessibilityHidden(true)
@@ -745,6 +759,7 @@ struct AddEntryView: View {
     @State private var categoryPicked = false
     @State private var title = ""; @State private var amount = ""; @State private var date = Date(); @State private var category = ""; @State private var essential = true; @State private var scope = "personal"
     @State private var split = SplitDraft()
+    @State private var incomeType = IncomeTypes.unsorted
     @State private var gross = ""; @State private var grossDate = Date(); @State private var net = ""; @State private var netDate = Date()
     private var personalCategoryNames: [String] { categories.inPlanOrder.map(\.name) }
     private var categoryOptions: [String] { scope == "business" ? businessCategoryNames : personalCategoryNames }
@@ -779,7 +794,7 @@ struct AddEntryView: View {
                 }
             }
         } else {
-            Section("Job") { TextField("Job name", text: $title); TextField("Gross received by business", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $grossDate, displayedComponents: .date) }
+            Section("Job") { TextField("Job name", text: $title); IncomeTypePicker(type: $incomeType); TextField("Gross received by business", text: $gross).keyboardType(.decimalPad); DatePicker("Date received", selection: $grossDate, displayedComponents: .date) }
             Section("Net transfer — optional") { Text("Leave this blank if the money has not moved into your personal account yet.").font(.caption).foregroundStyle(.secondary); TextField("Amount transferred personal", text: $net).keyboardType(.decimalPad); DatePicker("Transfer date", selection: $netDate, displayedComponents: .date) }
         }
         Section { Button("Save entry") { saveEntry() }.frame(maxWidth: .infinity).bold().disabled(!canSave) }
@@ -825,7 +840,7 @@ struct AddEntryView: View {
                 if !split.isSplit { MerchantRule.learn(title: name, scope: scope, category: category, rules: try writer.fetch(FetchDescriptor<MerchantRule>()), in: writer) }
             } else if let grossValue = Double(moneyInput: gross) {
                 let jobID = UUID()
-                writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: "Job income", isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
+                writer.insert(Transaction(title: name, amount: grossValue, date: grossDate, category: incomeType, isIncome: true, ledgerScope: "business", incomeKind: "gross", jobID: jobID))
                 if let netValue = Double(moneyInput: net) { writer.insert(Transaction(title: name, amount: netValue, date: netDate, category: "Owner transfer", isIncome: true, ledgerScope: "personal", incomeKind: "net", jobID: jobID)) }
             }
             try writer.save()
