@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { FileStore } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { signToken } from '../src/auth.js';
+import { PlaidClient } from '../src/plaid.js';
 
 const jwtSecret = 'a'.repeat(40), encryptionKey = crypto.randomBytes(32).toString('hex');
 const session = signToken({ sub: 'matt', exp: Math.floor(Date.now() / 1000) + 3600 }, jwtSecret);
@@ -59,6 +60,26 @@ test("Plaid's reason for refusing is logged by its code alone", async () => {
     assert.equal(status, 502); assert.equal(body.code, 'INVALID_API_KEYS'); assert.doesNotMatch(JSON.stringify(body), /secret detail/);
     assert.deepEqual(lines, ['Plaid refused a request: INVALID_API_KEYS']);
   } finally { console.warn = original; await f.close(); }
+});
+
+test('a bank with its own sign-in knows where to send people back, for a new connection and a repair', async () => {
+  const sent = [], client = new PlaidClient({ plaidEnv: 'sandbox', plaidClientId: 'c', plaidSecret: 's', plaidRedirectUri: 'https://stabilisapp.com/plaid' },
+    async (url, { body }) => { sent.push(JSON.parse(body)); return { ok: true, json: async () => ({ link_token: 'l' }) }; });
+  await client.createLinkToken('matt'); await client.createLinkToken('matt', 'token-i1');
+  assert.deepEqual(sent.map(body => body.redirect_uri), ['https://stabilisapp.com/plaid', 'https://stabilisapp.com/plaid']);
+});
+
+// Four files have to agree, or the bank's sign-in ends in the browser instead of the app.
+test('the way back from a bank is the same on the service, the website and in the app', async () => {
+  const read = name => fs.readFile(new URL(`../../${name}`, import.meta.url), 'utf8');
+  const address = new URL(/key: PLAID_REDIRECT_URI\s+value: (\S+)/.exec(await read('render.yaml'))[1]);
+  assert.equal(address.protocol, 'https:'); assert.equal(address.search + address.hash, '');
+  assert.match(await read('ios/Margin/Margin.entitlements'), new RegExp(`<string>applinks:${address.hostname.replaceAll('.', '\\.')}</string>`));
+  const [{ appIDs, components }] = JSON.parse(await read('site/public/.well-known/apple-app-site-association')).applinks.details;
+  const project = await read('project.yml'), value = name => new RegExp(`${name}: (\\S+)`).exec(project)[1];
+  assert.deepEqual(appIDs, [`${value('DEVELOPMENT_TEAM')}.${value('PRODUCT_BUNDLE_IDENTIFIER')}`]);
+  assert.ok(components.some(component => component['/'] === address.pathname));
+  await read(`site/public${address.pathname}.html`);
 });
 
 test('account deletion finishes when a bank is disconnected at the same moment', async () => {

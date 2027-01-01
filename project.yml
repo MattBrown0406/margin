@@ -13,7 +13,7 @@ settings:
 packages:
   LinkKit:
     url: https://github.com/plaid/plaid-link-ios-spm
-    from: 7.0.0
+    from: 7.5.0 # before 7.2.3 it could crash on the way back from a bank's own sign-in
 targets:
   Margin:
     type: application

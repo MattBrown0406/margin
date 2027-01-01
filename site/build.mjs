@@ -29,6 +29,8 @@ const pages = [
   { file: 'privacy', path: '/privacy', title: 'Privacy Policy | Stabilis', description: 'What Stabilis collects, where it goes, and how to delete it.', body: privacyBody },
   { file: 'terms', path: '/terms', title: 'Terms of Use | Stabilis', description: 'The terms for using the Stabilis app and website.' },
   { file: 'support', path: '/support', title: 'Support | Stabilis', description: 'Answers to common questions about Stabilis, and how to reach us.' },
+  // Where a bank sends people back after its own sign-in. Normally this opens the app instead of showing (see .well-known).
+  { file: 'plaid', path: null, title: 'Go back to Stabilis', description: 'Open the Stabilis app to finish connecting your bank.' },
   { file: '404', path: null, title: 'Page not found | Stabilis', description: 'This page does not exist.' },
 ];
 const link = (page, path, label) => `<a href="${path}"${page.path === path ? ' aria-current="page"' : ''}>${label}</a>`;

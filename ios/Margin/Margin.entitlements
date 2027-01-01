@@ -18,6 +18,11 @@
 	<array>
 		<string>Default</string>
 	</array>
+	<!-- Brings people back from their bank's own sign-in (Plaid OAuth): stabilisapp.com/plaid opens the app -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:stabilisapp.com</string>
+	</array>
 	<!-- Shares the safe-to-spend snapshot with the widget -->
 	<key>com.apple.security.application-groups</key>
 	<array>

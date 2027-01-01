@@ -1,0 +1,19 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "4D2KRG86P2.com.mattbrown.margin"
+        ],
+        "components": [
+          {
+            "/": "/plaid"
+          },
+          {
+            "/": "/plaid/*"
+          }
+        ]
+      }
+    ]
+  }
+}

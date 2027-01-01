@@ -1,6 +1,6 @@
 // The privacy policy the app links to from Settings and App Store Connect lists: GET /privacy.
 // Keep it in step with what the app and this service actually collect.
-export const PRIVACY_UPDATED = 'December 30, 2026';
+export const PRIVACY_UPDATED = 'December 31, 2026';
 
 // appleRevocation: whether this deployment can revoke Sign in with Apple (APPLE_TEAM_ID/KEY_ID/PRIVATE_KEY set).
 export const privacyPolicyHtml = ({ appleRevocation = false } = {}) => `<!doctype html>
@@ -19,7 +19,7 @@ export const privacyPolicyHtml = ({ appleRevocation = false } = {}) => `<!doctyp
 <p>Bank connections and Ask Stabilis require Sign in with Apple. Our service stores only the anonymous user identifier Apple provides${appleRevocation ? ', plus a token used to revoke the sign-in when you delete your account' : ''}. We do not receive or store your name or email address.</p>
 
 <h2>Bank connections (Plaid)</h2>
-<p>If you connect a bank, the connection is made through Plaid Inc. You log in to your bank inside Plaid's screens; Stabilis never sees your bank password. So that Plaid can tell your connections apart from other people's, our service gives it the same anonymous identifier described above. Plaid's handling of your data is described in the <a href="https://plaid.com/legal/#end-user-privacy-policy">Plaid End User Privacy Policy</a>.</p>
+<p>If you connect a bank, the connection is made through Plaid Inc. You log in to your bank inside Plaid's screens or on your bank's own website or app; Stabilis never sees your bank password. So that Plaid can tell your connections apart from other people's, our service gives it the same anonymous identifier described above. Plaid's handling of your data is described in the <a href="https://plaid.com/legal/#end-user-privacy-policy">Plaid End User Privacy Policy</a>.</p>
 <p>Our service stores the access Plaid grants (encrypted) plus your connected accounts (name, last four digits, type, balances) and their transactions (merchant or description, amount and currency, date, whether pending, category), so the app can show them for you to review. These are kept on our service's private, access-controlled disk. Unless you turn off automatic checking under Bank accounts, the app asks our service for new transactions when you open it and from time to time in the background. Access is read-only: Stabilis cannot move money. This data is kept until you disconnect the bank or delete your account.</p>
 
 <h2>Ask Stabilis (AI)</h2>

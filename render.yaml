@@ -26,6 +26,10 @@ services:
       # Plaid: "production" goes with the production secret in PLAID_SECRET. For test banks use "sandbox" and the sandbox secret.
       - key: PLAID_ENV
         value: production
+      # Where banks with their own sign-in (Bank of America, Chase) send people back; it opens the app. It must first be listed
+      # under Allowed redirect URIs in the Plaid dashboard, or Plaid refuses every new connection.
+      - key: PLAID_REDIRECT_URI
+        value: https://stabilisapp.com/plaid
       - key: PLAID_CLIENT_ID
         sync: false
       - key: PLAID_SECRET
