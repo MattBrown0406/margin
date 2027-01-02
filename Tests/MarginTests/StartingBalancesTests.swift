@@ -222,4 +222,17 @@ import Testing
         #expect(NetAssignment.leftToAssign(in: context, now: now) == 4000)
         #expect(NetAssignment.carry(in: context, now: now).money == 3000)
     }
+
+    /// A fund that paid more than it had last year, and was given money since: none of that comes out of what January starts with.
+    @Test func aFundOverdrawnLastYearLeavesItWhole() throws {
+        for edited in [false, true] {
+            let context = try store(), fund = BudgetCategory(name: "Van fund", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); context.insert(fund)
+            fund.createdAt = at("2026-09-01"); fund.fundBalanceDate = at("2026-10-01"); fund.fundBalance = 500      // $100 typed, then the $400
+            add(1000, "2026-12-01", "Net", net: true, to: context); add(300, "2026-11-10", "Van fund", to: context)
+            context.insert(NetAllocation(batchID: UUID(), date: at("2026-12-10"), monthStart: at("2026-12-01"), target: "Van fund", kind: AllocationTarget.Kind.extra.rawValue, amount: 400))
+            try counted(3000, in: context, now: at("2027-01-01"))
+            if edited { let line = try #require(BudgetEditor.all(BudgetCategory.self, context).first { $0.name == "Groceries" }); BudgetEditor.edit(in: context, now: at("2027-01-01")) { line.monthlyLimit += 10 }; try context.save() }
+            #expect(NetAssignment.leftToAssign(in: context, now: at("2027-01-01")) == 3000, "edited \(edited)")
+        }
+    }
 }

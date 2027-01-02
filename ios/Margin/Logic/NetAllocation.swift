@@ -270,7 +270,16 @@ enum NetCarry {
             let recent = given(assigned.filter { $0.month >= firstKey }, to: pot), other = moved.filter { $0.month >= firstKey && $0.target == pot.name }.reduce(0) { $0 + $1.amount }
             let fromGross = isTax(pot.name) ? setAside.filter { $0.key >= firstKey }.values.reduce(0, +) + paidBefore : 0
             let spentBefore = isTax(pot.name) ? 0 : outOf(pot) { $0.date < month && !reflected($0) } - paidBack(pot)
-            let there = max(0, (balances[pot.name] ?? 0) - recent.planned - recent.extra - other - fromGross - spentBefore)
+            var there = max(0, (balances[pot.name] ?? 0) - recent.planned - recent.extra - other - fromGross - spentBefore)
+            // A typed balance is followed month by month below, never under zero. Here as well, or what a fund couldn't pay for before the
+            // starting money was counted would come out of that.
+            if opened != nil, !isTax(pot.name), let at = balancesAt[pot.name], at < month {
+                let added = (assigned.filter { $0.kind == extra || $0.kind == toFund } + moved).filter { $0.target == pot.name && $0.month < firstKey && ($0.date ?? .distantPast) >= at }
+                let changes = added.map { (date: calendar.startOfDay(for: $0.date ?? at), amount: $0.amount, turn: 0) }
+                    + (potPurchases[pot.name] ?? []).filter { $0.date < month && !reflected($0) }.map { (date: $0.date, amount: -$0.amount, turn: 1) }
+                let typed = max(0, (balances[pot.name] ?? 0) - recent.planned - recent.extra - other - added.reduce(0) { $0 + $1.amount })
+                there = max(there, changes.sorted { (calendar.startOfMonth(for: $0.date), $0.turn, $0.date) < (calendar.startOfMonth(for: $1.date), $1.turn, $1.date) }.reduce(typed) { max(0, $0 + $1.amount) })
+            }
             // What was recorded as put in before the money there was counted isn't the person's own count: the plan's amounts come on top.
             var past = records; past.assigned = assigned.filter { $0.month < firstKey }; past.moved = moved.filter { $0.month < firstKey }; past.setAside = setAside.filter { $0.key < firstKey }
             carry.held[pot.name] = there + elsewhere(pot, firstKey); carry.counted[pot.name] = max(0, there - (opened == nil ? 0 : past.recorded(pot.name)))
