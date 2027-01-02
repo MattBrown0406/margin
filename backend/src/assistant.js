@@ -58,7 +58,7 @@ export function isAskContext(context) {
 // Maps SDK errors (most specific first) to the statuses the app returns; anything else is rethrown untouched.
 export function mapSdkError(error, Anthropic) {
   // Why, by its status and type alone: the person only sees that it didn't work.
-  if (error instanceof Anthropic.APIError) { const type = error.error?.error?.type ?? error.type; console.warn(`Anthropic refused a request: ${error.status ?? 'no reply'}${/^[a-z_]{1,40}$/.test(type) ? ` ${type}` : ''}`); }
+  if (error instanceof Anthropic.APIError) { const type = error.error?.error?.type ?? error.type; console.warn(`Anthropic refused a request: ${error.status ?? 'no reply'}${typeof type === 'string' && /^[a-z_]{1,40}$/.test(type) ? ` ${type}` : ''}`); }
   if (error instanceof Anthropic.RateLimitError) return httpError(429, 'Assistant is busy, try again shortly');
   if (error instanceof Anthropic.AuthenticationError) return httpError(503, "Ask Stabilis isn't configured");
   if (Anthropic.APIConnectionTimeoutError && error instanceof Anthropic.APIConnectionTimeoutError) return billedFailure();

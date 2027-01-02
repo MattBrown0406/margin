@@ -64,8 +64,9 @@ extension NetCarry {
         func totals(before month: String, calendar: Calendar) -> Totals {
             guard let start = calendar.startOfMonth(key: month) else { return Totals() }
             let past = entries.filter { $0.date < start && $0.date >= opening?.start ?? .distantPast }
+            // (Every entry counts toward whether the rest is still arriving: a checkpoint from before the starting money did count them.)
             let opened = opening.flatMap { $0.start <= start ? $0.amount : nil } ?? 0
-            return Totals(net: opened + nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: past.count)
+            return Totals(net: opened + nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: entries.filter { $0.date < start }.count)
         }
         /// How many purchases and refunds each line had before a month.
         func counts(before month: String, calendar: Calendar) -> [String: Int] {

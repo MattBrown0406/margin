@@ -129,7 +129,7 @@ struct StartingBalancesView: View {
         let accounts = Dictionary(bank.connections.flatMap(\.accounts).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         List {
             if openings.isEmpty {
-                Section { Text("Open Bank accounts and tap Sync transactions. Each account’s balance as of \(name(start)) is then recorded here.").foregroundStyle(.secondary) }
+                Section { Text("Open Bank accounts and tap Sync transactions. Each account’s balance as of \(name(start)) is then recorded here. For a bank you just connected, that can take a day or two, until its history arrives.").foregroundStyle(.secondary) }
             } else {
                 Section {
                     LabeledContent("Ready for \(month)", value: OpeningMoney.total(openings.filter { $0.isCounted && $0.canCount && $0.dayKey == start }.map { ($0.balance, $0.isDebt) }).moneyExact)

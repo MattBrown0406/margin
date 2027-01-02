@@ -332,6 +332,28 @@ test('the same accounts connected again are refused and removed at Plaid; anothe
   } finally { await f.close(); }
 });
 
+test('a second copy that Plaid cannot remove stays in the list, and the person is told to disconnect one', async () => {
+  const plaid = new FakePlaid({ async remove() { throw Object.assign(new Error('down'), { status: 502, plaid: true, code: 'INTERNAL_SERVER_ERROR' }); } });
+  const f = await fixture({ plaid });
+  try {
+    const link = publicToken => f.post('/v1/plaid/exchange', { publicToken, institutionName: 'Bank of America' });
+    assert.equal((await link('first')).status, 201);
+    const again = await link('again');
+    assert.equal(again.status, 409); assert.match(again.data.error, /couldn't be removed just now\. Disconnect one/);
+    assert.equal((await f.call('/v1/plaid/accounts')).data.connections.length, 2);
+  } finally { await f.close(); }
+});
+
+test('access taken back at the bank asks for the person instead of failing silently', async () => {
+  const f = await fixture({ plaid: new FakePlaid({ async syncAll() { throw Object.assign(new Error('revoked'), { status: 400, plaid: true, code: 'USER_PERMISSION_REVOKED' }); } }) });
+  try {
+    const { data } = await f.post('/v1/plaid/exchange', { publicToken: 'a', institutionName: 'Bank of America' });
+    const synced = await f.post('/v1/plaid/sync', { itemId: data.itemId });
+    assert.equal(synced.status, 409); assert.match(synced.data.error, /Disconnect it and connect again/);
+    assert.equal((await f.call('/v1/plaid/accounts')).data.connections[0].requiresAttention, true);
+  } finally { await f.close(); }
+});
+
 test('a new bank is asked for history that reaches past January 1', async () => {
   const { daysOfHistory } = await import('../src/plaid.js');
   assert.equal(daysOfHistory(new Date('2027-01-01T12:00:00Z')), 180);

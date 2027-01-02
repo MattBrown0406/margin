@@ -311,7 +311,12 @@ private struct BankReviewCache: Codable {
             await sync(connection); return
         }
         await work {
-            _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self)
+            do { _ = try await api.request("/v1/plaid/exchange", method: "POST", body: ["publicToken": publicToken, "institutionName": institutionName], as: ExchangeResponse.self) }
+            catch {
+                // It may have been connected all the same (the reply was lost), or by another device: show what there is.
+                if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, api.sessionToken == self.api?.sessionToken { self.received(fresh) }
+                throw error
+            }
             self.received(try await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections)
         }
     }
@@ -440,6 +445,9 @@ struct BankAccountsView: View {
                 }
                 Button { Task { await model.beginLink() } } label: { Label(model.connections.isEmpty ? "Connect a bank" : "Connect another account", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(model.isWorking || !model.isConfigured)
 
+                // Here, not under what may be a long list to review.
+                if let error = model.errorMessage { Text(error).font(.subheadline).foregroundStyle(.red).marginCard() }
+                if model.isWorking { ProgressView().frame(maxWidth: .infinity) }
                 if model.isConfigured || !awaitingReview.isEmpty { StartingBalancesCard() }
                 let awaiting = awaitingReview
                 if model.isConfigured || !awaiting.isEmpty { sortingCard }
@@ -461,8 +469,6 @@ struct BankAccountsView: View {
                         Text("When you open Stabilis, and sometimes in the background. New ones wait here for you; nothing is added to your budget until you import it.").font(.caption).foregroundStyle(.secondary)
                     }.marginCard()
                 }
-                if let error = model.errorMessage { Text(error).font(.subheadline).foregroundStyle(.red).marginCard() }
-                if model.isWorking { ProgressView().frame(maxWidth: .infinity) }
             }.padding()
         }.keepsSplitFieldInView().background(Color.marginCream.ignoresSafeArea()).task { model.retrySorting(); await model.load() }
         .alert("Let Claude sort your transactions?", isPresented: $confirmingSorting) {

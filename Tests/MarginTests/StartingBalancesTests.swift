@@ -121,13 +121,13 @@ import Testing
     }
     @Test func fundsAndTheTaxReserveDoNotComeOutOfIt() throws {
         let context = try store(), now = at("2027-01-05")
-        let fund = BudgetCategory(name: "Car repairs", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); context.insert(fund)
+        let fund = BudgetCategory(name: "Van fund", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); context.insert(fund)
         fund.fundBalance = 2000; fund.fundBalanceDate = at("2027-01-02")
         FinanceSettings.current(in: context).taxReserveAdjustment = 1500; try context.save()
         try counted(3000, in: context, now: now)
         #expect(NetAssignment.carry(in: context, now: now).money == 3000)
         let other = try store()
-        let old = BudgetCategory(name: "Car repairs", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); other.insert(old)
+        let old = BudgetCategory(name: "Van fund", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); other.insert(old)
         old.fundBalance = 2000; old.fundBalanceDate = at("2026-12-12"); try other.save()
         try counted(3000, in: other, now: now)
         #expect(NetAssignment.carry(in: other, now: now).money == 3000)
@@ -177,5 +177,49 @@ import Testing
         let all = ["biz": "business", "home": "personal", "only": "business"]
         #expect(BankScopes.values(phone.string(forKey: BankScopes.key) ?? "") == all && BankScopes.values(tablet.string(forKey: BankScopes.key) ?? "") == all)
         #expect(BankScopes.values(FinanceSettings.current(in: context).bankScopes) == all)
+    }
+
+    @Test func aRefundOfADecemberPurchaseIsMoneyThatCameIn() throws {
+        for (refunded, now) in [("2027-01-08", "2027-01-10"), ("2027-02-03", "2027-02-10")] {
+            func left(_ refund: Bool) throws -> Double {
+                let context = try store(); add(250, "2026-12-20", "Groceries", to: context)
+                try counted(9000, in: context, now: at("2027-01-02"))
+                if refund { add(-250, refunded, "Groceries", to: context) }
+                try context.save(); return NetAssignment.leftToAssign(in: context, now: at(now))
+            }
+            let (with, without) = (try left(true), try left(false))
+            #expect(abs(with - without - 250) < 0.01, "\(refunded): \(without) \(with)")
+        }
+    }
+    /// What was assigned to a fund in December isn't a balance that already has January's plan amount in it.
+    @Test func aFundAssignedToBeforehandStillGetsItsPlanAmounts() throws {
+        func holds(counting: Bool) throws -> Double {
+            let context = try store(), fund = BudgetCategory(name: "Van fund", icon: "car", monthlyLimit: 600, colorHex: "112233", isFund: true); context.insert(fund)
+            fund.fundBalance = 1500; add(1500, "2026-12-02", "Net", net: true, to: context)
+            context.insert(NetAllocation(batchID: UUID(), date: at("2026-12-10"), monthStart: at("2026-12-01"), target: "Van fund", kind: AllocationTarget.Kind.fund.rawValue, amount: 1500))
+            if counting { try counted(9000, in: context, now: at("2027-01-02")) } else { add(9000, "2027-01-01", "Net", net: true, to: context) }
+            try context.save(); return NetAssignment.carry(in: context, now: at("2027-02-10")).held["Van fund"] ?? 0
+        }
+        let (begun, net) = (try holds(counting: true), try holds(counting: false))
+        #expect(abs(begun - net) < 0.01 && abs(begun - 2100) < 0.01, "\(begun) \(net)")
+    }
+    /// Entries from before the money was counted are still here: they aren't on their way from iCloud.
+    @Test func planEditsAreKeptAfterAnEarlierOne() throws {
+        let context = try store(); add(5000, "2026-10-02", "Net", net: true, to: context)
+        for day in 10...20 { add(20, "2026-11-\(day)", "Groceries", to: context) }
+        let line = try #require(BudgetEditor.all(BudgetCategory.self, context).first { $0.name == "Groceries" }); line.createdAt = at("2026-10-01"); try context.save()
+        BudgetEditor.edit(in: context, now: at("2026-12-05")) { line.monthlyLimit += 10 }
+        try counted(9000, in: context, now: at("2027-01-02"))
+        BudgetEditor.edit(in: context, now: at("2027-02-10")) { line.monthlyLimit += 10 }; try context.save()
+        let months = BudgetEditor.all(LineChange.self, context).compactMap(\.checkpointJSON).joined()
+        #expect(months.contains("2026-12") && months.contains("2027-02"), "\(months.prefix(300))")
+    }
+    /// Dated by the clock where it was made; a device far to the east reads that moment as January 1.
+    @Test func anEntryFromFarAwayCountsOnce() throws {
+        let context = try store(), now = at("2027-01-05"); try counted(3000, in: context, now: now)
+        add(1000, "2027-01-01", "Net", net: true, to: context)
+        let entry = try #require(opening(context).first); entry.date = entry.date.addingTimeInterval(17 * 3600); try context.save()
+        #expect(NetAssignment.leftToAssign(in: context, now: now) == 4000)
+        #expect(NetAssignment.carry(in: context, now: now).money == 3000)
     }
 }

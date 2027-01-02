@@ -15,15 +15,17 @@ const mapAccount = a => ({ id: a.account_id, name: cleanText(a.name), officialNa
 const mapTransaction = t => ({ id: t.transaction_id, accountId: t.account_id, name: cleanText(t.merchant_name || t.name), amount: t.amount, currency: t.iso_currency_code || t.unofficial_currency_code || undefined, date: t.authorized_date || t.date, pending: Boolean(t.pending), category: t.personal_finance_category?.primary || 'GENERAL_MERCHANDISE' });
 // Plaid no longer knows this Item, so there is nothing left to revoke remotely.
 const ALREADY_REMOVED = new Set(['ITEM_NOT_FOUND', 'INVALID_ACCESS_TOKEN']);
+// Also when the person took back access on their bank's website: only connecting it anew brings it back.
+const GONE = new Set([...ALREADY_REMOVED, 'USER_PERMISSION_REVOKED']);
 // Plaid's own messages are written for developers; these two need the person to do something.
 const forPerson = error => !error.plaid ? error
-  : ALREADY_REMOVED.has(error.code) ? Object.assign(httpError(409, 'This bank connection no longer works. Disconnect it and connect again.'), { code: error.code })
+  : GONE.has(error.code) ? Object.assign(httpError(409, 'This bank connection no longer works. Disconnect it and connect again.'), { code: error.code })
   : error.code === 'ITEM_LOGIN_REQUIRED' ? Object.assign(httpError(409, 'Your bank needs you to log in again. Tap Reconnect.'), { code: error.code }) : error;
 // Plaid-style error codes only; numeric or system codes (23, ENOTDIR) never reach a client.
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/;
 const publicCode = (error, status) => typeof error.code === 'string' && ERROR_CODE.test(error.code) && (status < 500 || error.plaid === true) ? error.code : undefined;
 // The bank can't be reached again until the person logs in again or, for one Plaid no longer knows, connects it anew.
-const NEEDS_PERSON = new Set(['ITEM_LOGIN_REQUIRED', ...ALREADY_REMOVED]);
+const NEEDS_PERSON = new Set(['ITEM_LOGIN_REQUIRED', ...GONE]);
 const GLOBAL_ASK_KEY = '*';
 // Ask failures that cost the user nothing useful (and, for 503/429, aren't billed): their quota slots are handed back.
 // Failures that cost nothing (rate limits, outages, an upstream API error) hand their quota back; one that was or may be
@@ -131,8 +133,11 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         const others = Object.entries((await store.getUser(userId)).items).filter(([id, item]) => id !== exchanged.item_id && item.institutionName.toLowerCase() === institutionName.toLowerCase());
         const twin = cleanText(input.institutionName) && accounts.find(a => a.mask && others.some(([, item]) => (item.accounts ?? []).some(b => b.mask === a.mask && b.type === a.type && b.name === a.name)));
         if (twin) {
-          await disconnect(userId, exchanged.item_id);
-          throw httpError(409, `${institutionName} is already connected (${twin.name} •••• ${twin.mask}), so it wasn't added again. If it stopped updating, use Reconnect under Bank accounts. To add another account there, connect again and choose only the new one.`);
+          const already = `${institutionName} is already connected (${twin.name} •••• ${twin.mask})`;
+          try { await disconnect(userId, exchanged.item_id); }
+          catch (error) { warn('Could not remove a bank connected twice', error); throw httpError(409, `${already}, and the second copy couldn't be removed just now. Disconnect one of them under Bank accounts, or everything there counts twice.`); }
+          // (Some banks end the first connection when there's a second login: it then asks to reconnect.)
+          throw httpError(409, `${already}, so it wasn't added again. If it has stopped updating, tap Reconnect if it's shown, or disconnect it and connect again. To add another account there, connect again and choose only the new one.`);
         }
         return json(res, 201, { itemId: exchanged.item_id, institutionName, accounts });
       }

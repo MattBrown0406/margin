@@ -169,7 +169,8 @@ enum NetAssignment {
         }
         // Money there when tracking began is what earlier months left, whatever was recorded in them.
         let there = entries.filter { $0.isOpening && $0.ledgerScope == "personal" }
-        let opening = there.map(\.date).max().flatMap { calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: $0)) }.map { (start: $0, amount: there.reduce(0) { $0 + $1.amount }) }
+        // It's dated the day before a month; far enough east, that moment is in the month already.
+        let opening = there.map(\.date).max().flatMap { calendar.date(byAdding: .day, value: 15, to: $0) }.map { (start: calendar.startOfMonth(for: $0), amount: there.reduce(0) { $0 + $1.amount }) }
         return NetCarry.Records(nets: (nets ?? personalNets(entries)).filter { $0.date >= opening?.start ?? .distantPast }, entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
@@ -198,10 +199,10 @@ enum NetAssignment {
         return Dictionary(allocations.filter { $0.kind == AllocationKinds.grossTax && $0.amount > 0 && !ahead.contains($0.target) }
             .map { (max($0.monthKey, calendar.monthKey(for: $0.date)), $0.amount) }, uniquingKeysWith: +)
     }
-    /// Personal Net transfers, and the money there was when tracking began, as (date, amount), so a "what if" edit can be worked out with
-    /// the same rules.
+    /// Personal Net transfers as (date, amount), so a "what if" edit can be worked out with the same rules. (Money there when tracking
+    /// began is no month's Net: `NetCarry.Records.opening`.)
     static func personalNets(_ entries: [LedgerEntry]) -> [(date: Date, amount: Double)] {
-        entries.filter { ($0.isNet || $0.isOpening) && $0.ledgerScope == "personal" }.map { ($0.date, $0.amount) }
+        entries.filter { $0.isNet && $0.ledgerScope == "personal" }.map { ($0.date, $0.amount) }
     }
     /// This month's paycheck for someone paying themselves from an income buffer: money received earlier.
     static func paycheck(_ settings: FinanceSettings?, entries: [LedgerEntry], now: Date) -> Double {
@@ -223,7 +224,7 @@ enum NetAssignment {
     static func funding(entries: [LedgerEntry], categories: [BudgetCategory], allocations: [NetAllocation], taxPayments: [EstimatedTaxPayment], settings: FinanceSettings?, carry known: NetCarry.Carry? = nil,
                         spokenFor worked: Affordability.SpokenFor? = nil, now: Date = .now) -> FlexibleFunding? {
         let calendar = Calendar.books, end = calendar.endOfDay(for: now), key = calendar.monthKey(for: now)
-        guard personalNets(entries).contains(where: { $0.date < end }) else { return nil }
+        guard entries.contains(where: { ($0.isNet || $0.isOpening) && $0.ledgerScope == "personal" && $0.date < end }) else { return nil }
         let carry = known ?? carry(entries: entries, categories: categories, allocations: allocations, taxPayments: taxPayments, settings: settings, now: now)
         let taxLineName = settings?.taxLineName ?? "Tax reserve"
         let taxLine = categories.filter { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }.reduce(0) { $0 + $1.monthlyLimit }

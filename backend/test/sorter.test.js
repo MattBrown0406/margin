@@ -51,6 +51,8 @@ test('Claude sees what a transaction says, but no account numbers, names, balanc
   assert.doesNotMatch(JSON.stringify(content), /2136|98765|Smith LLC|123456789|"big"|"shop"/);
   assert.equal(withoutNumbers('ZELLE 541-555-0100 7-ELEVEN  4111 1111 1111 1111'), 'ZELLE # 7-ELEVEN #');
   assert.equal(withoutNumbers('JOHN 503 555 1234 acct 123.456.789 7-11 12/31 3.99'), 'JOHN # acct # 7-11 12/31 3.99');
+  assert.equal(withoutNumbers('503  555  1234 x 503 - 555 - 1234'), '# x #');
+  for (const kept of ['PAYMENT 250.00', 'STUDIO 360 24TH ST', 'TARGET 123 12/31', 'DAYS INN 101 555 MAIN']) assert.equal(withoutNumbers(kept), kept);
   assert.equal(withoutNumbers(null), '');
 });
 

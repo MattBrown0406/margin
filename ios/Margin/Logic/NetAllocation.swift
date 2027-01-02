@@ -271,14 +271,20 @@ enum NetCarry {
             let fromGross = isTax(pot.name) ? setAside.filter { $0.key >= firstKey }.values.reduce(0, +) + paidBefore : 0
             let spentBefore = isTax(pot.name) ? 0 : outOf(pot) { $0.date < month && !reflected($0) } - paidBack(pot)
             let there = max(0, (balances[pot.name] ?? 0) - recent.planned - recent.extra - other - fromGross - spentBefore)
-            carry.held[pot.name] = there + elsewhere(pot, firstKey); carry.counted[pot.name] = there
+            // What was recorded as put in before the money there was counted isn't the person's own count: the plan's amounts come on top.
+            var past = records; past.assigned = assigned.filter { $0.month < firstKey }; past.moved = moved.filter { $0.month < firstKey }; past.setAside = setAside.filter { $0.key < firstKey }
+            carry.held[pot.name] = there + elsewhere(pot, firstKey); carry.counted[pot.name] = max(0, there - (opened == nil ? 0 : past.recorded(pot.name)))
         }
             kept = Set(carry.counted.filter { $0.value > 0.005 }.keys)      // balances the person keeps up themselves
             // The money itself, as an upper limit: what's in the account, and what's in the pots. Purchases it couldn't cover were paid some
             // other way. A balance kept up by hand may include plan amounts that left the account (`byHandLeft`).
             inPots = carry.held.values.reduce(0, +); byHandLeft = carry.counted
             for pot in pots { fromNet[pot.name] = rolled(pot, firstKey) }
-            if let opened { carry.money = opened.amount; account = opened.amount }
+            if let opened {
+                carry.money = opened.amount; account = opened.amount
+                // Purchases from before it were paid for, so a refund of one is money that came in since.
+                carry.paidWithin = max(0, entries.filter { $0.isPersonalExpense && $0.date < opened.start && !potNames.contains($0.category) }.total)
+            }
         }
         /// A refund goes back to what paid: the pot, if its line was one when the purchase was made, and the purchase was its own.
         func paidByPot(_ refund: LedgerEntry) -> Bool {
