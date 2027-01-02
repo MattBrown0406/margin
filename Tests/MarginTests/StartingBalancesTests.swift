@@ -77,7 +77,9 @@ import Testing
         OpeningBalances.record([fresh], transactions: [], synced: ["item"], in: context, now: now)
         #expect(rows(context).isEmpty, "its transactions haven't arrived")
         OpeningBalances.record([fresh], transactions: [tx("a", "check", 20, "2027-05-20")], synced: ["item"], in: context, now: now)
-        #expect(rows(context)["check"]?.dayKey == "2027-06-01" && rows(context)["check"]?.balance == 500)
+        #expect(rows(context).isEmpty, "only the last weeks' have")
+        OpeningBalances.record([fresh], transactions: [tx("a", "check", 20, "2027-05-20")], synced: ["item"], in: context, now: at("2027-06-04"))
+        #expect(rows(context)["check"]?.dayKey == "2027-06-04" && rows(context)["check"]?.balance == 500)
         rows(context)["check"]?.isCounted = true; OpeningBalances.updateEntry(in: context)
         #expect(opening(context).isEmpty)
     }
@@ -89,5 +91,91 @@ import Testing
         OpeningBalances.removeDuplicates(in: context)
         #expect(BudgetEditor.all(OpeningBalance.self, context).count == 2 && rows(context)["check"]?.isCounted == true)
         #expect(opening(context).map(\.amount) == [3000])
+    }
+
+    // MARK: Starting money is what's there, whatever was recorded before it
+
+    private func counted(_ balance: Double, in context: ModelContext, now: Date) throws {
+        OpeningBalances.record([bank(balance)], transactions: [tx("b", "check", 75, "2026-12-31")], synced: ["item"], in: context, now: now)
+        rows(context)["check"]?.isCounted = true; OpeningBalances.updateEntry(in: context); try context.save()
+    }
+    private func add(_ amount: Double, _ date: String, _ category: String, net: Bool = false, to context: ModelContext) {
+        context.insert(Transaction(title: category, amount: amount, date: at(date), category: category, isIncome: net, ledgerScope: "personal", incomeKind: net ? "net" : nil))
+    }
+    @Test func decembersEntriesDoNotChangeIt() throws {
+        let now = at("2027-01-05")
+        for (nets, spent) in [([("2026-12-10", 5000.0)], [("2026-12-15", 2000.0)]), ([("2026-12-28", 3000)], []), ([("2026-12-28", 3000)], [("2026-12-30", 700)]), ([], [("2026-12-31", 500)]), ([("2026-11-02", 9000)], [("2026-11-03", 40)])] {
+            let context = try store()
+            for (date, amount) in nets { add(amount, date, "Net", net: true, to: context) }
+            for (date, amount) in spent { add(amount, date, "Groceries", to: context) }
+            try counted(3000, in: context, now: now)
+            #expect(NetAssignment.leftToAssign(in: context, now: now) == 3000, "\(nets) \(spent)")
+            #expect(NetAssignment.carry(in: context, now: now).money == 3000, "\(nets) \(spent)")
+            // So it does after the plan is edited, before or after the money is counted again.
+            let line = try #require(BudgetEditor.all(BudgetCategory.self, context).first { $0.name == "Groceries" })
+            BudgetEditor.edit(in: context, now: now) { line.monthlyLimit += 50 }
+            #expect(NetAssignment.leftToAssign(in: context, now: now) == 3000, "edited \(nets) \(spent)")
+            rows(context)["check"]?.balance = 2600; OpeningBalances.updateEntry(in: context); try context.save()
+            #expect(NetAssignment.leftToAssign(in: context, now: now) == 2600, "corrected \(nets) \(spent)")
+        }
+    }
+    @Test func fundsAndTheTaxReserveDoNotComeOutOfIt() throws {
+        let context = try store(), now = at("2027-01-05")
+        let fund = BudgetCategory(name: "Car repairs", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); context.insert(fund)
+        fund.fundBalance = 2000; fund.fundBalanceDate = at("2027-01-02")
+        FinanceSettings.current(in: context).taxReserveAdjustment = 1500; try context.save()
+        try counted(3000, in: context, now: now)
+        #expect(NetAssignment.carry(in: context, now: now).money == 3000)
+        let other = try store()
+        let old = BudgetCategory(name: "Car repairs", icon: "car", monthlyLimit: 100, colorHex: "112233", isFund: true); other.insert(old)
+        old.fundBalance = 2000; old.fundBalanceDate = at("2026-12-12"); try other.save()
+        try counted(3000, in: other, now: now)
+        #expect(NetAssignment.carry(in: other, now: now).money == 3000)
+    }
+    /// A later month's plan edit keeps how that month began. A corrected starting balance still reaches it.
+    @Test func correctedAfterALaterMonthWasPlanned() throws {
+        func february(edited: Bool) throws -> (before: Double, after: Double) {
+            let context = try store(), now = at("2027-02-10")
+            try counted(9000, in: context, now: at("2027-01-02"))
+            add(4000, "2026-12-28", "Net", net: true, to: context); add(300, "2027-01-09", "Groceries", to: context); try context.save()
+            if edited { let line = try #require(BudgetEditor.all(BudgetCategory.self, context).first { $0.name == "Groceries" }); BudgetEditor.edit(in: context, now: now) { line.monthlyLimit += 50 }; try context.save() }
+            let before = NetAssignment.carry(in: context, now: now).money
+            rows(context)["check"]?.balance = 8500; OpeningBalances.updateEntry(in: context); try context.save()
+            return (before, NetAssignment.carry(in: context, now: now).money)
+        }
+        let plain = try february(edited: false), edited = try february(edited: true)
+        #expect(plain.before > 500 && plain.before < 9000)
+        #expect(abs(plain.before - plain.after - 500) < 0.01, "\(plain)")
+        #expect(abs(edited.before - plain.before) < 0.01 && abs(edited.after - plain.after) < 0.01, "\(edited) \(plain)")
+    }
+    @Test func aNewBanksHistoryIsWaitedFor() throws {
+        let context = try store(), now = at("2027-03-10"), fresh = bank(500, linked: "2027-03-10T11:00:00.000Z")
+        // Plaid sends the last month first.
+        OpeningBalances.record([fresh], transactions: [tx("a", "check", 20, "2027-02-20")], synced: ["item"], in: context, now: now)
+        #expect(rows(context).isEmpty)
+        OpeningBalances.record([fresh], transactions: [tx("a", "check", 20, "2027-02-20"), tx("b", "check", 5, "2026-12-20")], synced: ["item"], in: context, now: now)
+        #expect(rows(context)["check"]?.dayKey == "2027-01-01" && rows(context)["check"]?.balance == 520)
+    }
+    @Test func aBusinessAccountStopsCounting() throws {
+        let context = try store(); try counted(3000, in: context, now: at("2027-01-02"))
+        OpeningBalances.stopCounting("check", in: context)
+        #expect(opening(context).isEmpty && rows(context)["check"]?.isCounted == false)
+    }
+    /// The other device's balances arrive one by one, and its entry may come before they do.
+    @Test func balancesStillArrivingDoNotRemoveTheEntry() throws {
+        let context = try store(); try counted(3000, in: context, now: at("2027-01-02"))
+        rows(context)["check"]?.isCounted = false
+        OpeningBalances.updateEntry(in: context, mayRemove: false)
+        #expect(opening(context).map(\.amount) == [3000])
+    }
+    @Test func accountKindsReachTheOtherDevice() throws {
+        let context = try store(), phone = try #require(UserDefaults(suiteName: "scopes-phone")), tablet = try #require(UserDefaults(suiteName: "scopes-tablet"))
+        defer { phone.removePersistentDomain(forName: "scopes-phone"); tablet.removePersistentDomain(forName: "scopes-tablet") }
+        phone.set(#"{"biz":"business","home":"personal"}"#, forKey: BankScopes.key); tablet.set(#"{"home":"business","only":"business"}"#, forKey: BankScopes.key)
+        _ = FinanceSettings.current(in: context)
+        BankScopes.share(in: context, store: phone); BankScopes.share(in: context, store: tablet); BankScopes.share(in: context, store: phone)
+        let all = ["biz": "business", "home": "personal", "only": "business"]
+        #expect(BankScopes.values(phone.string(forKey: BankScopes.key) ?? "") == all && BankScopes.values(tablet.string(forKey: BankScopes.key) ?? "") == all)
+        #expect(BankScopes.values(FinanceSettings.current(in: context).bankScopes) == all)
     }
 }

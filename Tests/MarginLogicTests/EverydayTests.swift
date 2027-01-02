@@ -120,5 +120,11 @@ private func d(_ y: Int, _ m: Int, _ day: Int, _ h: Int = 12) -> Date { utc.date
         #expect(EstimatedTax.plannerYear(now: d(2027, 1, 16), calendar: utc) == 2027)
         #expect(EstimatedTax.plannerYear(now: d(2029, 1, 16), calendar: utc) == 2028)   // Jan 15, 2029 is MLK Day: due the 16th
         #expect(EstimatedTax.plannerYear(now: d(2026, 10, 16), calendar: utc) == 2026)
+        // Someone with nothing recorded for last year isn't asked to pay for it.
+        let job = LedgerEntry(date: d(2026, 6, 1), amount: 4000, category: "Job", isIncome: true, ledgerScope: "business", incomeKind: "gross")
+        #expect(EstimatedTax.plannerYear(now: d(2027, 1, 5), entries: [], paidYears: [], calendar: utc) == 2027)
+        #expect(EstimatedTax.plannerYear(now: d(2027, 1, 5), entries: [job], paidYears: [], calendar: utc) == 2026)
+        #expect(EstimatedTax.plannerYear(now: d(2027, 1, 5), entries: [], paidYears: [2026], calendar: utc) == 2026)
+        #expect(EstimatedTax.plannerYear(now: d(2027, 1, 20), entries: [job], paidYears: [2026], calendar: utc) == 2027)
     }
 }

@@ -329,7 +329,7 @@ enum Reminders {
             guard let day = c.dueDay, !c.isFund, c.name.caseInsensitiveCompare(settings.taxLineName) != .orderedSame else { return nil }
             return (c.name, day, c.monthlyLimit, BillPayments.isPaid(BillPayments.paid(c.name, dueDay: day, planned: c.monthlyLimit, in: now, entries: entries, now: now), planned: c.monthlyLimit))
         }
-        let year = EstimatedTax.plannerYear(now: now)
+        let year = EstimatedTax.plannerYear(now: now, entries: entries, paidYears: payments.map(\.taxYear))
         let yearPayments = EstimatedTaxPayment.posted(payments, through: now).filter { $0.taxYear == year }
         let plan = EstimatedTax.plan(report: ScheduleC.report(entries: transactions.ledgerEntries.posted(through: now), trips: trips.driven(through: now), year: year), profile: settings.taxProfile(for: year),
                                      paidFederal: yearPayments.filter { !$0.isState }.reduce(0) { $0 + $1.amount },

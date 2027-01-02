@@ -167,13 +167,16 @@ enum NetAssignment {
         if let tax = categories.first(where: { $0.name.caseInsensitiveCompare(taxLineName) == .orderedSame }) {
             balances[tax.name] = (settings?.taxReserveAdjustment ?? 0) + setAside.values.reduce(0, +) + allocations.filter { $0.kind == AllocationTarget.Kind.tax.rawValue }.reduce(0) { $0 + $1.amount }
         }
-        return NetCarry.Records(nets: nets ?? personalNets(entries), entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
+        // Money there when tracking began is what earlier months left, whatever was recorded in them.
+        let there = entries.filter { $0.isOpening && $0.ledgerScope == "personal" }
+        let opening = there.map(\.date).max().flatMap { calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: $0)) }.map { (start: $0, amount: there.reduce(0) { $0 + $1.amount }) }
+        return NetCarry.Records(nets: (nets ?? personalNets(entries)).filter { $0.date >= opening?.start ?? .distantPast }, entries: entries, lines: categories.map(\.planLine), removed: deleted.map(\.line),
                        assigned: allocations.filter { isFromNet($0.kind) }.map { NetAssigned(month: $0.monthKey, target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
                        taxLineName: taxLineName, setAside: setAside, balances: balances,
                        balancesAt: Dictionary(categories.filter(\.isFund).compactMap { fund in fund.fundBalanceDate.map { (fund.name, $0) } }, uniquingKeysWith: min),
                        fundPaid: Dictionary(categories.filter(\.isFund).map { ($0.name, $0.fundPaid) }, uniquingKeysWith: { $0.merging($1, uniquingKeysWith: +) }),
                        moved: allocations.filter { $0.kind == AllocationKinds.rollover }.map { NetAssigned(month: calendar.monthKey(for: $0.date), target: $0.target, kind: $0.kind, amount: $0.amount, date: $0.date) },
-                       taxPaid: paid(taxPayments, now: now), deleted: gone)
+                       taxPaid: paid(taxPayments, now: now), deleted: gone, opening: opening)
     }
     static func paid(_ payments: [EstimatedTaxPayment], now: Date = .now) -> [(date: Date, amount: Double, fromReserve: Double)] {
         EstimatedTaxPayment.posted(payments, through: now).map { ($0.date, $0.amount, $0.reserveUsed) }

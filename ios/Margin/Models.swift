@@ -418,6 +418,8 @@ enum StarterBudget {
     var taxSetAsideSince: Date?
     /// The first day that counts ("2027-01-01"), saved with the first starting balance; empty until then (`TrackingStart.day`).
     var trackingStart: String = ""
+    /// Which connected accounts are Business and which Personal, for every device (`BankScopes`).
+    var bankScopes: String = ""
 
     init() { self.id = UUID(); self.createdAt = .now }
 
@@ -474,6 +476,7 @@ enum StarterBudget {
         ignoredRecurringKeys = Array(Set(ignoredRecurringKeys + other.ignoredRecurringKeys)).sorted()
         remindBills = remindBills || other.remindBills; remindNet = remindNet || other.remindNet; remindTaxes = remindTaxes || other.remindTaxes
         remindWeekly = remindWeekly || other.remindWeekly
+        bankScopes = BankScopes.merged(bankScopes, under: other.bankScopes)
         if trackingStart.isEmpty || (!other.trackingStart.isEmpty && other.trackingStart < trackingStart) { trackingStart = other.trackingStart }
         if let theirs = other.taxSetAsideSince { taxSetAsideSince = min(taxSetAsideSince ?? theirs, theirs) }
     }

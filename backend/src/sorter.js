@@ -50,7 +50,9 @@ export function readSortRequest(input) {
 }
 
 // Long numbers in a bank's description are account, card, phone or reference numbers: no help in sorting, so they stay here.
-export const withoutNumbers = text => String(text ?? '').slice(0, 200).toWellFormed().replace(/\d(?:[\d-]*\d)?/g, run => run.replace(/\D/g, '').length >= 4 ? '#' : run).replace(/\s+/g, ' ').trim();
+export const withoutNumbers = text => String(text ?? '').slice(0, 200).toWellFormed()
+  .replace(/\d{3,}(?:[ .-]\d{2,})+/g, '#') // in groups: 503 555 1234
+  .replace(/\d(?:[\d-]*\d)?/g, run => run.replace(/\D/g, '').length >= 4 ? '#' : run).replace(/\s+/g, ' ').trim();
 
 // What Claude is shown. Accounts are described by bank and type alone, without names, numbers or balances.
 export function sortContent(request, user) {

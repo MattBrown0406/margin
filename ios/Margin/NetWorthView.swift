@@ -65,7 +65,7 @@ struct NetWorthView: View {
                     HStack { Label(account.name, systemImage: "building.columns"); Text("•••• \(account.mask)").font(.caption).foregroundStyle(.secondary); Spacer(); Text(account.balanceText).bold() }
                 }
                 Button { adding = true } label: { Label("Add something you own", systemImage: "plus.circle.fill") }
-            } header: { Text("Own") } footer: { Text("Cash, savings, retirement, home, vehicles. Connected bank balances update when this screen opens.") }
+            } header: { Text("Own") } footer: { Text("Cash, savings, retirement, home, vehicles. Connected balances are the latest your bank has shared, usually once a day, without pending activity.") }
             Section {
                 ForEach(debts.filter { $0.balance > 0.005 }) { debt in
                     HStack { Label(debt.name, systemImage: debt.kind == "loan" ? "doc.text" : "creditcard"); Spacer(); Text(debt.balance.money).bold() }

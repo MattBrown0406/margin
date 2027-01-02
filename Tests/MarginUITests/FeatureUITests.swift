@@ -320,6 +320,7 @@ final class FeatureUITests: XCTestCase {
         launch(["-startingBalances"])
         reach(app.staticTexts["Bank accounts"].firstMatch).tap()
         XCTAssertTrue(app.buttons["startingBalances"].waitForExistence(timeout: 20)); shot("tracking card")
+        XCTAssertTrue(app.staticTexts["$2,871.25 available"].exists); XCTAssertFalse(app.staticTexts["$4,360.00 available"].exists, "a card's unused credit isn't money")
         reach(app.staticTexts["NEW YEAR DINER"]); XCTAssertFalse(app.staticTexts["LAST YEAR CAFE"].exists)
         for _ in 0..<8 where !app.buttons["startingBalances"].isHittable { app.swipeDown() }
         app.buttons["startingBalances"].tap()

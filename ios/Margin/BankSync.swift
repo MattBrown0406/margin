@@ -16,6 +16,30 @@ struct BankAccountDTO: Codable, Identifiable {
     let availableBalance: Double?
     let currency: String
     var balanceText: String { currentBalance.map { $0.formatted(.currency(code: currency)) } ?? "Unavailable" }
+    /// What can be spent: pending activity is already taken off, as in the bank's own app. For a card it's the credit that's left, which isn't money.
+    var availableText: String? { type == "depository" ? availableBalance.map { $0.formatted(.currency(code: currency)) } : nil }
+}
+/// Whether each connected account is Business or Personal, by its id and `mask:`. Kept on the device, where the screens read it, and in
+/// the synced settings, so another device doesn't take a business account for a personal one.
+enum BankScopes {
+    static let key = "margin.bankAccountScopes"
+    static func values(_ text: String) -> [String: String] { (try? JSONDecoder().decode([String: String].self, from: Data(text.utf8))) ?? [:] }
+    static func text(_ values: [String: String]) -> String {
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(values)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+    /// Where both say something, the first does.
+    static func merged(_ text: String, under other: String) -> String {
+        let all = values(text).merging(values(other)) { mine, _ in mine }
+        return all.isEmpty ? text : self.text(all)
+    }
+    @MainActor static func share(in context: ModelContext, store: UserDefaults = .standard) {
+        guard let settings = FinanceSettings.pick(BudgetEditor.all(FinanceSettings.self, context)) else { return }
+        let here = store.string(forKey: key) ?? "{}", all = merged(settings.bankScopes, under: here)
+        guard !values(all).isEmpty else { return }
+        if values(here) != values(all) { store.set(all, forKey: key) }
+        if values(settings.bankScopes) != values(all) { settings.bankScopes = all; try? context.save() }
+    }
 }
 struct BankConnectionDTO: Codable, Identifiable {
     var id: String { itemId }
@@ -399,12 +423,18 @@ struct BankAccountsView: View {
                         }
                         ForEach(connection.accounts) { account in
                             VStack(alignment: .leading, spacing: 7) {
-                                HStack { VStack(alignment: .leading) { Text(account.name).bold(); Text("•••• \(account.mask) · \(account.subtype ?? account.type)").font(.caption).foregroundStyle(.secondary) }; Spacer(); Text(account.balanceText).bold() }
+                                HStack { VStack(alignment: .leading) { Text(account.name).bold(); Text("•••• \(account.mask) · \(account.subtype ?? account.type)").font(.caption).foregroundStyle(.secondary) }; Spacer()
+                                    VStack(alignment: .trailing) {
+                                        Text(account.balanceText).bold()
+                                        if let available = account.availableText { Text("\(available) available").font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                }
                                 Picker("Ledger", selection: Binding(get: { accountScope(account.id) }, set: { setAccountScope(account.id, $0) })) {
                                     Text("Personal").tag("personal"); Text("Business").tag("business")
                                 }.pickerStyle(.segmented)
                             }
                         }
+                        Text("The bold balance leaves out pending activity. Banks usually update these about once a day.").font(.caption).foregroundStyle(.secondary)
                         Button { Task { await model.sync(connection) } } label: { Label("Sync transactions", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(model.isWorking)
                     }.marginCard()
                 }
@@ -684,7 +714,10 @@ struct BankAccountsView: View {
     private func setAccountScope(_ accountID: String, _ scope: String) {
         var values = accountScopes; values[accountID] = scope
         if let key = maskKey(accountID) { values[key] = scope }
-        if let data = try? JSONEncoder().encode(values), let value = String(data: data, encoding: .utf8) { accountScopesJSON = value }
+        accountScopesJSON = BankScopes.text(values)
+        FinanceSettings.current(in: context).bankScopes = accountScopesJSON
+        if scope == "business" { OpeningBalances.stopCounting(accountID, in: context) }
+        try? context.save()
     }
     private func reviewScope(_ transaction: ImportedBankTransaction) -> String { reviewScopes[transaction.id] ?? accountScope(transaction.accountId) }
     /// Claude's answer if there is one. Otherwise deposits Plaid marks as income or transfers default to Gross/Net by account;

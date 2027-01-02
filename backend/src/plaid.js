@@ -2,6 +2,9 @@ const hosts = { sandbox: 'https://sandbox.plaid.com', production: 'https://produ
 // Plaid asks clients to restart pagination from the original cursor when data changes mid-sync.
 const MUTATION_DURING_PAGINATION = 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION';
 export const MAX_PAGES = 20;
+// The app works each balance back to January 1, so a bank connected late in the year has to reach past it. Half a year at least;
+// Plaid can't be asked for more once a bank is connected.
+export const daysOfHistory = now => Math.max(180, Math.ceil((now - Date.UTC(now.getUTCFullYear(), 0, 1)) / 86_400_000) + 31);
 
 export class PlaidClient {
   constructor(config, fetchImpl = fetch) { this.config = config; this.fetch = fetchImpl; }
@@ -12,7 +15,7 @@ export class PlaidClient {
     if (!response.ok) { const error = new Error(data.error_message || 'Plaid request failed'); error.status = data.error_code === 'ITEM_LOGIN_REQUIRED' ? 409 : 502; error.code = data.error_code; error.plaid = true; throw error; }
     return data;
   }
-  createLinkToken(userId, accessToken) { return this.call('/link/token/create', { user: { client_user_id: userId }, client_name: 'Stabilis', ...(accessToken ? { access_token: accessToken } : { products: ['transactions'], transactions: { days_requested: 180 } }), country_codes: ['US'], language: 'en', ...(this.config.plaidRedirectUri ? { redirect_uri: this.config.plaidRedirectUri } : {}) }); }
+  createLinkToken(userId, accessToken) { return this.call('/link/token/create', { user: { client_user_id: userId }, client_name: 'Stabilis', ...(accessToken ? { access_token: accessToken } : { products: ['transactions'], transactions: { days_requested: daysOfHistory(new Date()) } }), country_codes: ['US'], language: 'en', ...(this.config.plaidRedirectUri ? { redirect_uri: this.config.plaidRedirectUri } : {}) }); }
   exchange(publicToken) { return this.call('/item/public_token/exchange', { public_token: publicToken }); }
   accounts(accessToken) { return this.call('/accounts/get', { access_token: accessToken }); }
   remove(accessToken) { return this.call('/item/remove', { access_token: accessToken }); }

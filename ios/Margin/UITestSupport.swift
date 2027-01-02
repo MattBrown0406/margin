@@ -36,9 +36,9 @@ import SwiftData
         if ProcessInfo.processInfo.arguments.contains("-startingBalances") {
             let bank = BankSyncViewModel.shared, start = TrackingStart.day(nil), before = TrackingStart.dayBefore(start).map { calendar.dayKey(for: $0) } ?? start
             UserDefaults.standard.set(#"{"biz":"business"}"#, forKey: "margin.bankAccountScopes")
-            func account(_ id: String, _ name: String, _ type: String, _ balance: Double) -> BankAccountDTO { BankAccountDTO(id: id, name: name, officialName: nil, type: type, subtype: nil, mask: String(id.hashValue.magnitude % 9000 + 1000), currentBalance: balance, availableBalance: nil, currency: "USD") }
+            func account(_ id: String, _ name: String, _ type: String, _ balance: Double, available: Double? = nil) -> BankAccountDTO { BankAccountDTO(id: id, name: name, officialName: nil, type: type, subtype: nil, mask: String(id.hashValue.magnitude % 9000 + 1000), currentBalance: balance, availableBalance: available, currency: "USD") }
             func tx(_ id: String, _ account: String, _ name: String, _ amount: Double, _ date: String) -> ImportedBankTransaction { ImportedBankTransaction(id: id, accountId: account, name: name, amount: amount, currency: "USD", date: date, pending: false, category: "FOOD_AND_DRINK", itemId: "item") }
-            let item = BankConnectionDTO(itemId: "item", institutionName: "Test Bank", accounts: [account("check", "Everyday Checking", "depository", 2950), account("save", "Savings", "depository", 8000), account("card", "Visa", "credit", 640), account("biz", "Business Checking", "depository", 12000)],
+            let item = BankConnectionDTO(itemId: "item", institutionName: "Test Bank", accounts: [account("check", "Everyday Checking", "depository", 2950, available: 2871.25), account("save", "Savings", "depository", 8000), account("card", "Visa", "credit", 640, available: 4360), account("biz", "Business Checking", "depository", 12000)],
                                          linkedAt: "2026-06-01T12:00:00.000Z", lastSyncedAt: nil, requiresAttention: false, balancesStale: nil)
             bank.connections = [item]
             bank.reviewTransactions = [tx("old", "check", "LAST YEAR CAFE", 75, before), tx("new", "check", "NEW YEAR DINER", 50, start), tx("visa", "card", "NEW YEAR FUEL", 40, start)]

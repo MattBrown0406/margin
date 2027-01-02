@@ -177,7 +177,12 @@ enum EstimatedTax {
     /// The tax year a saved figure is for: 0 is one typed before that was kept, all of them in 2026 for 2025.
     static func priorTaxYear(entered: Int) -> Int { entered == 0 ? 2025 : entered }
 
-    /// The tax year being paid on `now`: last year's until its January installment is due, then this year's.
+    /// The tax year being paid on `now`: last year's until its January installment is due, then this year's. With nothing recorded for
+    /// last year, there's nothing to pay for it here.
+    static func plannerYear(now: Date, entries: [LedgerEntry], paidYears: [Int], calendar: Calendar = .books) -> Int {
+        let year = calendar.component(.year, from: now), planner = plannerYear(now: now, calendar: calendar)
+        return planner == year || paidYears.contains(planner) || entries.contains { ($0.isGross || $0.isBusinessExpense) && calendar.component(.year, from: $0.date) == planner } ? planner : year
+    }
     static func plannerYear(now: Date, calendar: Calendar = .books) -> Int {
         let year = calendar.component(.year, from: now)
         let lastQ4 = dueDates(taxYear: year - 1, calendar: calendar).last ?? .distantPast

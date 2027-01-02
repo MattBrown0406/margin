@@ -127,10 +127,17 @@ export function createApp({ config, plaid, store, apple = null, appleTokens = nu
         let accounts = [];
         try { accounts = (await plaid.accounts(exchanged.access_token)).accounts.map(mapAccount); await store.updateItem(userId, exchanged.item_id, { accounts }); }
         catch { /* Accounts are refreshed on the next sync. */ }
+        // The same accounts connected again would count twice: new ids, so nothing else can tell. The first connection stays.
+        const others = Object.entries((await store.getUser(userId)).items).filter(([id, item]) => id !== exchanged.item_id && item.institutionName.toLowerCase() === institutionName.toLowerCase());
+        const twin = cleanText(input.institutionName) && accounts.find(a => a.mask && others.some(([, item]) => (item.accounts ?? []).some(b => b.mask === a.mask && b.type === a.type && b.name === a.name)));
+        if (twin) {
+          await disconnect(userId, exchanged.item_id);
+          throw httpError(409, `${institutionName} is already connected (${twin.name} •••• ${twin.mask}), so it wasn't added again. If it stopped updating, use Reconnect under Bank accounts. To add another account there, connect again and choose only the new one.`);
+        }
         return json(res, 201, { itemId: exchanged.item_id, institutionName, accounts });
       }
       if (req.method === 'GET' && pathname === '/v1/plaid/accounts') {
-        // ?refresh=1 asks Plaid for the latest balances first; a bank that can't be reached keeps its saved ones, marked stale.
+        // ?refresh=1 asks Plaid for its latest saved balances first (it usually updates them once a day); a bank that can't be reached keeps its saved ones, marked stale.
         const refresh = searchParams.get('refresh') === '1', stale = new Set();
         if (refresh) await Promise.all(Object.keys((await store.getUser(userId)).items).map(async itemId => {
           try { await store.updateItem(userId, itemId, { accounts: (await plaid.accounts(await store.getAccessToken(userId, itemId))).accounts.map(mapAccount), requiresAttention: false }); }

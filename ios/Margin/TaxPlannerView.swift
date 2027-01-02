@@ -34,8 +34,8 @@ private struct TaxPlanSections: View {
     let transactions: [Transaction]; let categories: [BudgetCategory]; let payments: [EstimatedTaxPayment]; let allocations: [NetAllocation]; let trips: [MileageEntry]
     @Binding var paymentDraft: TaxPaymentDraft?
 
-    /// The tax year being paid: last year's until its January installment is due, then this year's.
-    private var year: Int { EstimatedTax.plannerYear(now: .now) }
+    /// The tax year being paid (`EstimatedTax.plannerYear`).
+    private var year: Int { EstimatedTax.plannerYear(now: .now, entries: transactions.ledgerEntries, paidYears: payments.map(\.taxYear)) }
     private var reserve: Double { TaxReserve.balance(adjustment: settings.taxReserveAdjustment, allocations: allocations, payments: payments) }
     /// Editing the reserve stores the difference from what the records say.
     private var reserveBinding: Binding<Double> {
@@ -97,8 +97,10 @@ private struct TaxPlanSections: View {
         Section {
             MoneyField(title: "In the reserve now", value: reserveBinding)
             LabeledContent("Still to set aside for \(String(year))", value: plan.stillToSave.money)
-            LabeledContent("That’s per month", value: plan.monthlyToSave.money).bold()
-            if let line = taxLine {
+            // What's left of last year's is due once, this month: it isn't what to plan for every month from now on.
+            let isThisYear = year == Calendar.books.component(.year, from: .now)
+            if isThisYear { LabeledContent("That’s per month", value: plan.monthlyToSave.money).bold() }
+            if isThisYear, let line = taxLine {
                 let gap = plan.monthlyToSave - line.monthlyLimit
                 Label(gap > 1 ? "Your \(line.name) line plans \(line.monthlyLimit.money) a month. Raise it by \(gap.money)." : "Your \(line.name) line (\(line.monthlyLimit.money) a month) keeps up.",
                       systemImage: gap > 1 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.subheadline).foregroundStyle(gap > 1 ? Color.marginCoral : .green)

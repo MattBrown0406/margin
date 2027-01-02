@@ -49,7 +49,8 @@ test('Claude sees what a transaction says, but no account numbers, names, balanc
   assert.deepEqual(content.connectedAccounts, ['Bank of America checking']);
   assert.ok(!('examples' in content));
   assert.doesNotMatch(JSON.stringify(content), /2136|98765|Smith LLC|123456789|"big"|"shop"/);
-  assert.equal(withoutNumbers('ZELLE 541-555-0100 7-ELEVEN  4111 1111 1111 1111'), 'ZELLE # 7-ELEVEN # # # #');
+  assert.equal(withoutNumbers('ZELLE 541-555-0100 7-ELEVEN  4111 1111 1111 1111'), 'ZELLE # 7-ELEVEN #');
+  assert.equal(withoutNumbers('JOHN 503 555 1234 acct 123.456.789 7-11 12/31 3.99'), 'JOHN # acct # 7-11 12/31 3.99');
   assert.equal(withoutNumbers(null), '');
 });
 

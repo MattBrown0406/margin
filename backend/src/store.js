@@ -59,7 +59,7 @@ export class FileStore {
     try {
       await fs.mkdir(path.dirname(this.file), { recursive: true });
       const handle = await fs.open(temp, 'w', 0o600);
-      try { await handle.writeFile(JSON.stringify(data, null, 2)); await handle.sync(); } finally { await handle.close(); }
+      try { await handle.writeFile(JSON.stringify(data)); await handle.sync(); } finally { await handle.close(); }
       await fs.rename(temp, this.file);
       // The new name too, or a power cut could bring the old file back. Not every file system allows it.
       const folder = await fs.open(path.dirname(this.file)).catch(() => null);

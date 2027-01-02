@@ -4,6 +4,7 @@ import SwiftData
 /// How far received money carries the plan over the next six months, with booked-but-unpaid jobs beside it.
 struct ForecastView: View {
     @Environment(\.modelContext) private var context
+    let day: Date
     let transactions: [Transaction]
     let categories: [BudgetCategory]
     let bookedJobs: [BookedJob]

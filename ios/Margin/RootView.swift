@@ -55,16 +55,18 @@ struct RootView: View {
         TabView(selection: $selectedTab) {
             NavigationStack { TodayView(referenceDay: referenceDay, transactions: transactions, categories: categories, goals: goals, bookedJobs: bookedJobs, toReview: toReview) }
                 .tabItem { Label("Today", systemImage: "sun.max.fill") }.badge(toReview).tag(0)
-            NavigationStack { PlanView(transactions: transactions, categories: categories, bookedJobs: bookedJobs) }
+            NavigationStack { PlanView(day: referenceDay, transactions: transactions, categories: categories, bookedJobs: bookedJobs) }
                 .tabItem { Label("Plan", systemImage: "chart.pie.fill") }.tag(1)
             Color.clear.tabItem { Label("Add", systemImage: "plus.circle.fill") }.tag(2)
-            NavigationStack { ActivityView(transactions: transactions) }
+            NavigationStack { ActivityView(day: referenceDay, transactions: transactions) }
                 .tabItem { Label("Activity", systemImage: "list.bullet.rectangle") }.tag(3)
-            NavigationStack { ReportsView(transactions: transactions, categories: categories) }
+            NavigationStack { ReportsView(day: referenceDay, transactions: transactions, categories: categories) }
                 .tabItem { Label("Reports", systemImage: "chart.bar.doc.horizontal.fill") }.tag(4)
         }
     }
 
+    /// What counts toward the first month: the other device's choices arrive a few at a time.
+    private var countedOpenings: Int { openings.filter(\.isCounted).map { "\($0.accountID) \($0.balance)" }.sorted().hashValue }
     /// Changes when something that `removeSyncDuplicates` looks at arrives from iCloud.
     private var synced: [Int] {
         let plan = Set(categories.map { "\($0.name) \($0.kind) \($0.monthlyLimit)" })
@@ -80,6 +82,8 @@ struct RootView: View {
             .onChange(of: synced) {
                 removeSyncDuplicates()
             }
+            .onChange(of: countedOpenings) { OpeningBalances.updateEntry(in: context, mayRemove: false); try? context.save() }
+            .onChange(of: FinanceSettings.pick(financeSettings)?.bankScopes, initial: true) { BankScopes.share(in: context) }
             .onChange(of: bank.syncStamp, initial: true) { OpeningBalances.record(bank.connections, transactions: bank.reviewTransactions, synced: bank.takeSynced(), in: context) }
     }
 
@@ -284,7 +288,7 @@ struct TodayView: View {
                 }.marginCard()
                 BankCard(ready: toReview)
                 MoneyToolsCard()
-                HStack { Text("Recent activity").font(.title3.bold()); Spacer(); NavigationLink("See all") { ActivityView(transactions: transactions) }.font(.subheadline.bold()) }
+                HStack { Text("Recent activity").font(.title3.bold()); Spacer(); NavigationLink("See all") { ActivityView(day: referenceDay, transactions: transactions) }.font(.subheadline.bold()) }
                 if categories.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Your budget isn’t set up yet. If you use Stabilis on another device, it arrives once iCloud syncs.").font(.subheadline).foregroundStyle(.secondary)
@@ -315,6 +319,8 @@ struct TodayView: View {
 
 struct PlanView: View {
     @Environment(\.modelContext) private var context
+    /// Not read: a new day has to be a change, or an app left open overnight goes on showing the old one. (Also in the screens below.)
+    let day: Date
     let transactions: [Transaction]
     let categories: [BudgetCategory]
     let bookedJobs: [BookedJob]
@@ -339,9 +345,9 @@ struct PlanView: View {
                 Text("Monthly plan").font(.largeTitle.bold())
                 Picker("Plan section", selection: $section) { Text("Budget").tag(0); Text("Income").tag(1); Text("Bills").tag(2); Text("Forecast").tag(3) }.pickerStyle(.segmented)
                 if section == 0 { budgetSection }
-                if section == 1 { InterventionIncomeView(transactions: transactions) }
+                if section == 1 { InterventionIncomeView(day: day, transactions: transactions) }
                 if section == 2 { billsSection }
-                if section == 3 { ForecastView(transactions: transactions, categories: categories, bookedJobs: bookedJobs) }
+                if section == 3 { ForecastView(day: day, transactions: transactions, categories: categories, bookedJobs: bookedJobs) }
             }.padding()
         }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
     }
@@ -409,6 +415,7 @@ struct InterventionIncomeView: View {
     @Query private var settingsList: [FinanceSettings]
     @Query private var allTrips: [MileageTrip]
     @Query private var bookedJobs: [BookedJob]
+    let day: Date
     let transactions: [Transaction]
     @State private var selectedGross: Transaction?
     private var month: [Transaction] { transactions.posted(inMonthThrough: .now) }
@@ -571,6 +578,7 @@ extension Int { var ordinal: String { let formatter = NumberFormatter(); formatt
 
 struct ActivityView: View {
     @Environment(\.modelContext) private var context
+    let day: Date
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
     @Query private var bookedJobs: [BookedJob]
     @Query private var allocations: [NetAllocation]
@@ -649,6 +657,7 @@ struct ActivityView: View {
 }
 
 struct ReportsView: View {
+    let day: Date
     let transactions: [Transaction]; let categories: [BudgetCategory]
     @Query private var allTrips: [MileageTrip]
     @Query private var bookedJobs: [BookedJob]

@@ -27,6 +27,9 @@ extension NetCarry {
         var taxPaid: [(date: Date, amount: Double, fromReserve: Double)] = []
         /// How many entries the person deleted later than in their own month, by that month and the line they were under.
         var deleted: [String: [String: Int]] = [:]
+        /// What was there when tracking began. It's what every earlier month came to, so months are followed from `start`, the first of its
+        /// month, and no Net from before it is among `nets`.
+        var opening: (start: Date, amount: Double)?
 
         /// Those from before a month, by line.
         func deleted(before month: String) -> [String: Int] { deleted.filter { $0.key < month }.values.reduce(into: [:]) { $0.merge($1, uniquingKeysWith: +) } }
@@ -60,8 +63,9 @@ extension NetCarry {
         /// What came in and went out before a month, whatever line it's under.
         func totals(before month: String, calendar: Calendar) -> Totals {
             guard let start = calendar.startOfMonth(key: month) else { return Totals() }
-            let past = entries.filter { $0.date < start }
-            return Totals(net: nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: past.count)
+            let past = entries.filter { $0.date < start && $0.date >= opening?.start ?? .distantPast }
+            let opened = opening.flatMap { $0.start <= start ? $0.amount : nil } ?? 0
+            return Totals(net: opened + nets.filter { $0.date < start }.reduce(0) { $0 + $1.amount }, spent: past.filter(\.isPersonalExpense).total, count: past.count)
         }
         /// How many purchases and refunds each line had before a month.
         func counts(before month: String, calendar: Calendar) -> [String: Int] {
@@ -75,6 +79,7 @@ extension NetCarry {
             let from = since.flatMap { calendar.startOfMonth(key: $0) }?.addingTimeInterval(-62 * 86_400) ?? .distantPast
             past.nets = nets.filter { $0.date < start }; past.entries = entries.filter { $0.date < start && $0.date >= from }; past.assigned = assigned.filter { $0.month < month }
             past.setAside = setAside.filter { $0.key < month }; past.moved = moved.filter { $0.month < month }; past.taxPaid = taxPaid.filter { $0.date < start }
+            if let opening, opening.start > start { past.opening = nil }
             return past
         }
     }
@@ -334,7 +339,7 @@ extension NetCarry {
         let key = calendar.monthKey(for: now)
         var last: (point: Checkpoint, state: State)?
         // Before the first Net there was nothing to keep.
-        guard let first = records.nets.map(\.date).min().map({ calendar.monthKey(for: $0) }) else { return nil }
+        guard let first = (records.opening?.start ?? records.nets.map(\.date).min()).map({ calendar.monthKey(for: $0) }) else { return nil }
         let points = checkpoints.filter { $0.month <= key && $0.month > first }.sorted { $0.month < $1.month }
         guard !points.isEmpty else { return nil }
         var records = records; records.entries = records.entries.matchingRefunds(calendar: calendar)

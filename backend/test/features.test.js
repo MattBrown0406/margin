@@ -311,3 +311,29 @@ test('the privacy policy is served without sign-in', async () => {
     for (const required of ['Plaid', 'Anthropic', 'Delete account']) assert.ok(page.includes(required), required);
   } finally { server.close(); await once(server, 'close'); await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+// ---- The same bank connected twice ----
+
+test('the same accounts connected again are refused and removed at Plaid; another account there, or another bank, is added', async () => {
+  const masks = { first: '0001', again: '0001', savings: '0002', other: '0001', unnamed1: '0001', unnamed2: '0001' };
+  const plaid = new FakePlaid({ async accounts(token) { const t = token.replace('access-', ''); return { accounts: [{ account_id: `acct-${t}`, name: 'Checking', type: 'depository', subtype: 'checking', mask: masks[t], balances: { current: 100 } }] }; } });
+  const f = await fixture({ plaid });
+  try {
+    const link = (publicToken, institutionName) => f.post('/v1/plaid/exchange', { publicToken, institutionName });
+    assert.equal((await link('first', 'Bank of America')).status, 201);
+    const again = await link('again', 'Bank of America');
+    assert.equal(again.status, 409); assert.match(again.data.error, /already connected \(Checking •••• 0001\)/);
+    assert.deepEqual(plaid.removedTokens, ['access-again']);
+    assert.equal((await link('savings', 'Bank of America')).status, 201);
+    assert.equal((await link('other', 'Chase')).status, 201);
+    // Nothing says two banks without a name are one.
+    assert.equal((await link('unnamed1')).status, 201); assert.equal((await link('unnamed2')).status, 201);
+    assert.deepEqual((await f.call('/v1/plaid/accounts')).data.connections.map(c => c.itemId).sort(), ['item-first', 'item-other', 'item-savings', 'item-unnamed1', 'item-unnamed2']);
+  } finally { await f.close(); }
+});
+
+test('a new bank is asked for history that reaches past January 1', async () => {
+  const { daysOfHistory } = await import('../src/plaid.js');
+  assert.equal(daysOfHistory(new Date('2027-01-01T12:00:00Z')), 180);
+  assert.equal(daysOfHistory(new Date('2027-12-31T23:00:00Z')), 396);
+});

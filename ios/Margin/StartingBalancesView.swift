@@ -13,10 +13,11 @@ import SwiftData
         var known = all(context), changed = false
         for connection in connections where synced.contains(connection.itemId) && connection.balancesStale != true {
             let rows = transactions.filter { $0.itemId == connection.itemId && !$0.pending }
-            // A bank connected a moment ago may not have sent its transactions yet; without them the balance can't be worked back.
+            // A bank connected a moment ago may not have sent its transactions yet, or only the last month's; without them the balance
+            // can't be worked back.
             let isNew = ISO8601DateFormatter.service(connection.linkedAt).map { now.timeIntervalSince($0) < 2 * 86_400 } ?? true
-            guard !rows.isEmpty || today == start || !isNew else { continue }
             let reaches = OpeningMoney.canWorkBack(to: start, earliest: rows.map(\.date).min(), now: now)
+            guard !isNew || today == start || (reaches && !rows.isEmpty) else { continue }
             for account in connection.accounts where account.currency == "USD" {
                 guard let current = account.currentBalance else { continue }
                 let isDebt = ["credit", "loan"].contains(account.type), followsActivity = ["depository", "credit"].contains(account.type)
@@ -41,13 +42,14 @@ import SwiftData
 
     /// The one entry for the counted money, dated the day before tracking starts, so it's carried into the first month like any other
     /// money still here. Only after something changed on this device: while iCloud is still delivering, the balances may be missing.
-    static func updateEntry(in context: ModelContext) {
+    /// - Parameter mayRemove: not when it's only that other balances haven't arrived.
+    static func updateEntry(in context: ModelContext, mayRemove: Bool = true) {
         let rows = all(context), start = TrackingStart.day(FinanceSettings.current(in: context).trackingStart)
         guard let date = TrackingStart.dayBefore(start) else { return }
         let total = OpeningMoney.total(rows.filter { $0.isCounted && $0.canCount && $0.dayKey == start }.map { ($0.balance, $0.isDebt) })
         let entries = BudgetEditor.all(Transaction.self, context).filter { $0.incomeKind == OpeningMoney.kind }.sorted { $0.id.uuidString < $1.id.uuidString }
         entries.dropFirst().forEach(context.delete)
-        if total < 0.005 { entries.first.map(context.delete) }
+        if total < 0.005 { if mayRemove { entries.first.map(context.delete) } }
         else if let entry = entries.first { if abs(entry.amount - total) > 0.005 { entry.amount = total } }
         else {
             let entry = Transaction(title: "Starting money", amount: total, date: date, category: "Starting money", isIncome: true, ledgerScope: "personal", incomeKind: OpeningMoney.kind)
@@ -67,6 +69,13 @@ import SwiftData
         }
         try? context.save()
         updateEntry(in: context); try? context.save()
+    }
+    /// An account marked Business: its money isn't the household's.
+    static func stopCounting(_ accountID: String, in context: ModelContext) {
+        let counted = all(context).filter { $0.accountID == accountID && $0.isCounted }
+        guard !counted.isEmpty else { return }
+        counted.forEach { $0.isCounted = false }
+        updateEntry(in: context)
     }
     private static func all(_ context: ModelContext) -> [OpeningBalance] { BudgetEditor.all(OpeningBalance.self, context).filter { !$0.isDeleted } }
 }

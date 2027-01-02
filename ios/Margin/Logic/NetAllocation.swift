@@ -186,7 +186,7 @@ enum NetCarry {
         let nets = records.nets, lines = records.lines, removed = records.removed, assigned = records.assigned, taxLineName = records.taxLineName, setAside = records.setAside
         let balances = records.balances, balancesAt = records.balancesAt, fundPaid = records.fundPaid, moved = records.moved, taxPaid = records.taxPaid
         let entries = records.entries.matchingRefunds(calendar: calendar)
-        let thisMonth = calendar.startOfMonth(for: now), today = calendar.endOfDay(for: now), first = nets.map(\.date).min() ?? now
+        let thisMonth = calendar.startOfMonth(for: now), today = calendar.endOfDay(for: now), opened = records.opening.flatMap { $0.start < today ? $0 : nil }, first = opened?.start ?? nets.map(\.date).min() ?? now
         guard let earliest = calendar.date(byAdding: .month, value: -120, to: thisMonth) else { return (State(), Carry()) }
         let isTax: (String) -> Bool = { $0.caseInsensitiveCompare(taxLineName) == .orderedSame }
         let toTax = AllocationTarget.Kind.tax.rawValue, toFund = AllocationTarget.Kind.fund.rawValue, extra = AllocationTarget.Kind.extra.rawValue
@@ -278,6 +278,7 @@ enum NetCarry {
             // other way. A balance kept up by hand may include plan amounts that left the account (`byHandLeft`).
             inPots = carry.held.values.reduce(0, +); byHandLeft = carry.counted
             for pot in pots { fromNet[pot.name] = rolled(pot, firstKey) }
+            if let opened { carry.money = opened.amount; account = opened.amount }
         }
         /// A refund goes back to what paid: the pot, if its line was one when the purchase was made, and the purchase was its own.
         func paidByPot(_ refund: LedgerEntry) -> Bool {
