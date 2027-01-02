@@ -416,6 +416,8 @@ enum StarterBudget {
     /// Job payments dated before this aren't offered a tax set-aside on Today (they predate the feature, and their tax
     /// may already be in the reserve); the job card in Plan › Income still offers one.
     var taxSetAsideSince: Date?
+    /// The first day that counts ("2027-01-01"), saved with the first starting balance; empty until then (`TrackingStart.day`).
+    var trackingStart: String = ""
 
     init() { self.id = UUID(); self.createdAt = .now }
 
@@ -472,6 +474,7 @@ enum StarterBudget {
         ignoredRecurringKeys = Array(Set(ignoredRecurringKeys + other.ignoredRecurringKeys)).sorted()
         remindBills = remindBills || other.remindBills; remindNet = remindNet || other.remindNet; remindTaxes = remindTaxes || other.remindTaxes
         remindWeekly = remindWeekly || other.remindWeekly
+        if trackingStart.isEmpty || (!other.trackingStart.isEmpty && other.trackingStart < trackingStart) { trackingStart = other.trackingStart }
         if let theirs = other.taxSetAsideSince { taxSetAsideSince = min(taxSetAsideSince ?? theirs, theirs) }
     }
 
@@ -518,6 +521,34 @@ enum StarterBudget {
         (paidMonthKey, paidThisMonth) = DebtPayoff.tally(month: paidMonthKey, paid: paidThisMonth, adding: amount,
                                                          paymentMonth: calendar.monthKey(for: date), currentMonth: calendar.monthKey(for: now))
     }
+}
+
+/// What a connected account held when tracking began.
+@Model final class OpeningBalance {
+    var id: UUID = UUID()
+    var accountID: String = ""
+    var name: String = ""
+    var institution: String = ""
+    var mask: String = ""
+    /// Plaid's: `depository`, `credit`, `loan`, `investment`…
+    var type: String = ""
+    /// For a card or loan, what was owed.
+    var balance: Double = 0
+    /// The day it's for ("2027-01-01"): later than the start if the bank's history doesn't reach back that far.
+    var dayKey: String = ""
+    var recordedAt: Date = Date.distantPast
+    /// Typed by the person, so the app leaves it alone.
+    var isEdited: Bool = false
+    /// The person counts it toward the first month: money to use, or a card to pay off from it.
+    var isCounted: Bool = false
+
+    init(account: BankAccountDTO, institution: String, balance: Double, dayKey: String, now: Date = .now) {
+        id = UUID(); accountID = account.id; name = account.name; self.institution = institution; mask = account.mask; type = account.type
+        self.balance = balance; self.dayKey = dayKey; recordedAt = now
+    }
+    var isDebt: Bool { ["credit", "loan"].contains(type) }
+    /// Everyday money, or a card it pays: what can count toward the budget.
+    var canCount: Bool { ["depository", "credit"].contains(type) }
 }
 
 @Model final class Asset {

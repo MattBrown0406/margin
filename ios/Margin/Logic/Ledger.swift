@@ -18,6 +18,9 @@ struct LedgerEntry: Equatable {
 
     var isGross: Bool { isIncome && incomeKind == "gross" }
     var isNet: Bool { isIncome && incomeKind == "net" }
+    /// Money that was there when tracking began (`OpeningMoney`).
+    var isOpening: Bool { isIncome && incomeKind == Self.openingKind }
+    static let openingKind = "opening"
     var isPersonalExpense: Bool { !isIncome && ledgerScope == "personal" }
     var isBusinessExpense: Bool { !isIncome && ledgerScope == "business" }
     /// A refund of something bought before `start`. It isn't this month's spending undone; it's money coming back (`NetCarry`).

@@ -32,6 +32,7 @@ struct RootView: View {
     @Query private var allocations: [NetAllocation]
     @Query private var taxPayments: [EstimatedTaxPayment]
     @Query private var lineChanges: [LineChange]
+    @Query private var openings: [OpeningBalance]
     @AppStorage("margin.seeded") private var seeded = false
     @AppStorage("margin.ledgerV2Migrated") private var ledgerV2Migrated = false
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
@@ -45,7 +46,8 @@ struct RootView: View {
     /// Synced bank transactions ready for a decision (Bank accounts lists them).
     private var toReview: Int {
         guard !bank.reviewTransactions.isEmpty else { return 0 }
-        return BankReview.awaiting(bank.reviewTransactions.map { ($0.id, $0.pending) }, imported: Set(transactions.compactMap(\.externalID)),
+        let start = TrackingStart.day(FinanceSettings.pick(financeSettings)?.trackingStart)
+        return BankReview.awaiting(bank.reviewTransactions.filter { TrackingStart.includes($0.date, from: start) }.map { ($0.id, $0.pending) }, imported: Set(transactions.compactMap(\.externalID)),
                                    skipped: Set((try? JSONDecoder().decode([String].self, from: Data(skippedJSON.utf8))) ?? [])).ready
     }
 
@@ -66,7 +68,7 @@ struct RootView: View {
     /// Changes when something that `removeSyncDuplicates` looks at arrives from iCloud.
     private var synced: [Int] {
         let plan = Set(categories.map { "\($0.name) \($0.kind) \($0.monthlyLimit)" })
-        return [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, plan.hashValue, allocations.map(\.amount).hashValue]
+        return [categories.count, goals.count, financeSettings.count, allocations.count, transactions.count, lineChanges.count, openings.count, plan.hashValue, allocations.map(\.amount).hashValue]
     }
     private var ledgerTabs: some View {
         tabs.tint(.marginInk)
@@ -78,6 +80,7 @@ struct RootView: View {
             .onChange(of: synced) {
                 removeSyncDuplicates()
             }
+            .onChange(of: bank.syncStamp, initial: true) { OpeningBalances.record(bank.connections, transactions: bank.reviewTransactions, synced: bank.takeSynced(), in: context) }
     }
 
     var body: some View {
@@ -209,6 +212,7 @@ struct RootView: View {
             for other in financeSettings where other.id != keep.id { keep.absorb(other); context.delete(other); changed = true }
         }
         if changed { try? context.save() }
+        OpeningBalances.removeDuplicates(in: context)
     }
 }
 
@@ -288,7 +292,7 @@ struct TodayView: View {
                     }.marginCard()
                 }
                 else if transactions.isEmpty { Text("Nothing recorded yet. Tap Add when you spend or when a job pays.").font(.subheadline).foregroundStyle(.secondary) }
-                ForEach(transactions.prefix(4)) { tx in Button { editingTx = tx } label: { TransactionRow(tx: tx).contentShape(Rectangle()) }.buttonStyle(.plain) }
+                ForEach(transactions.lazy.filter { $0.incomeKind != OpeningMoney.kind }.prefix(4)) { tx in Button { editingTx = tx } label: { TransactionRow(tx: tx).contentShape(Rectangle()) }.buttonStyle(.plain) }
                 if let goal = goals.main(lineChanges.history(.goal)) {
                     NavigationLink { GoalsView() } label: {
                         VStack(alignment: .leading, spacing: 12) {
@@ -573,7 +577,8 @@ struct ActivityView: View {
     let transactions: [Transaction]
     @State private var search = ""; @State private var scope = "all"
     @State private var editing: Transaction?; @State private var problem: String?
-    var filtered: [Transaction] { transactions.filter { (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.splitParts.contains { $0.category.localizedCaseInsensitiveContains(search) }) } }
+    /// (Starting money isn't activity. It's under Bank accounts › Starting balances.)
+    var filtered: [Transaction] { transactions.filter { $0.incomeKind != OpeningMoney.kind && (scope == "all" || $0.ledgerScope == scope) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.splitParts.contains { $0.category.localizedCaseInsensitiveContains(search) }) } }
     var body: some View {
         List {
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented).listRowBackground(Color.clear)
@@ -672,6 +677,7 @@ struct ReportsView: View {
             NavigationLink { MonthCloseView() } label: { Label("Month-end close", systemImage: "checklist") }.buttonStyle(.bordered)
             NavigationLink { JobQuoteView() } label: { Label("Quote a job", systemImage: "function") }.buttonStyle(.bordered)
             NavigationLink { MileageView() } label: { Label("Mileage", systemImage: "car.fill") }.buttonStyle(.bordered).accessibilityIdentifier("mileage")
+            YearSoFarCard(year: year, summary: YearSoFar(postedEntries, year: year))
             JobProfitCard(year: year, jobs: yearJobs, scheduleC: scheduleC)
             IncomeByTypeCard(year: year, totals: IncomeTypes.totals(postedEntries.filter { Calendar.books.component(.year, from: $0.date) == year }))
             Picker("Ledger", selection: $scope) { Text("All").tag("all"); Text("Personal").tag("personal"); Text("Business").tag("business") }.pickerStyle(.segmented)
@@ -680,6 +686,31 @@ struct ReportsView: View {
             Text("Exports Summary, Income & Jobs, Expenses, Budget, and Category Totals for this month, plus Job Profit, Mileage and a Schedule C summary for the year.").font(.caption).foregroundStyle(.secondary)
         }.padding() }.background(Color.marginCream.ignoresSafeArea()).navigationBarHidden(true)
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: MarginXLSXDocument.contentType, defaultFilename: "Stabilis-Monthly-Report") { _ in }
+    }
+}
+
+/// January 1 to December 31: what came in and where it went, so far.
+struct YearSoFarCard: View {
+    let year: Int; let summary: YearSoFar
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(String(year)) so far").font(.headline)
+            Text("Everything dated January 1 to December 31, \(String(year)).").font(.caption).foregroundStyle(.secondary)
+            if summary.isEmpty { Text("Nothing recorded for \(String(year)) yet.").font(.subheadline).foregroundStyle(.secondary) }
+            else {
+                LabeledContent("Earned by the business", value: summary.earned.money)
+                LabeledContent("Business expenses", value: summary.businessCosts.money)
+                LabeledContent("Paid to yourself", value: summary.paidYourself.money)
+                LabeledContent("Personal spending", value: summary.personalSpending.money)
+                lines("Personal spending by category", summary.personal)
+                lines("Business expenses by category", summary.business)
+            }
+        }.font(.subheadline).marginCard()
+    }
+    @ViewBuilder private func lines(_ title: String, _ rows: [YearSoFar.Line]) -> some View {
+        if !rows.isEmpty {
+            DisclosureGroup(title) { ForEach(rows) { LabeledContent($0.name, value: $0.amount.money).padding(.vertical, 2) } }.tint(.primary)
+        }
     }
 }
 

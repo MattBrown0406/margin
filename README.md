@@ -22,6 +22,8 @@ Margin answers one useful daily question: **What can I safely spend today and st
 - Optional read-only Plaid account linking for Bank of America and other supported institutions
 - Connected balances, pending/posted handling, a review-before-import inbox, deduplication, and disconnect controls
 - Manual/local budgeting remains fully usable without a bank connection
+- Tracking from January 1: older bank transactions stay out of the review list, each account’s starting balance is recorded at the first sync, and the accounts you choose fund the first month (carried in, never counted as income)
+- A year-so-far card in Reports (January 1 to December 31): income, business expenses, pay and personal spending by category
 - iCloud backup and sync across iPhone and iPad (SwiftData + CloudKit), with Sign in with Apple for the bank service
 - A six-month forecast of how far received money carries the plan ("What you've received covers your plan through March 12. The rest of March needs $4,200 more."), with booked work listed beside it and an "if it all pays on time" note
 - Profit per job: tag business expenses to the job they served; per-job margin, and a year-to-date Schedule C summary in Reports and the Excel export

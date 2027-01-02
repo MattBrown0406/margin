@@ -17,6 +17,7 @@ import UIKit
     @Test func aBigFirstSyncOpensPromptly() async throws {
         let container = try ModelContainer(for: MarginStore.schema, configurations: [ModelConfiguration(schema: MarginStore.schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)])
         StarterBudget.insert(into: container.mainContext)
+        FinanceSettings.current(in: container.mainContext).trackingStart = "2025-01-01"
         try container.mainContext.save()
         let model = BankSyncViewModel.shared, before = model.reviewTransactions
         let wasSorted = model.sorted, wasOn = UserDefaults.standard.object(forKey: BankSyncViewModel.sortingKey)

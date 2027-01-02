@@ -107,6 +107,11 @@ private struct BankReviewCache: Codable {
     /// Asked about already, so one that gets no usable answer isn't asked about over and over.
     private var asked: Set<String> = []
     private var isAutoSyncing = false
+    /// Goes up when a sync has brought both new transactions and the balances that go with them.
+    @Published private(set) var syncStamp = 0
+    private var justSynced: Set<String> = []
+    /// The connections synced since this was last asked, whose balances and transactions are from the same moment.
+    func takeSynced() -> Set<String> { defer { justSynced = [] }; return justSynced }
     /// Connections disconnected here. An answer that was already on its way must not bring them back.
     private var disconnected: Set<String> = []
     @Published var connections: [BankConnectionDTO] = []
@@ -142,7 +147,7 @@ private struct BankReviewCache: Codable {
     /// Starts over for whoever is signed in now, with what was waiting for them on this device.
     private func startSession() {
         let token = api?.sessionToken
-        connections = []; reviewTransactions = []; needLogin = []; sorted = [:]; asked = []; sortProblem = nil; errorMessage = nil; hasLoaded = false; loadedSession = token
+        connections = []; reviewTransactions = []; needLogin = []; sorted = [:]; asked = []; justSynced = []; sortProblem = nil; errorMessage = nil; hasLoaded = false; loadedSession = token
         guard keepsReview, token != nil, let owner = SessionTokenStore().userID() else { return }
         UserDefaults.standard.removeObject(forKey: Self.signedOutKey)
         if let saved = BankReviewCache.load(owner: owner) { reviewTransactions = saved.transactions; needLogin = saved.needLogin; sorted = saved.sorted ?? [:] }
@@ -207,7 +212,7 @@ private struct BankReviewCache: Codable {
                 } catch { guard isCurrent(), !Task.isCancelled else { return }; allWorked = false }
             }
             // Balances and sync times changed, and a failed bank may have been marked as needing its login.
-            if !latest.isEmpty, let fresh = try? await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, isCurrent() { received(fresh) }
+            if !latest.isEmpty, let fresh = try? await currentAPI.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, isCurrent() { received(fresh); syncStamp += 1 }
             // Results that couldn't be kept don't count as a sync, so the next chance to look isn't skipped.
             if allWorked, isCurrent(), saveReview() { store.set(Date.now, forKey: Self.lastSuccessKey) }
         } catch { /* offline, asleep or signed out: try again another time */ }
@@ -231,6 +236,7 @@ private struct BankReviewCache: Codable {
         for tx in synced where before[tx.id].map({ $0.name != tx.name || $0.amount != tx.amount }) == true { forgetSorting(tx.id) }
         reviewTransactions = reviewTransactions.filter { $0.itemId != connection.itemId && !accountIDs.contains($0.accountId) }
             + synced.map { var tx = $0; tx.itemId = connection.itemId; return tx }
+        justSynced.insert(connection.itemId)
         let waiting = Set(reviewTransactions.map(\.id))
         sorted = sorted.filter { waiting.contains($0.key) }
         saveReview()
@@ -293,7 +299,7 @@ private struct BankReviewCache: Codable {
             self.keep(synced, for: connection)
         }
         // Refresh either way: balances change after a sync, and a failed sync may have flagged the login.
-        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, api.sessionToken == self.api?.sessionToken { received(fresh) }
+        if let fresh = try? await api.request("/v1/plaid/accounts", as: ConnectionsResponse.self).connections, api.sessionToken == self.api?.sessionToken { received(fresh); syncStamp += 1 }
     }
     func disconnect(_ connection: BankConnectionDTO) async {
         guard let api else { errorMessage = Self.sessionEnded; return }
@@ -324,6 +330,7 @@ struct BankAccountsView: View {
     @Query private var rules: [MerchantRule]
     @Query private var debts: [Debt]
     @Query private var lineChanges: [LineChange]
+    @Query private var financeSettings: [FinanceSettings]
     @AppStorage("margin.bankAccountScopes") private var accountScopesJSON = "{}"
     @AppStorage("margin.bankSkippedTransactionIDs") private var skippedJSON = "[]"
     @State private var reviewScopes: [String: String] = [:]
@@ -341,10 +348,11 @@ struct BankAccountsView: View {
     private static let reviewPage = 25
     @State private var reviewLimit = reviewPage
 
-    /// Only transactions that still need a decision: not yet imported and not skipped. Newest first, whichever bank they're from.
+    private var trackingStart: String { TrackingStart.day(FinanceSettings.pick(financeSettings)?.trackingStart) }
+    /// Only transactions that still need a decision: from the day tracking starts, not yet imported and not skipped. Newest first, whichever bank they're from.
     private var awaitingReview: [ImportedBankTransaction] {
-        let imported = Set(existing.compactMap(\.externalID)), skipped = skippedIDs
-        return model.reviewTransactions.filter { !imported.contains($0.id) && !skipped.contains($0.id) }.sorted { $0.date > $1.date }
+        let imported = Set(existing.compactMap(\.externalID)), skipped = skippedIDs, start = trackingStart
+        return model.reviewTransactions.filter { TrackingStart.includes($0.date, from: start) && !imported.contains($0.id) && !skipped.contains($0.id) }.sorted { $0.date > $1.date }
     }
     /// What every review card needs from the budget, worked out once for all of them: each card, and each choice in its menus,
     /// used to work it out again.
@@ -362,7 +370,7 @@ struct BankAccountsView: View {
         let lines = ["Groceries", "Fuel", "Utilities", "Health", "Fun money", "Personal"].map { ($0, history.lineNow(for: $0, live: live) ?? history.lineNow(for: "Personal", live: live) ?? $0) }
         return ReviewLookup(personal: personal, rules: rules.map(\.info), jobs: linkableJobs,
                             transferred: Set(existing.filter { $0.isIncome && $0.incomeKind == "net" }.compactMap(\.jobID)),
-                            entries: existing.map { ($0, abs($0.amount), $0.date, $0.externalID) }, starterLines: Dictionary(lines, uniquingKeysWith: { a, _ in a }))
+                            entries: existing.filter { $0.incomeKind != OpeningMoney.kind }.map { ($0, abs($0.amount), $0.date, $0.externalID) }, starterLines: Dictionary(lines, uniquingKeysWith: { a, _ in a }))
     }
 
     var body: some View {
@@ -402,6 +410,7 @@ struct BankAccountsView: View {
                 }
                 Button { Task { await model.beginLink() } } label: { Label(model.connections.isEmpty ? "Connect a bank" : "Connect another account", systemImage: "plus.circle.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(.marginInk).disabled(model.isWorking || !model.isConfigured)
 
+                if model.isConfigured || !awaitingReview.isEmpty { StartingBalancesCard() }
                 let awaiting = awaitingReview
                 if model.isConfigured || !awaiting.isEmpty { sortingCard }
                 if !awaiting.isEmpty {
@@ -667,6 +676,11 @@ struct BankAccountsView: View {
         model.connections.flatMap(\.accounts).first { $0.id == accountID }.flatMap { $0.mask.isEmpty ? nil : "mask:\($0.mask)" }
     }
     private func accountScope(_ accountID: String) -> String { accountScopes[accountID] ?? maskKey(accountID).flatMap { accountScopes[$0] } ?? "personal" }
+    /// The same from the saved choices, for a screen that has the account's mask.
+    static func scope(of accountID: String, mask: String, in json: String) -> String {
+        let saved = (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+        return saved[accountID] ?? (mask.isEmpty ? nil : saved["mask:\(mask)"]) ?? "personal"
+    }
     private func setAccountScope(_ accountID: String, _ scope: String) {
         var values = accountScopes; values[accountID] = scope
         if let key = maskKey(accountID) { values[key] = scope }

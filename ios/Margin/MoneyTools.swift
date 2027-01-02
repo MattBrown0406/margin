@@ -47,7 +47,7 @@ struct MoneyFacts {
         let yearGrosses = entries.filter { $0.isGross && $0.date >= yearAgo && $0.date < calendar.endOfDay(for: now) }
         // Averaged over the months the ledger actually covers (bank history may only reach back a few months), at most
         // 12. Counted from the earliest entry of any kind, so a lone recent job isn't treated as every month's income.
-        let monthsOnRecord = entries.filter { $0.date >= yearAgo }.map(\.date).min().map { min(12, max(1, calendar.monthsBetween($0, now) + 1)) } ?? 12
+        let monthsOnRecord = entries.filter { $0.date >= yearAgo && !$0.isOpening }.map(\.date).min().map { min(12, max(1, calendar.monthsBetween($0, now) + 1)) } ?? 12
         usualTaxFromGross = min(taxLine, rate * yearGrosses.total / Double(monthsOnRecord))
         taxFromGrossThisMonth = min(taxLine, byMonth[calendar.monthKey(for: now)] ?? 0)
         let expected = BookedJob.expectedIncome(bookedJobs, entries: entries)
@@ -195,9 +195,10 @@ enum NetAssignment {
         return Dictionary(allocations.filter { $0.kind == AllocationKinds.grossTax && $0.amount > 0 && !ahead.contains($0.target) }
             .map { (max($0.monthKey, calendar.monthKey(for: $0.date)), $0.amount) }, uniquingKeysWith: +)
     }
-    /// Personal Net transfers as (date, amount), so a "what if" edit can be worked out with the same rules.
+    /// Personal Net transfers, and the money there was when tracking began, as (date, amount), so a "what if" edit can be worked out with
+    /// the same rules.
     static func personalNets(_ entries: [LedgerEntry]) -> [(date: Date, amount: Double)] {
-        entries.filter { $0.isIncome && $0.incomeKind == "net" && $0.ledgerScope == "personal" }.map { ($0.date, $0.amount) }
+        entries.filter { ($0.isNet || $0.isOpening) && $0.ledgerScope == "personal" }.map { ($0.date, $0.amount) }
     }
     /// This month's paycheck for someone paying themselves from an income buffer: money received earlier.
     static func paycheck(_ settings: FinanceSettings?, entries: [LedgerEntry], now: Date) -> Double {

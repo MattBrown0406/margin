@@ -315,6 +315,30 @@ final class FeatureUITests: XCTestCase {
         shot("income by type")
     }
 
+    /// Last year's transactions stay out of the list, and the money there was on January 1 pays for January once it's chosen.
+    func testStartingBalances() {
+        launch(["-startingBalances"])
+        reach(app.staticTexts["Bank accounts"].firstMatch).tap()
+        XCTAssertTrue(app.buttons["startingBalances"].waitForExistence(timeout: 20)); shot("tracking card")
+        reach(app.staticTexts["NEW YEAR DINER"]); XCTAssertFalse(app.staticTexts["LAST YEAR CAFE"].exists)
+        for _ in 0..<8 where !app.buttons["startingBalances"].isHittable { app.swipeDown() }
+        app.buttons["startingBalances"].tap()
+        XCTAssertTrue(app.staticTexts["$3,000.00"].waitForExistence(timeout: 10), "checking, with January 1's purchase put back")
+        XCTAssertTrue(app.staticTexts["$600.00"].exists, "the card, without January 1's purchase")
+        func toggle(_ name: String) -> XCUIElement { app.switches["count \(name)"].firstMatch }
+        func flip(_ name: String) { reach(toggle(name)).coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+        XCTAssertTrue(toggle("Savings").exists); XCTAssertFalse(toggle("Business Checking").exists)
+        flip("Everyday Checking"); flip("Visa")
+        for _ in 0..<4 where !text(containing: "Ready for").isHittable { app.swipeDown() }
+        XCTAssertTrue(text(containing: "$2,400.00").waitForExistence(timeout: 10)); shot("starting balances")
+        app.navigationBars.buttons.firstMatch.tap(); XCTAssertTrue(text(containing: "See what each account started with").waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap(); shot("today with starting money")
+        app.tabBars.buttons["Activity"].tap()
+        XCTAssertTrue(app.staticTexts["Safeway"].waitForExistence(timeout: 10)); XCTAssertFalse(app.staticTexts["Starting money"].exists)
+        app.tabBars.buttons["Reports"].tap()
+        reach(text(containing: "so far")); shot("year so far")
+    }
+
     /// Nothing goes to Claude until the person allows it, and turning it off takes one tap.
     func testSortingAsksFirst() {
         launch(["-bankReview"])

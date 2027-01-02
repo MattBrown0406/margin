@@ -121,6 +121,7 @@ struct QuoteEstimate {
 enum CloseLedger: String, CaseIterable, Codable {
     case personal, business
     func movement(_ row: LedgerEntry) -> Double? {
+        if row.isOpening { return nil }     // it didn't move: it was there
         if row.isNet { return self == .personal ? row.amount : -row.amount }
         guard row.ledgerScope == rawValue else { return nil }
         return row.isIncome ? row.amount : -row.amount
